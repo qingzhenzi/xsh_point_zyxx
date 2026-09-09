@@ -1,0 +1,220 @@
+# 组织与积分管理系统 · 后端
+
+基于 **Next.js (App Router) + TypeScript + Prisma + SQLite** 的后端 API，实现用户、组织、组织用户、积分、公告、配置等模块。
+
+## 技术栈
+
+| 模块 | 选型 | 说明 |
+|---|---|---|
+| 框架 | Next.js 16 (App Router) | Route Handlers 编写 API |
+| 语言 | TypeScript 7 | 前后端类型统一 |
+| ORM | Prisma 6 | 屏蔽 SQLite/PG 差异 |
+| 数据库 | SQLite（开发）/ PostgreSQL（生产） | 见下方切换说明 |
+| 认证 | jose (JWT) + httpOnly cookie | session 登录 |
+| 密码 | bcryptjs | 纯 JS，无原生编译 |
+| 人机验证 | altcha | 隐私友好的 PoW 验证 |
+| 邮件 | nodemailer | 开发模式打印到控制台 |
+| 校验 | zod | 请求参数校验 |
+
+## 快速开始
+
+```bash
+# 1. 安装依赖
+npm install
+
+# 2. 配置环境变量
+cp .env.example .env
+
+# 3. 初始化数据库（SQLite 零配置）
+npx prisma db push
+
+# 4. 生成 Prisma 客户端
+npx prisma generate
+
+# 5. 写入种子数据（测试账号）
+npm run db:seed
+
+# 6. 启动开发服务
+npm run dev
+```
+
+启动后访问 `http://localhost:3000` 可查看 API 清单。
+
+### 测试账号
+
+| 角色 | 邮箱 | 密码 |
+|---|---|---|
+| 超管 | superadmin@example.com | admin123 |
+| 管理员 | admin@example.com | admin123 |
+| 普通用户 | user@example.com | user123 |
+
+## 数据库：SQLite → PostgreSQL 切换
+
+Schema 已做兼容设计（`DateTime`、`cuid()` 主键），切换只需两步：
+
+1. 改 `prisma/schema.prisma` 的 datasource：
+   ```prisma
+   datasource db {
+     provider = "postgresql"  // 原来是 "sqlite"
+     url      = env("DATABASE_URL")
+   }
+   ```
+2. 改 `.env` 的连接串：
+   ```env
+   DATABASE_URL="postgresql://user:password@host:5432/dbname"
+   ```
+3. 重新 `npx prisma db push`
+
+> SQLite 是单写者，积分流水这类高频写场景，**生产多用户环境建议切 PG**。
+
+## 认证与权限
+
+- **登录**：`POST /api/user/login`，邮箱 + 密码 + altcha payload（base64）。
+- **Session**：登录成功后签发 7 天 JWT，写入 httpOnly cookie。
+- **角色**（`user.prems` 字段）：`superadmin` > `admin` > `user`。
+- **组织权限**：superadmin 可管理所有组织；组织 owner 可管理自己的组织。
+- **越权防护**：admin 不能创建/修改/删除比自己等级高的用户。
+
+### altcha 说明
+
+- 前端 widget 通过 `GET /api/altcha/challenge` 获取挑战（后端 `createChallenge` + HMAC 签名）。
+- 提交时后端用 `verifySolution` 重算 PoW 解并验签。
+- 生产环境务必设置 `ALTCHA_HMAC_KEY`（与前端 altcha 配置一致）。
+- 开发环境不设置该 key 时，登录/重置接口会跳过校验（打印警告）。
+- 生成测试 payload：`node scripts/gen-altcha-payload.mjs`
+
+## API 一览
+
+### 认证 / 用户
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | `/api/altcha/challenge` | 获取 altcha 挑战 | 公开 |
+| POST | `/api/user/login` | 登录 | 公开 |
+| POST | `/api/user/logout` | 登出 | 登录 |
+| GET | `/api/user/info` | 当前用户信息 | 登录 |
+| POST | `/api/user/reset` | 发送重置验证码 | 公开 |
+| POST | `/api/user/reset/confirm` | 确认重置密码 | 公开 |
+| GET | `/api/user/manage` | 用户列表（分页 + `q` 搜索） | admin+ |
+| POST | `/api/user/manage` | 创建用户 | admin+ |
+| PATCH | `/api/user/manage/:id` | 更新用户 | admin+ |
+| DELETE | `/api/user/manage/:id` | 删除用户 | admin+ |
+
+### 公告
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | `/api/alert` | 系统公告列表（分页） | 公开 |
+| POST | `/api/alert` | 创建系统公告 | admin+ |
+| PATCH | `/api/alert/:id` | 更新公告 | admin+ / owner |
+| DELETE | `/api/alert/:id` | 删除公告 | admin+ / owner |
+| GET | `/api/org/alert?orgId=` | 组织公告列表（分页） | 登录 |
+| POST | `/api/org/alert` | 创建组织公告 | owner |
+
+### 组织
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | `/api/org/info` | 我的组织（分页） / 详情 `?id=` | 登录 |
+| POST | `/api/org/info` | 创建组织 | 登录 |
+| PATCH | `/api/org/info?id=` | 更新组织 | owner |
+| GET | `/api/org/manage/user?orgId=` | 组织用户列表（分页 + `q` 搜索） | owner |
+| POST | `/api/org/manage/user` | 添加组织用户 | owner |
+| PATCH | `/api/org/manage/user/:id` | 更新组织用户 | owner |
+| DELETE | `/api/org/manage/user/:id` | 删除组织用户 | owner |
+| GET | `/api/org/manage/user/export?orgId=` | 导出成员 + 积分余额 CSV | owner |
+
+### 积分
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| POST | `/api/org/manage/point/exec` | 添加/归档积分（事务） | owner |
+| GET | `/api/org/manage/point/log?orgId=` | 流水查询（分页 + 筛选） | owner |
+| GET | `/api/org/manage/point/log/export?orgId=` | 导出流水 CSV（复用筛选） | owner |
+| GET | `/api/org/manage/point/template?orgId=` | 积分模板列表（分页） | owner |
+| POST | `/api/org/manage/point/template` | 创建积分模板 | owner |
+| PATCH | `/api/org/manage/point/template/:id` | 更新积分模板 | owner |
+| DELETE | `/api/org/manage/point/template/:id` | 删除积分模板 | owner |
+
+> **积分 exec 请求体**：`{ orgId, orgUserId, action: "add"|"archive", point?, note? }`
+> - `add`：添加积分（point 可正可负），写流水 active=true
+> - `archive`：归档当前余额（生成负流水 active=false，余额清零）
+>
+> **流水筛选参数**：`orgUserId`（成员）、`startDate`/`endDate`（日期范围）、`type=active|archive`（类型）
+
+### 执行预设 / 组预设
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/api/org/manage/exec` | 执行预设（GJ/WS）列表（分页）/创建 |
+| PATCH/DELETE | `/api/org/manage/exec/:id` | 更新/删除执行预设 |
+| GET/POST | `/api/org/manage/group` | 组预设列表（分页，含成员）/创建 |
+| PATCH/DELETE | `/api/org/manage/group/:id` | 更新/删除组预设 |
+| POST | `/api/org/manage/group/:id/member` | 添加组成员 |
+| DELETE | `/api/org/manage/group/:id/member/:memberId` | 移除组成员 |
+
+### 系统配置
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET/PUT | `/api/system/config` | 系统配置（邮件/altcha） | superadmin |
+| GET/PUT | `/api/system/cfg` | 公共配置（站点展示组织等） | 读公开 / 写 admin+ |
+
+## 分页与筛选约定
+
+所有列表接口统一分页：
+
+- **请求参数**：`page`（默认 1）、`pageSize`（默认 20，上限 100）
+- **响应结构**：`{ total, page, pageSize, list }`
+- **成员搜索**：`/api/user/manage`、`/api/org/manage/user` 支持 `q`（姓名模糊）
+- **流水筛选**：`/api/org/manage/point/log` 支持 `orgUserId`、`startDate`/`endDate`、`type`
+
+## 导出 CSV
+
+- `GET /api/org/manage/user/export?orgId=` — 成员 + 积分余额
+- `GET /api/org/manage/point/log/export?orgId=&...筛选参数` — 流水（复用筛选条件，上限 1 万条）
+
+CSV 带 BOM（`\uFEFF`），Excel 打开中文不乱码。
+
+## 目录结构
+
+```
+backend/
+├── prisma/
+│   ├── schema.prisma        # 数据模型
+│   └── seed.ts              # 种子数据
+├── scripts/
+│   └── gen-altcha-payload.mjs  # 生成测试 altcha payload
+└── src/
+    ├── app/
+    │   ├── page.tsx         # API 清单页
+    │   └── api/             # 所有 Route Handlers
+    └── lib/
+        ├── prisma.ts        # Prisma 单例
+        ├── auth.ts          # session 用户解析 + 角色
+        ├── session.ts       # JWT 签发/校验 + cookie
+        ├── password.ts      # bcrypt
+        ├── altcha.ts        # altcha 挑战创建 + 校验
+        ├── mail.ts          # nodemailer（dev 打印）
+        ├── org.ts           # 组织权限判断
+        ├── pagination.ts    # 分页工具
+        ├── point.ts         # 积分流水筛选构建器
+        ├── csv.ts           # CSV 生成（带 BOM）
+        ├── serialize.ts     # 用户脱敏
+        └── response.ts      # 统一响应/错误处理
+```
+
+## 统一响应格式
+
+```json
+// 成功
+{ "ok": true, "data": { ... } }
+// 失败
+{ "ok": false, "error": "错误信息" }
+```
+
+## 常用命令
+
+```bash
+npm run dev          # 开发
+npm run build        # 构建
+npm run start        # 生产启动
+npm run db:push      # 同步 schema 到数据库
+npm run db:generate  # 生成 Prisma 客户端
+npm run db:seed      # 写入种子数据
+npm run db:studio    # Prisma Studio（可视化查看数据）
+```

@@ -1,0 +1,131 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser, hasRole, ROLES } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { getPagination } from "@/lib/pagination";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+/** 组织详情（带统计） */
+async function orgDetail(id: string) {
+  return prisma.org.findUnique({
+    where: { id },
+    include: {
+      owner: { select: { id: true, name: true, email: true } },
+      _count: { select: { orgUsers: true, workTemplates: true, groupPresets: true, alerts: true } },
+    },
+  });
+}
+
+/** 查询组织：无 id 返回“我相关的组织”，有 id 返回详情 */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get("id");
+
+    if (id) {
+      const org = await orgDetail(id);
+      if (!org) return fail("组织不存在", 404);
+
+      // 仅 superadmin / owner / 成员可见详情
+      const isOwner = org.ownerUserId === auth.user.id;
+      const isMember = await prisma.orgUser.findFirst({
+        where: { orgId: id, userId: auth.user.id },
+      });
+      if (!hasRole(auth.user.prems, ROLES.superadmin) && !isOwner && !isMember) {
+        return fail("无权查看该组织", 403);
+      }
+      return ok(org);
+    }
+
+    // 我相关的组织（我是 owner 或成员），分页
+    const { page, pageSize, skip, take } = getPagination(searchParams);
+    const where = {
+      OR: [{ ownerUserId: auth.user.id }, { orgUsers: { some: { userId: auth.user.id } } }],
+    };
+    const [total, list] = await Promise.all([
+      prisma.org.count({ where }),
+      prisma.org.findMany({
+        where,
+        include: {
+          owner: { select: { id: true, name: true, email: true } },
+          _count: { select: { orgUsers: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take,
+      }),
+    ]);
+    return ok({ total, page, pageSize, list });
+  } catch (e) {
+    return handleError(e, "org/info");
+  }
+}
+
+const createSchema = z.object({
+  name: z.string().min(1, "请输入组织名称"),
+  description: z.string().nullish(),
+});
+
+/** 创建组织（当前用户成为 owner） */
+export async function POST(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const body = await req.json().catch(() => null);
+    const parsed = createSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const org = await prisma.org.create({
+      data: {
+        name: parsed.data.name,
+        description: parsed.data.description,
+        ownerUserId: auth.user.id,
+      },
+    });
+
+    return ok(org, 201);
+  } catch (e) {
+    return handleError(e, "org/info");
+  }
+}
+
+const updateSchema = z.object({
+  name: z.string().min(1).optional(),
+  description: z.string().nullable().optional(),
+  active: z.boolean().optional(),
+});
+
+/** 更新组织（owner / superadmin） */
+export async function PATCH(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get("id");
+    if (!id) return fail("缺少组织 id", 400);
+
+    if (!(await canManageOrg(auth.user, id))) return fail("无权操作该组织", 403);
+
+    const body = await req.json().catch(() => null);
+    const parsed = updateSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const org = await prisma.org.update({
+      where: { id },
+      data: {
+        ...(parsed.data.name !== undefined && { name: parsed.data.name }),
+        ...(parsed.data.description !== undefined && { description: parsed.data.description }),
+        ...(parsed.data.active !== undefined && { active: parsed.data.active }),
+      },
+    });
+
+    return ok(org);
+  } catch (e) {
+    return handleError(e, "org/info");
+  }
+}

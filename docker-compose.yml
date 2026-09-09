@@ -1,0 +1,44 @@
+# 一键启动：docker compose up -d --build
+# 前端 http://localhost  ·  后端 http://localhost:3000  ·  PG 内部 :5432
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_password
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql://app:app_password@postgres:5432/app
+      SESSION_SECRET: please-change-me-to-a-long-random-string
+      ALTCHA_HMAC_KEY: please-change-me-altcha-key
+      # SMTP_HOST: smtp.example.com
+      # SMTP_PORT: "587"
+      # SMTP_USER: user
+      # SMTP_PASS: pass
+      # SMTP_FROM: no-reply@example.com
+      # APP_URL: http://localhost
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+
+volumes:
+  pgdata:

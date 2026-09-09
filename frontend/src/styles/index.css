@@ -1,0 +1,212 @@
+/* ============================================================
+   全局设计变量与基础样式
+   ============================================================ */
+:root {
+  /* 品牌色（覆盖 Element Plus 主色） */
+  --el-color-primary: #4f46e5;
+  --el-color-primary-light-3: #7a73ec;
+  --el-color-primary-light-5: #a3a0f3;
+  --el-color-primary-light-7: #cbc9f8;
+  --el-color-primary-light-8: #deddfb;
+  --el-color-primary-light-9: #eeedfd;
+  --el-color-primary-dark-2: #3f38b7;
+
+  /* 布局 */
+  --app-sidebar-bg: linear-gradient(180deg, #131c33 0%, #0d1424 100%);
+  --app-sidebar-width: 232px;
+  --app-header-height: 60px;
+  --app-bg: #f4f6fb;
+  --app-card-radius: 12px;
+  --app-card-shadow: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+
+  /* 文本 */
+  --app-text-primary: #1f2430;
+  --app-text-secondary: #5c6472;
+  --app-text-muted: #9096a5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family:
+    "PingFang SC",
+    "Microsoft YaHei",
+    "Helvetica Neue",
+    Helvetica,
+    Arial,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  color: var(--app-text-primary);
+  background: var(--app-bg);
+}
+
+/* 细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: #c9cede;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #aab1c4;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ============================================================
+   通用卡片页面容器
+   ============================================================ */
+.page {
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+.page-card {
+  background: #fff;
+  border-radius: var(--app-card-radius);
+  box-shadow: var(--app-card-shadow);
+  padding: 20px;
+}
+
+.page-card + .page-card {
+  margin-top: 16px;
+}
+
+/* 页头：标题 + 描述 + 操作 */
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.page-header .title {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--app-text-primary);
+}
+.page-header .subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--app-text-muted);
+}
+.page-header .actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 工具栏（筛选 + 按钮） */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.toolbar .spacer {
+  flex: 1;
+}
+
+/* 分页统一右对齐 */
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+/* 表格里的次要文本 */
+.td-muted {
+  color: var(--app-text-muted);
+  font-size: 13px;
+}
+
+/* 统计卡片 */
+.stat-card {
+  background: #fff;
+  border-radius: var(--app-card-radius);
+  box-shadow: var(--app-card-shadow);
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(16, 24, 40, 0.1);
+}
+.stat-card .stat-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  flex-shrink: 0;
+}
+.stat-card .stat-value {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--app-text-primary);
+}
+.stat-card .stat-label {
+  font-size: 13px;
+  color: var(--app-text-muted);
+  margin-top: 2px;
+}
+
+/* 主题色图标背景 */
+.icon-bg-primary {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+.icon-bg-success {
+  background: #e8f7ef;
+  color: #22a05c;
+}
+.icon-bg-warning {
+  background: #fdf3e6;
+  color: #d97706;
+}
+.icon-bg-info {
+  background: #eef2f7;
+  color: #5b6b83;
+}
+
+/* el-card 圆角统一 */
+.el-card {
+  border-radius: var(--app-card-radius);
+  border: none;
+  box-shadow: var(--app-card-shadow) !important;
+}
+
+/* 对话框圆角 */
+.el-dialog {
+  border-radius: 12px;
+}
+.el-dialog__header {
+  margin-right: 0;
+}
+
+/* 菜单去滚动条闪烁 */
+.el-menu {
+  border-right: none !important;
+}

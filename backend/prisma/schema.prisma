@@ -1,0 +1,262 @@
+// ============================================================
+// 数据库 Schema
+// 开发环境：SQLite（零配置）
+// 生产环境：把 datasource 的 provider 改为 "postgresql"，
+//           并设置 DATABASE_URL 指向 PG 即可（字段类型已做兼容设计）
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite" // 生产切换为 "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ===== 系统配置（邮件、altcha 等参数，key-value） =====
+model Config {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String   @default("") // JSON 字符串
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("config")
+}
+
+// ===== 公共配置（站点默认展示组织、多展示组织、站点/组织公告等） =====
+model Cfg {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String   @default("") // JSON 字符串
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("cfg")
+}
+
+// ===== 公告（orgId 为空表示系统公告） =====
+model Alert {
+  id        String   @id @default(cuid())
+  orgId     String?  @map("org_id")
+  content   String
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org Org? @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("alert")
+}
+
+// ===== 系统用户 =====
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  description  String?
+  email        String   @unique
+  phone        String?
+  passwordHash String   @map("password_hash")
+  prems        String   @default("user") // superadmin | admin | user
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  ownedOrgs Org[]
+  orgUsers  OrgUser[]
+
+  @@map("user")
+}
+
+// ===== 组织 =====
+model Org {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  ownerUserId String   @map("owner_user_id")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  owner        User          @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  orgUsers     OrgUser[]
+  workTemplates WorkTemplate[]
+  groupPresets GroupPreset[]
+  groupMembers GroupMember[]
+  pointTemplates PointTemplate[]
+  timeSlots    TimeSlot[]
+  alerts       Alert[]
+  points       Point[]
+  pointLogs    PointLog[]
+  pointLogAttachments PointLogAttachment[]
+
+  @@map("org")
+}
+
+// ===== 组织用户（user_id 可空，无绑定仅组织内成员） =====
+model OrgUser {
+  id          String   @id @default(cuid())
+  userId      String?  @map("user_id")
+  orgId       String   @map("org_id")
+  name        String
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user  User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  org   Org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  point Point?
+  pointLogs   PointLog[]
+  groupMembers GroupMember[]
+
+  @@unique([orgId, userId])
+  @@map("org_user")
+}
+
+// ===== 工作模板（描述人员是做什么工作的） =====
+model WorkTemplate {
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
+  name        String
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  org            Org             @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  groupMembers   GroupMember[]
+  pointTemplates PointTemplate[]
+
+  @@map("work_template")
+}
+
+// ===== 组预设 =====
+model GroupPreset {
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
+  name        String
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  groupMembers GroupMember[]
+
+  @@map("group_preset")
+}
+
+// ===== 组成员 =====
+model GroupMember {
+  id             String   @id @default(cuid())
+  orgId          String   @map("org_id")
+  orgUserId      String   @map("org_user_id")
+  groupId        String   @map("group_id")
+  workTemplateId String   @map("work_template_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  org          Org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgUser      OrgUser      @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  groupPreset  GroupPreset  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  workTemplate WorkTemplate @relation(fields: [workTemplateId], references: [id], onDelete: Cascade)
+
+  @@unique([orgUserId, groupId, workTemplateId])
+  @@map("group_member")
+}
+
+// ===== 积分模板（预设的积分操作，可关联工作模板） =====
+model PointTemplate {
+  id             String   @id @default(cuid())
+  orgId          String   @map("org_id")
+  name           String
+  point          Int
+  minPoint       Int?     @map("min_point")
+  maxPoint       Int?     @map("max_point")
+  description    String?
+  workTemplateId String?  @map("work_template_id")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  workTemplate WorkTemplate? @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
+  pointLogs    PointLog[]
+
+  @@map("point_template")
+}
+
+// ===== 积分（每组织用户一条余额） =====
+model Point {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  orgUserId String   @unique @map("org_user_id")
+  point     Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org     Org     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgUser OrgUser @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+
+  @@map("point")
+}
+
+// ===== 积分流水（point 为变动值，正负；active=false 表示归档） =====
+model PointLog {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  orgUserId String   @map("org_user_id")
+  point     Int
+  note      String?
+  active    Boolean  @default(true)
+  pointTemplateId String? @map("point_template_id")
+  timeSlotId      String? @map("time_slot_id")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org     Org     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgUser OrgUser @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  pointTemplate PointTemplate? @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
+  timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
+  attachments   PointLogAttachment[]
+
+  @@map("point_log")
+}
+
+/** 积分流水附件（发分时随流水上传，单个 ≤ 5MB） */
+model PointLogAttachment {
+  id         String   @id @default(cuid())
+  orgId      String   @map("org_id")
+  pointLogId String   @map("point_log_id")
+  fileName   String   @map("file_name")
+  fileSize   Int      @map("file_size")
+  mimeType   String   @map("mime_type")
+  storageKey String   @map("storage_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  org      Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  pointLog PointLog @relation(fields: [pointLogId], references: [id], onDelete: Cascade)
+
+  @@map("point_log_attachment")
+}
+
+// ===== 时段配置（上午/中午/下午等，组织自定义；流水可选关联） =====
+model TimeSlot {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  name      String
+  startTime String?  @map("start_time")
+  endTime   String?  @map("end_time")
+  sort      Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org       Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  pointLogs PointLog[]
+
+  @@map("time_slot")
+}

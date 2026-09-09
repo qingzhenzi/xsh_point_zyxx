@@ -1,0 +1,71 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { getPagination } from "@/lib/pagination";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+/** 组预设列表（含成员，分页） */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const orgId = searchParams.get("orgId");
+    if (!orgId) return fail("缺少组织 id", 400);
+
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    const { page, pageSize, skip, take } = getPagination(searchParams);
+    const [total, list] = await Promise.all([
+      prisma.groupPreset.count({ where: { orgId } }),
+      prisma.groupPreset.findMany({
+        where: { orgId },
+        include: {
+          groupMembers: {
+            include: {
+              orgUser: { select: { id: true, name: true } },
+              workTemplate: { select: { id: true, name: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take,
+      }),
+    ]);
+    return ok({ total, page, pageSize, list });
+  } catch (e) {
+    return handleError(e, "org/manage/group");
+  }
+}
+
+const createSchema = z.object({
+  orgId: z.string().min(1),
+  name: z.string().min(1, "请输入组名"),
+  description: z.string().nullish(),
+  active: z.boolean().default(true),
+});
+
+/** 创建组预设 */
+export async function POST(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const body = await req.json().catch(() => null);
+    const parsed = createSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { orgId, name, description, active } = parsed.data;
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    const group = await prisma.groupPreset.create({
+      data: { orgId, name, description, active },
+    });
+    return ok(group, 201);
+  } catch (e) {
+    return handleError(e, "org/manage/group");
+  }
+}

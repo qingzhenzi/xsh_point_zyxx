@@ -1,0 +1,56 @@
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { buildPointLogWhere } from "@/lib/point";
+import { toCsv } from "@/lib/csv";
+import { fail, handleError } from "@/lib/response";
+import { NextResponse } from "next/server";
+
+const EXPORT_LIMIT = 10000;
+
+/** 导出积分流水为 CSV（支持与列表相同的筛选条件） */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const orgId = searchParams.get("orgId");
+    if (!orgId) return fail("缺少组织 id", 400);
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    const where = buildPointLogWhere(searchParams);
+    const logs = await prisma.pointLog.findMany({
+      where,
+      include: {
+        orgUser: { select: { name: true } },
+        pointTemplate: { select: { name: true, point: true } },
+        timeSlot: { select: { name: true, startTime: true, endTime: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: EXPORT_LIMIT,
+    });
+
+    const slotLabel = (slot: { name: string; startTime: string | null; endTime: string | null } | null) =>
+      slot ? (slot.startTime && slot.endTime ? `${slot.name}(${slot.startTime}-${slot.endTime})` : slot.name) : "";
+
+    const rows = logs.map((l) => [
+      new Date(l.createdAt).toLocaleString("zh-CN", { hour12: false }),
+      l.orgUser?.name ?? "",
+      l.point,
+      l.note ?? "",
+      l.active ? "流水" : "归档",
+      slotLabel(l.timeSlot),
+    ]);
+
+    const csv = toCsv(["时间", "成员", "变动", "备注", "类型", "时段"], rows);
+    return new NextResponse(csv, {
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="point-logs-${Date.now()}.csv"`,
+      },
+    });
+  } catch (e) {
+    return handleError(e, "org/manage/point/log/export");
+  }
+}

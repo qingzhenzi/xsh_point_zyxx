@@ -1,0 +1,58 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { getPagination } from "@/lib/pagination";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+/** 工作模板列表（分页，描述人员做什么工作） */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const orgId = searchParams.get("orgId");
+    if (!orgId) return fail("缺少组织 id", 400);
+
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    const { page, pageSize, skip, take } = getPagination(searchParams);
+    const [total, list] = await Promise.all([
+      prisma.workTemplate.count({ where: { orgId } }),
+      prisma.workTemplate.findMany({ where: { orgId }, orderBy: { createdAt: "desc" }, skip, take }),
+    ]);
+    return ok({ total, page, pageSize, list });
+  } catch (e) {
+    return handleError(e, "org/manage/work");
+  }
+}
+
+const createSchema = z.object({
+  orgId: z.string().min(1),
+  name: z.string().min(1, "请输入工作名称"),
+  description: z.string().nullish(),
+  active: z.boolean().default(true),
+});
+
+/** 创建工作模板 */
+export async function POST(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const body = await req.json().catch(() => null);
+    const parsed = createSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { orgId, name, description, active } = parsed.data;
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    const wt = await prisma.workTemplate.create({
+      data: { orgId, name, description, active },
+    });
+    return ok(wt, 201);
+  } catch (e) {
+    return handleError(e, "org/manage/work");
+  }
+}

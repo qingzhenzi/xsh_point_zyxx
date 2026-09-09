@@ -1,0 +1,50 @@
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+import { authApi, type User } from "@/api";
+
+const RANK = { user: 1, admin: 2, superadmin: 3 } as const;
+export type Role = keyof typeof RANK;
+
+export const ROLE_TEXT: Record<Role, string> = {
+  superadmin: "超级管理员",
+  admin: "管理员",
+  user: "普通用户",
+};
+
+export const useAuthStore = defineStore("auth", () => {
+  const user = ref<User | null>(null);
+  const loaded = ref(false);
+
+  const isAdmin = computed(() => hasRole("admin"));
+  const isSuperadmin = computed(() => hasRole("superadmin"));
+
+  async function fetchInfo(): Promise<User | null> {
+    try {
+      user.value = await authApi.info();
+      return user.value;
+    } catch {
+      user.value = null;
+      return null;
+    } finally {
+      loaded.value = true;
+    }
+  }
+
+  function hasRole(required: Role): boolean {
+    if (!user.value) return false;
+    return (RANK[user.value.prems] ?? 0) >= RANK[required];
+  }
+
+  /** 是否可管理目标用户（后端规则的前端镜像：不能操作同级或更高级，superadmin 除外） */
+  function canManageUser(target: { prems: string }): boolean {
+    if (!user.value) return false;
+    if (user.value.prems === "superadmin") return true;
+    return RANK[target.prems as Role] !== undefined && RANK[target.prems as Role] < RANK[user.value.prems];
+  }
+
+  function clear() {
+    user.value = null;
+  }
+
+  return { user, loaded, isAdmin, isSuperadmin, fetchInfo, hasRole, canManageUser, clear };
+});

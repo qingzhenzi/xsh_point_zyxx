@@ -1,0 +1,45 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { hashPassword } from "@/lib/password";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+const schema = z.object({
+  email: z.string().email("邮箱格式不正确"),
+  code: z.string().length(6, "验证码为 6 位数字"),
+  newPassword: z.string().min(6, "新密码至少 6 位"),
+});
+
+/** 用验证码确认重置密码 */
+export async function POST(req: Request) {
+  try {
+    const body = await req.json().catch(() => null);
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { email, code, newPassword } = parsed.data;
+
+    const record = await prisma.config.findUnique({ where: { key: `reset:${email}` } });
+    if (!record) return fail("验证码错误或已过期", 400);
+
+    let data: { code: string; expiresAt: number };
+    try {
+      data = JSON.parse(record.value);
+    } catch {
+      return fail("验证码错误或已过期", 400);
+    }
+
+    if (data.code !== code || Date.now() > data.expiresAt) {
+      return fail("验证码错误或已过期", 400);
+    }
+
+    await prisma.user.update({
+      where: { email },
+      data: { passwordHash: await hashPassword(newPassword) },
+    });
+    await prisma.config.delete({ where: { key: `reset:${email}` } });
+
+    return ok(null);
+  } catch (e) {
+    return handleError(e, "user/reset/confirm");
+  }
+}

@@ -1,0 +1,80 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { getPagination } from "@/lib/pagination";
+import { buildOrgUserWhere } from "@/lib/org-user";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+/** 组织用户列表（含积分余额，分页；支持关键词/状态/绑定/组/工作/余额范围筛选与排序） */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const orgId = searchParams.get("orgId");
+    if (!orgId) return fail("缺少组织 id", 400);
+
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    const { page, pageSize, skip, take } = getPagination(searchParams);
+    const { where, orderBy } = buildOrgUserWhere(searchParams);
+
+    const [total, list] = await Promise.all([
+      prisma.orgUser.count({ where }),
+      prisma.orgUser.findMany({
+        where,
+        include: { point: true, user: { select: { id: true, email: true } } },
+        orderBy,
+        skip,
+        take,
+      }),
+    ]);
+
+    return ok({ total, page, pageSize, list });
+  } catch (e) {
+    return handleError(e, "org/manage/user");
+  }
+}
+
+const createSchema = z.object({
+  orgId: z.string().min(1),
+  name: z.string().min(1, "请输入姓名"),
+  description: z.string().nullish(),
+  userId: z.string().nullable().optional(), // 绑定系统用户（可为空，仅组织内成员）
+  active: z.boolean().default(true),
+});
+
+/** 添加组织用户 */
+export async function POST(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const body = await req.json().catch(() => null);
+    const parsed = createSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { orgId, name, description, userId, active } = parsed.data;
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    // 若绑定系统用户，校验存在且未在该组织重复绑定
+    if (userId) {
+      const sysUser = await prisma.user.findUnique({ where: { id: userId } });
+      if (!sysUser) return fail("系统用户不存在", 404);
+      const dup = await prisma.orgUser.findUnique({
+        where: { orgId_userId: { orgId, userId } },
+      });
+      if (dup) return fail("该系统用户已在此组织", 409);
+    }
+
+    const orgUser = await prisma.orgUser.create({
+      data: { orgId, name, description, userId, active },
+    });
+
+    return ok(orgUser, 201);
+  } catch (e) {
+    return handleError(e, "org/manage/user");
+  }
+}

@@ -1,0 +1,91 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { hashPassword } from "@/lib/password";
+import { requireRole, hasRole, ROLES } from "@/lib/auth";
+import { safeUser } from "@/lib/serialize";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+/** 用户列表（admin 及以上） */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireRole("admin");
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const page = Math.max(1, Number(searchParams.get("page") ?? 1));
+    const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 20)));
+    const q = searchParams.get("q")?.trim();
+
+    const where = q
+      ? {
+          OR: [
+            { name: { contains: q } },
+            { email: { contains: q } },
+            { phone: { contains: q } },
+          ],
+        }
+      : {};
+
+    const [total, list] = await Promise.all([
+      prisma.user.count({ where }),
+      prisma.user.findMany({
+        where,
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
+
+    return ok({ total, page, pageSize, list: list.map(safeUser) });
+  } catch (e) {
+    return handleError(e, "user/manage");
+  }
+}
+
+const createSchema = z.object({
+  name: z.string().min(1, "请输入姓名"),
+  email: z.string().email("邮箱格式不正确"),
+  password: z.string().min(6, "密码至少 6 位"),
+  phone: z.string().optional(),
+  description: z.string().nullish(),
+  prems: z.enum([ROLES.superadmin, ROLES.admin, ROLES.user]).default(ROLES.user),
+  active: z.boolean().default(true),
+});
+
+/** 创建用户 */
+export async function POST(req: Request) {
+  try {
+    const auth = await requireRole("admin");
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const body = await req.json().catch(() => null);
+    const parsed = createSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { name, email, password, phone, description, prems, active } = parsed.data;
+
+    // 越权防护：admin 只能创建 user；superadmin 才能创建 admin/superadmin
+    if (!hasRole(auth.user.prems, ROLES.superadmin) && prems !== ROLES.user) {
+      return fail("无权创建该角色", 403);
+    }
+
+    const exists = await prisma.user.findUnique({ where: { email } });
+    if (exists) return fail("该邮箱已被注册", 409);
+
+    const user = await prisma.user.create({
+      data: {
+        name,
+        email,
+        phone,
+        description,
+        prems,
+        active,
+        passwordHash: await hashPassword(password),
+      },
+    });
+
+    return ok(safeUser(user), 201);
+  } catch (e) {
+    return handleError(e, "user/manage");
+  }
+}

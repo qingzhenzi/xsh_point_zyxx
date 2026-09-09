@@ -1,0 +1,104 @@
+采用go + grom + vite vue simple模板
+
+altcha验证 查询接口cha   邮箱登录
+
+/api
+    /alert 系统公告
+    /user
+        /login seesion it user
+        /reset 重置密码和重置登录
+        /info 当前登录用户信息
+        /mange 管理用户账户 超管，管理员，用户
+        
+    /org
+        /manage 组织管理
+            /user 组织用户管理
+            /point 积分
+                /exec  添加，归档积分
+                /template 积分添加模板
+        /info 组织信息
+        /alert 组织公告
+        
+    /system
+        /config 系统配置 (邮件 altcha)
+        /cfg 公共配置 可配置站点默认展示组织和多展示组织，配置站点，组织公告
+    
+数据库设计
+其中都存在
+created_at
+updated_at
+
+config表
+可选配置参数值
+cfg表
+同上
+
+alert表
+id
+timestamptz
+org_id 为空为系统公告
+centent
+active 是否启用
+
+用户表
+id
+name
+description
+email
+phone
+active
+password_hash
+prems
+
+组织表
+id
+name
+description
+owner_user_id
+active是否启用
+
+组织用户表
+id
+user_id 系统用户id,无绑定仅组织内成员
+org_id
+name
+description
+active
+
+执行(地方)预设(如GJ/WS)
+id
+org_id
+name
+description
+active
+
+组预设表
+id
+org_id
+name
+description
+active
+
+
+组成员表
+id
+org_id
+org_user_id
+group_id
+ec_id执行预设表
+
+
+积分表
+id
+org_id
+org_user_id
+point
+
+
+积分流水表
+id
+org_id
+org_user_id
+point
+active
+

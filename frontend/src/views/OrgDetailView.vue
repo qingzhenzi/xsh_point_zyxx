@@ -1,0 +1,251 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { ElMessage, type FormInstance } from "element-plus";
+import { User, Files, Bell, Connection, Back, Edit } from "@element-plus/icons-vue";
+import { useAuthStore } from "@/stores/auth";
+import { orgApi, type Org } from "@/api";
+import OrgMembers from "@/components/org/OrgMembers.vue";
+import OrgPointLogs from "@/components/org/OrgPointLogs.vue";
+import OrgTemplates from "@/components/org/OrgTemplates.vue";
+import OrgWorks from "@/components/org/OrgWorks.vue";
+import OrgGroups from "@/components/org/OrgGroups.vue";
+import OrgTimeSlots from "@/components/org/OrgTimeSlots.vue";
+import OrgAlerts from "@/components/org/OrgAlerts.vue";
+
+const route = useRoute();
+const router = useRouter();
+const auth = useAuthStore();
+const orgId = route.params.id as string;
+
+const org = ref<Org | null>(null);
+const loading = ref(true);
+const failed = ref(false);
+/** 当前激活的功能标签页（供跨组件跳转，如从积分操作空态跳到模板创建） */
+const activeTab = ref("members");
+
+/** 是否有管理权（superadmin 或 org owner）——与管理端接口权限一致 */
+const canManage = computed(
+  () => !!org.value && (auth.isSuperadmin || org.value.ownerUserId === auth.user?.id)
+);
+
+// 非管理者视角只有公告标签，回退激活状态避免空白内容区
+watch(
+  canManage,
+  (v) => {
+    if (!v && activeTab.value !== "alerts") activeTab.value = "alerts";
+  },
+  { immediate: true }
+);
+
+/* 编辑组织 */
+const editVisible = ref(false);
+const editRef = ref<FormInstance>();
+const editForm = reactive({ name: "", description: "", active: true });
+
+async function load() {
+  loading.value = true;
+  failed.value = false;
+  try {
+    org.value = await orgApi.detail(orgId);
+  } catch {
+    failed.value = true;
+  } finally {
+    loading.value = false;
+  }
+}
+
+function openEdit() {
+  if (!org.value) return;
+  editForm.name = org.value.name;
+  editForm.description = org.value.description ?? "";
+  editForm.active = org.value.active;
+  editVisible.value = true;
+}
+
+async function saveEdit() {
+  const valid = await editRef.value?.validate().catch(() => false);
+  if (!valid) return;
+  try {
+    org.value = await orgApi.update(orgId, {
+      name: editForm.name.trim(),
+      description: editForm.description.trim() || null,
+      active: editForm.active,
+    });
+    ElMessage.success("已保存");
+    editVisible.value = false;
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "保存失败");
+  }
+}
+
+function fmtDate(d: string) {
+  return new Date(d).toLocaleDateString("zh-CN");
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div class="page">
+    <!-- 返回 -->
+    <div class="back-row">
+      <el-button link :icon="Back" @click="router.push('/orgs')">返回组织列表</el-button>
+    </div>
+
+    <div v-if="failed" class="page-card">
+      <el-empty description="组织不存在，或你无权查看该组织" :image-size="100">
+        <el-button type="primary" @click="router.push('/orgs')">返回</el-button>
+      </el-empty>
+    </div>
+
+    <div v-else v-loading="loading">
+      <!-- 组织概览 -->
+      <div class="page-card org-head" v-if="org">
+        <div class="org-head-main">
+          <div class="org-head-meta">
+            <div class="org-head-name-row">
+              <h2 class="org-head-name">{{ org.name }}</h2>
+              <el-tag :type="org.active ? 'success' : 'info'" effect="light">
+                {{ org.active ? "启用" : "停用" }}
+              </el-tag>
+              <el-tag v-if="!canManage" type="warning" effect="plain">只读模式</el-tag>
+            </div>
+            <p class="org-head-desc">{{ org.description || "暂无描述" }}</p>
+            <p class="org-head-sub">
+              负责人：{{ org.owner?.name ?? "-" }}（{{ org.owner?.email ?? "-" }}） ·
+              {{ fmtDate(org.createdAt) }} 创建
+            </p>
+          </div>
+        </div>
+        <div class="org-head-actions">
+          <el-button v-if="canManage" :icon="Edit" @click="openEdit">编辑信息</el-button>
+        </div>
+      </div>
+
+      <!-- 统计 -->
+      <el-row v-if="org" :gutter="16" style="margin-top: 16px">
+        <el-col :xs="12" :sm="6">
+          <div class="stat-card">
+            <div class="stat-icon icon-bg-primary"><el-icon><User /></el-icon></div>
+            <div>
+              <div class="stat-value">{{ org._count?.orgUsers ?? 0 }}</div>
+              <div class="stat-label">组织成员</div>
+            </div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="6">
+          <div class="stat-card">
+            <div class="stat-icon icon-bg-info"><el-icon><Files /></el-icon></div>
+            <div>
+              <div class="stat-value">{{ org._count?.workTemplates ?? 0 }}</div>
+              <div class="stat-label">工作模板</div>
+            </div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="6">
+          <div class="stat-card">
+            <div class="stat-icon icon-bg-success"><el-icon><Connection /></el-icon></div>
+            <div>
+              <div class="stat-value">{{ org._count?.groupPresets ?? 0 }}</div>
+              <div class="stat-label">组预设</div>
+            </div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="6">
+          <div class="stat-card">
+            <div class="stat-icon icon-bg-warning"><el-icon><Bell /></el-icon></div>
+            <div>
+              <div class="stat-value">{{ org._count?.alerts ?? 0 }}</div>
+              <div class="stat-label">组织公告</div>
+            </div>
+          </div>
+        </el-col>
+      </el-row>
+
+      <!-- 功能标签页 -->
+      <div class="page-card" style="margin-top: 16px" v-if="org">
+        <el-tabs v-model="activeTab">
+          <template v-if="canManage">
+            <el-tab-pane name="members" label="成员与积分" lazy>
+              <OrgMembers :org-id="orgId" @create-template="activeTab = 'templates'" />
+            </el-tab-pane>
+            <el-tab-pane name="logs" label="积分流水" lazy><OrgPointLogs :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="templates" label="积分模板" lazy><OrgTemplates :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="works" label="工作模板" lazy><OrgWorks :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="timeslots" label="时段配置" lazy><OrgTimeSlots :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="groups" label="组预设" lazy><OrgGroups :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="alerts" label="公告" lazy>
+              <OrgAlerts :org-id="orgId" :can-manage="canManage" />
+            </el-tab-pane>
+          </template>
+          <template v-else>
+            <el-tab-pane name="alerts" label="组织公告" lazy>
+              <OrgAlerts :org-id="orgId" :can-manage="canManage" />
+            </el-tab-pane>
+          </template>
+        </el-tabs>
+      </div>
+    </div>
+
+    <!-- 编辑组织 -->
+    <el-dialog v-model="editVisible" title="编辑组织" width="460px">
+      <el-form ref="editRef" :model="editForm" label-position="top" @submit.prevent="saveEdit">
+        <el-form-item label="组织名称" required>
+          <el-input v-model="editForm.name" maxlength="30" show-word-limit />
+        </el-form-item>
+        <el-form-item label="组织描述">
+          <el-input v-model="editForm.description" type="textarea" :rows="3" maxlength="200" show-word-limit />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-switch v-model="editForm.active" active-text="启用" inactive-text="停用" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" @click="saveEdit">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.back-row {
+  margin-bottom: 12px;
+}
+.org-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.org-head-main {
+  display: flex;
+  gap: 16px;
+  min-width: 0;
+}
+.org-head-meta {
+  min-width: 0;
+}
+.org-head-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.org-head-name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+.org-head-desc {
+  margin: 6px 0 0;
+  color: var(--app-text-secondary);
+  font-size: 14px;
+}
+.org-head-sub {
+  margin: 4px 0 0;
+  color: var(--app-text-muted);
+  font-size: 13px;
+}
+</style>

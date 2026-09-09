@@ -1,0 +1,41 @@
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { readStoredFile } from "@/lib/storage";
+import { fail, handleError } from "@/lib/response";
+import { NextResponse } from "next/server";
+
+/** 下载/预览流水附件（图片 inline 预览，其他 attachment 下载） */
+export async function GET(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { id } = await params;
+    const att = await prisma.pointLogAttachment.findUnique({ where: { id } });
+    if (!att) return fail("附件不存在", 404);
+    // 与流水列表一致的权限要求
+    if (!(await canManageOrg(auth.user, att.orgId))) return fail("无权访问该组织附件", 403);
+
+    const buf = await readStoredFile(att.storageKey);
+    if (!buf) return fail("附件文件已丢失", 404);
+
+    const inline = att.mimeType.startsWith("image/");
+    const url = new URL(req.url);
+    const forceDownload = url.searchParams.get("download") === "1";
+    const disposition = inline && !forceDownload ? "inline" : "attachment";
+    return new NextResponse(new Uint8Array(buf), {
+      headers: {
+        "Content-Type": att.mimeType,
+        "Content-Length": String(buf.length),
+        "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(att.fileName)}`,
+        "Cache-Control": "private, max-age=3600",
+      },
+    });
+  } catch (e) {
+    return handleError(e, "org/manage/point/attachment/[id]");
+  }
+}

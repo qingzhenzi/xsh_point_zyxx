@@ -1,0 +1,47 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+const createSchema = z.object({
+  orgUserId: z.string().min(1),
+  workTemplateId: z.string().min(1),
+});
+
+/** 添加组成员（成员 + 执行预设） */
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { id: groupId } = await params;
+    const group = await prisma.groupPreset.findUnique({ where: { id: groupId } });
+    if (!group) return fail("组不存在", 404);
+    if (!(await canManageOrg(auth.user, group.orgId))) return fail("无权操作该组织", 403);
+
+    const body = await req.json().catch(() => null);
+    const parsed = createSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { orgUserId, workTemplateId } = parsed.data;
+
+    // 校验成员与工作模板都属于该组织
+    const orgUser = await prisma.orgUser.findFirst({ where: { id: orgUserId, orgId: group.orgId } });
+    if (!orgUser) return fail("组织用户不存在", 404);
+    const wt = await prisma.workTemplate.findFirst({ where: { id: workTemplateId, orgId: group.orgId } });
+    if (!wt) return fail("工作模板不存在", 404);
+
+    const dup = await prisma.groupMember.findUnique({
+      where: { orgUserId_groupId_workTemplateId: { orgUserId, groupId, workTemplateId } },
+    });
+    if (dup) return fail("该成员在此组已有相同工作模板", 409);
+
+    const member = await prisma.groupMember.create({
+      data: { orgId: group.orgId, orgUserId, groupId, workTemplateId },
+    });
+    return ok(member, 201);
+  } catch (e) {
+    return handleError(e, "org/manage/group/[id]/member");
+  }
+}

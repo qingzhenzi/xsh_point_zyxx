@@ -1,0 +1,86 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { hashPassword } from "@/lib/password";
+import { requireRole, hasRole, ROLES, roleRank } from "@/lib/auth";
+import { safeUser } from "@/lib/serialize";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+const updateSchema = z.object({
+  name: z.string().min(1).optional(),
+  phone: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  password: z.string().min(6).optional(),
+  prems: z.enum([ROLES.superadmin, ROLES.admin, ROLES.user]).optional(),
+  active: z.boolean().optional(),
+});
+
+/** 更新用户 */
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireRole("admin");
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { id } = await params;
+    const target = await prisma.user.findUnique({ where: { id } });
+    if (!target) return fail("用户不存在", 404);
+
+    // 越权防护：不能修改比自己角色等级高的用户；平级也不能改（除非 superadmin 改 superadmin 除外）
+    if (!hasRole(auth.user.prems, ROLES.superadmin) && roleRank(target.prems) >= roleRank(auth.user.prems)) {
+      return fail("无权修改该用户", 403);
+    }
+
+    const body = await req.json().catch(() => null);
+    const parsed = updateSchema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+    const data = parsed.data;
+
+    // 角色变更越权防护
+    if (data.prems && !hasRole(auth.user.prems, ROLES.superadmin) && data.prems !== ROLES.user) {
+      return fail("无权设置该角色", 403);
+    }
+
+    const user = await prisma.user.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined && { name: data.name }),
+        ...(data.phone !== undefined && { phone: data.phone }),
+        ...(data.description !== undefined && { description: data.description }),
+        ...(data.prems !== undefined && { prems: data.prems }),
+        ...(data.active !== undefined && { active: data.active }),
+        ...(data.password !== undefined && { passwordHash: await hashPassword(data.password) }),
+      },
+    });
+
+    return ok(safeUser(user));
+  } catch (e) {
+    return handleError(e, "user/manage/[id]");
+  }
+}
+
+/** 删除用户 */
+export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireRole("admin");
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { id } = await params;
+
+    if (id === auth.user.id) return fail("不能删除自己", 400);
+
+    const target = await prisma.user.findUnique({ where: { id } });
+    if (!target) return fail("用户不存在", 404);
+
+    if (!hasRole(auth.user.prems, ROLES.superadmin) && roleRank(target.prems) >= roleRank(auth.user.prems)) {
+      return fail("无权删除该用户", 403);
+    }
+
+    // 若该用户是某些组织的 owner，禁止删除（需先转移组织）
+    const owned = await prisma.org.count({ where: { ownerUserId: id } });
+    if (owned > 0) return fail("该用户是组织的负责人，请先转移组织后再删除", 400);
+
+    await prisma.user.delete({ where: { id } });
+    return ok(null);
+  } catch (e) {
+    return handleError(e, "user/manage/[id]");
+  }
+}
