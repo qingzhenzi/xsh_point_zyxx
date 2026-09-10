@@ -290,7 +290,7 @@ let tplId = "";
 
   const patchedRange = await ad("PATCH", `/org/manage/point/template/${rangeId}`, { minPoint: 2 });
   ok("PATCH 范围（合并校验）", patchedRange.json?.ok === true && patchedRange.json.data.minPoint === 2);
-  await ad("DELETE", `/org/manage/point/template/${rangeId}`);
+  await ad("PATCH", `/org/manage/point/template/${rangeId}`, { active: false });
 }
 
 /* ---- 积分操作与流水 ---- */
@@ -300,6 +300,16 @@ let slotId = "";
   // 时段配置（发积分时可标记来源时间段）
   const slot = await ad("POST", "/org/manage/timeslot", { orgId: testOrgId, name: "__测试时段__", startTime: "09:00", endTime: "12:00", sort: 9 });
   ok("POST 时段", slot.json?.ok === true, slot.json?.error);
+  slotId = slot.json?.data?.id;
+  // 同名查重（启用中不可重名）
+  const dupSlot = await ad("POST", "/org/manage/timeslot", { orgId: testOrgId, name: "__测试时段__", startTime: "13:00", endTime: "14:00" });
+  ok("同名时段 → 400", dupSlot.status === 400);
+  const renameSlot = await ad("PATCH", `/org/manage/timeslot/${slotId}`, { name: "__测试时段改名__" });
+  ok("时段改名", renameSlot.json?.ok === true && renameSlot.json.data.name === "__测试时段改名__");
+  const renameDup = await ad("POST", "/org/manage/timeslot", { orgId: testOrgId, name: "__测试时段改名__", startTime: "13:00", endTime: "14:00" });
+  ok("改后同名 → 400", renameDup.status === 400);
+  const selfRename = await ad("PATCH", `/org/manage/timeslot/${slotId}`, { name: "__测试时段__" });
+  ok("改回原名（排除自身）", selfRename.json?.ok === true);
   slotId = slot.json?.data?.id;
   const badSlot = await ad("POST", "/org/manage/timeslot", { orgId: testOrgId, name: "x", startTime: "13:00", endTime: "09:00" });
   ok("开始>结束 → 400", badSlot.status === 400);
@@ -322,24 +332,67 @@ let slotId = "";
   });
   ok("add 缺 point → 400", noPoint.status === 400);
 
+  const zeroPoint = await ad("POST", "/org/manage/point/exec", {
+    orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 0,
+  });
+  ok("add point=0 → 400", zeroPoint.status === 400);
+
+  const badAction = await ad("POST", "/org/manage/point/exec", {
+    orgId: testOrgId, orgUserId: testMemberId, action: "archive",
+  });
+  ok("exec action=archive 已移除 → 400", badAction.status === 400);
+
   const logs = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&page=1&pageSize=10`);
   ok("GET 流水", logs.json?.ok === true && logs.json.data.total >= 2, `total=${logs.json?.data?.total}`);
   const first = logs.json?.data?.list?.find((l) => l.pointTemplate);
   ok("流水含模板名+时段", first?.pointTemplate?.name && first?.timeSlot?.name === "__测试时段__");
+  // 产生时状态快照
+  const snap = add.json?.data?.log?.snapshot;
+  ok(
+    "流水快照（成员/模板/时段/前后余额）",
+    snap?.memberName && snap.templateName && snap.timeSlotName === "__测试时段__" && snap.balanceBefore === 0 && snap.balanceAfter === 8,
+    JSON.stringify(snap)
+  );
+  ok("快照含时段范围", snap?.timeSlotRange === "09:00~12:00");
+  const detail = await ad("GET", `/org/manage/point/log/${add.json.data.log.id}`);
+  ok("详情含快照", detail.json?.ok === true && detail.json.data?.snapshot?.balanceAfter === 8);
 
   const slotFiltered = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&timeSlotId=${slotId}`);
   ok("按时段筛选流水", slotFiltered.json?.ok === true && slotFiltered.json.data.total >= 1);
 
   const filtered = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&type=active&startDate=2000-01-01&endDate=2099-01-01`);
   ok("GET 流水（筛选）", filtered.json?.ok === true);
+  // 加分/扣分筛选
+  const plus = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&direction=plus&page=1&pageSize=100`);
+  ok("direction=plus 全为加分", plus.json?.ok === true && plus.json.data.list.every((l) => l.point > 0) && plus.json.data.list.length >= 1);
+  const minus = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&direction=minus&page=1&pageSize=100`);
+  ok("direction=minus 全为扣分", minus.json?.ok === true && minus.json.data.list.every((l) => l.point < 0) && minus.json.data.list.length >= 1);
 
-  const arch = await ad("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "archive",
-  });
-  ok("exec archive 清零", arch.json?.ok === true && arch.json.data.balance === 0);
-
+  /* ---- 流水归档/恢复（归档 = 该笔不进入余额计算，需填写原因，余额 = SUM(active 流水)） ---- */
+  const balOf = async () => (await ad("GET", `/org/manage/user/${testMemberId}/stats`)).json?.data?.balance;
+  const bal0 = await balOf();
+  // 取一条 active 流水归档
+  const activeLog = logs.json?.data?.list?.find((l) => l.active);
+  const noReason = await ad("PATCH", `/org/manage/point/log/${activeLog.id}`, { active: false });
+  ok("归档无原因 → 400", noReason.status === 400);
+  const ARCH_REASON = "错记需作废，测试归档原因";
+  const archLog = await ad("PATCH", `/org/manage/point/log/${activeLog.id}`, { active: false, archiveReason: ARCH_REASON });
+  ok("归档流水（active=false + 原因）", archLog.json?.ok === true && archLog.json.data.log.active === false && archLog.json.data.log.archiveReason === ARCH_REASON);
+  const bal1 = await balOf();
+  ok("归档后余额 = 余额 - 流水分值", bal1 === bal0 - activeLog.point, `bal0=${bal0} bal1=${bal1} log=${activeLog.point}`);
+  // 幂等重复归档
+  const archAgain = await ad("PATCH", `/org/manage/point/log/${activeLog.id}`, { active: false, archiveReason: "重复" });
+  ok("重复归档幂等", archAgain.json?.ok === true && archAgain.json.data.balance === bal1);
+  // 归档视图可见且带原因
   const archLogs = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&type=archive`);
-  ok("归档流水可查", archLogs.json?.ok === true && archLogs.json.data.total >= 1);
+  const archivedInList = archLogs.json?.data?.list?.find((l) => l.id === activeLog.id);
+  ok("归档流水可查且含原因", archLogs.json?.ok === true && archivedInList?.archiveReason === ARCH_REASON);
+  // 恢复（原因清空）
+  const restore = await ad("PATCH", `/org/manage/point/log/${activeLog.id}`, { active: true });
+  ok("恢复流水重新计入且原因清空", restore.json?.ok === true && restore.json.data.balance === bal0 && restore.json.data.log.archiveReason === null);
+  // 恢复时携带原因参数不影响
+  const noLog = await ad("PATCH", `/org/manage/point/log/nonexistent-id`, { active: false, archiveReason: "x" });
+  ok("归档不存在流水 → 404", noLog.status === 404);
 
   const byUser = await us("POST", "/org/manage/point/exec", {
     orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 1,
@@ -349,16 +402,34 @@ let slotId = "";
 
 /* ---- 清理时段 ---- */
 {
-  if (slotId) await ad("DELETE", `/org/manage/timeslot/${slotId}`);
+  if (slotId) await ad("PATCH", `/org/manage/timeslot/${slotId}`, { active: false });
 }
 
-/* ---- 成员删除（级联） ---- */
-console.log("\n── 清理组织成员 ──");
+/* ---- 成员归档（重要数据仅归档，不再支持删除） ---- */
+console.log("\n── 成员归档/恢复 ──");
 {
   const d1 = await ad("DELETE", `/org/manage/user/${testMemberId}`);
-  ok("DELETE 成员甲", d1.json?.ok === true);
-  const d2 = await ad("DELETE", `/org/manage/user/${member2Id}`);
-  ok("DELETE 成员乙", d2.json?.ok === true);
+  ok("DELETE 成员 → 405（已移除删除功能）", d1.status === 405);
+  const a1 = await ad("PATCH", `/org/manage/user/${testMemberId}`, { active: false });
+  ok("归档成员甲", a1.json?.ok === true && a1.json.data.active === false);
+  // 归档成员不能发分
+  const blocked = await ad("POST", "/org/manage/point/exec", {
+    orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 1,
+  });
+  ok("归档成员发分 → 400", blocked.status === 400, blocked.json?.error);
+  // 列表默认不显示归档成员，active=all 可见
+  const after = await ad("GET", `/org/manage/user?orgId=${testOrgId}&pageSize=50`);
+  const onlyActive = after.json?.data?.list?.every?.((u) => u.active) ?? true;
+  ok("成员列表默认不含归档", onlyActive && !after.json.data.list.some((u) => u.id === testMemberId));
+  const withAll = await ad("GET", `/org/manage/user?orgId=${testOrgId}&pageSize=50&active=all`);
+  ok("active=all 含归档", withAll.json?.data?.list?.some?.((u) => u.id === testMemberId) ?? false);
+  const archivedOnly = await ad("GET", `/org/manage/user?orgId=${testOrgId}&pageSize=50&active=false`);
+  ok("active=false 仅归档", archivedOnly.json?.data?.list?.every?.((u) => !u.active) ?? false);
+  // 恢复
+  const r1 = await ad("PATCH", `/org/manage/user/${testMemberId}`, { active: true });
+  ok("恢复成员甲", r1.json?.ok === true && r1.json.data.active === true);
+  const r2 = await ad("PATCH", `/org/manage/user/${member2Id}`, { active: false });
+  ok("归档成员乙", r2.json?.ok === true);
 }
 
 /* ============================ 6. 系统配置 ============================ */

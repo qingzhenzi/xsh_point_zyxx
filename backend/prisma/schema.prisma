@@ -76,6 +76,7 @@ model Org {
   description String?
   ownerUserId String   @map("owner_user_id")
   active      Boolean  @default(true)
+  publicStats Boolean  @default(false) @map("public_stats")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -211,6 +212,10 @@ model PointLog {
   point     Int
   note      String?
   active    Boolean  @default(true)
+  /// 归档原因（归档时必填，恢复时清空）
+  archiveReason String? @map("archive_reason")
+  /// 产生时的状态快照：成员名、所在组及组内工作、模板名/分值、时段、操作前后余额
+  snapshot Json? @map("snapshot")
   pointTemplateId String? @map("point_template_id")
   timeSlotId      String? @map("time_slot_id")
   createdAt DateTime @default(now()) @map("created_at")

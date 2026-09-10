@@ -17,6 +17,7 @@ declare module "vue-router" {
 const routes: RouteRecordRaw[] = [
   { path: "/login", component: () => import("@/views/LoginView.vue"), meta: { public: true, title: "登录" } },
   { path: "/reset", component: () => import("@/views/ResetPasswordView.vue"), meta: { public: true, title: "重置密码" } },
+  { path: "/public/org/:orgId", component: () => import("@/views/PublicOrgStatsView.vue"), meta: { public: true, title: "组织公示" } },
   {
     path: "/",
     component: () => import("@/layouts/MainLayout.vue"),

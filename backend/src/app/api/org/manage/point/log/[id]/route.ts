@@ -1,7 +1,8 @@
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
-import { ok, fail, handleError } from "@/lib/response";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
 
 /** 单条积分流水详情（含成员/模板/时段/附件） */
 export async function GET(
@@ -17,7 +18,7 @@ export async function GET(
       where: { id },
       include: {
         orgUser: { select: { id: true, name: true } },
-        pointTemplate: { select: { id: true, name: true } },
+        pointTemplate: { select: { id: true, name: true, point: true } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
         attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } },
       },
@@ -26,6 +27,76 @@ export async function GET(
     if (!(await canManageOrg(auth.user, log.orgId))) return fail("无权访问该组织流水", 403);
 
     return ok(log);
+  } catch (e) {
+    return handleError(e, "org/manage/point/log/[id]");
+  }
+}
+
+const patchSchema = z.object({
+  /** false 归档（不进入余额计算，需填写原因）/ true 恢复（原因清空） */
+  active: z.boolean(),
+  /** 归档原因（归档时必填，1~100 字） */
+  archiveReason: z.string().trim().min(1).max(100).optional(),
+});
+
+/**
+ * 归档/恢复单条流水（事务，余额同步）
+ * 余额语义：Point.point = 全部 active 流水之和。
+ * - 归档：该流水退出计算，余额重算 = SUM(active)
+ * - 恢复：重新计入，余额重算
+ * 幂等：状态相同时直接返回。
+ */
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const parsed = patchSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { id } = await params;
+    const log = await prisma.pointLog.findUnique({ where: { id } });
+    if (!log) return fail("流水不存在", 404);
+    if (!(await canManageOrg(auth.user, log.orgId))) return fail("无权操作该组织流水", 403);
+
+    const { active, archiveReason } = parsed.data;
+    if (!active && !archiveReason) return fail("归档必须填写原因", 400);
+
+    if (log.active === active) {
+      // 幂等
+      const balance = (await prisma.point.findUnique({ where: { orgUserId: log.orgUserId } }))?.point ?? 0;
+      return ok({ log, balance });
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.pointLog.update({
+        where: { id },
+        data: { active, ...(active ? { archiveReason: null } : { archiveReason: archiveReason! }) },
+        include: {
+          orgUser: { select: { id: true, name: true } },
+          pointTemplate: { select: { id: true, name: true, point: true } },
+          timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+          attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } },
+        },
+      });
+      // 重算余额 = SUM(active 流水)（自动修复历史不一致）
+      const sum = await tx.pointLog.aggregate({
+        _sum: { point: true },
+        where: { orgUserId: log.orgUserId, active: true },
+      });
+      const balance = sum._sum.point ?? 0;
+      await tx.point.upsert({
+        where: { orgUserId: log.orgUserId },
+        create: { orgId: log.orgId, orgUserId: log.orgUserId, point: balance },
+        update: { point: balance },
+      });
+      return { log: updated, balance };
+    });
+
+    return ok(result);
   } catch (e) {
     return handleError(e, "org/manage/point/log/[id]");
   }

@@ -38,21 +38,3 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return handleError(e, "org/manage/group/[id]");
   }
 }
-
-/** 删除组预设 */
-export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const auth = await requireUser();
-    if (!auth.ok) return fail(auth.error, auth.status);
-
-    const { id } = await params;
-    const group = await prisma.groupPreset.findUnique({ where: { id } });
-    if (!group) return fail("组不存在", 404);
-    if (!(await canManageOrg(auth.user, group.orgId))) return fail("无权操作该组织", 403);
-
-    await prisma.groupPreset.delete({ where: { id } });
-    return ok(null);
-  } catch (e) {
-    return handleError(e, "org/manage/group/[id]");
-  }
-}

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessage, type FormInstance } from "element-plus";
+import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import { User, Files, Bell, Connection, Back, Edit } from "@element-plus/icons-vue";
 import { useAuthStore } from "@/stores/auth";
 import { orgApi, type Org } from "@/api";
@@ -11,6 +11,7 @@ import OrgTemplates from "@/components/org/OrgTemplates.vue";
 import OrgWorks from "@/components/org/OrgWorks.vue";
 import OrgGroups from "@/components/org/OrgGroups.vue";
 import OrgTimeSlots from "@/components/org/OrgTimeSlots.vue";
+import OrgArchived from "@/components/org/OrgArchived.vue";
 import OrgAlerts from "@/components/org/OrgAlerts.vue";
 
 const route = useRoute();
@@ -23,6 +24,26 @@ const loading = ref(true);
 const failed = ref(false);
 /** 当前激活的功能标签页（供跨组件跳转，如从积分操作空态跳到模板创建） */
 const activeTab = ref("members");
+
+/* 各 tab 组件实例：跨 tab 操作（如组预设改组员、归档页归档模板）后，
+   tab 切换时刷新所有已挂载的 tab，避免 lazy pane 缓存旧数据 */
+const membersRef = ref<InstanceType<typeof OrgMembers>>();
+const logsRef = ref<InstanceType<typeof OrgPointLogs>>();
+const templatesRef = ref<InstanceType<typeof OrgTemplates>>();
+const worksRef = ref<InstanceType<typeof OrgWorks>>();
+const slotsRef = ref<InstanceType<typeof OrgTimeSlots>>();
+const groupsRef = ref<InstanceType<typeof OrgGroups>>();
+const archivedRef = ref<InstanceType<typeof OrgArchived>>();
+
+function onTabChange() {
+  membersRef.value?.reload?.();
+  logsRef.value?.reload?.();
+  templatesRef.value?.reload?.();
+  worksRef.value?.reload?.();
+  slotsRef.value?.reload?.();
+  groupsRef.value?.reload?.();
+  archivedRef.value?.reload?.();
+}
 
 /** 是否有管理权（superadmin 或 org owner）——与管理端接口权限一致 */
 const canManage = computed(
@@ -41,7 +62,7 @@ watch(
 /* 编辑组织 */
 const editVisible = ref(false);
 const editRef = ref<FormInstance>();
-const editForm = reactive({ name: "", description: "", active: true });
+const editForm = reactive({ name: "", description: "", active: true, publicStats: false });
 
 async function load() {
   loading.value = true;
@@ -55,11 +76,22 @@ async function load() {
   }
 }
 
+function copyPublicLink() {
+  const url = `${window.location.origin}/public/org/${orgId}`;
+  navigator.clipboard
+    .writeText(url)
+    .then(() => ElMessage.success("公示链接已复制"))
+    .catch(() => {
+      ElMessageBox.alert(url, "公示链接", { confirmButtonText: "知道了" });
+    });
+}
+
 function openEdit() {
   if (!org.value) return;
   editForm.name = org.value.name;
   editForm.description = org.value.description ?? "";
   editForm.active = org.value.active;
+  editForm.publicStats = org.value.publicStats;
   editVisible.value = true;
 }
 
@@ -71,6 +103,7 @@ async function saveEdit() {
       name: editForm.name.trim(),
       description: editForm.description.trim() || null,
       active: editForm.active,
+      publicStats: editForm.publicStats,
     });
     ElMessage.success("已保存");
     editVisible.value = false;
@@ -109,6 +142,7 @@ onMounted(load);
               <el-tag :type="org.active ? 'success' : 'info'" effect="light">
                 {{ org.active ? "启用" : "停用" }}
               </el-tag>
+              <el-tag v-if="org.publicStats" type="success" effect="plain">公示中</el-tag>
               <el-tag v-if="!canManage" type="warning" effect="plain">只读模式</el-tag>
             </div>
             <p class="org-head-desc">{{ org.description || "暂无描述" }}</p>
@@ -119,6 +153,7 @@ onMounted(load);
           </div>
         </div>
         <div class="org-head-actions">
+          <el-button v-if="canManage && org.publicStats" @click="copyPublicLink">复制公示链接</el-button>
           <el-button v-if="canManage" :icon="Edit" @click="openEdit">编辑信息</el-button>
         </div>
       </div>
@@ -165,16 +200,17 @@ onMounted(load);
 
       <!-- 功能标签页 -->
       <div class="page-card" style="margin-top: 16px" v-if="org">
-        <el-tabs v-model="activeTab">
+        <el-tabs v-model="activeTab" @tab-change="onTabChange">
           <template v-if="canManage">
             <el-tab-pane name="members" label="成员与积分" lazy>
-              <OrgMembers :org-id="orgId" @create-template="activeTab = 'templates'" />
+              <OrgMembers ref="membersRef" :org-id="orgId" @create-template="activeTab = 'templates'" />
             </el-tab-pane>
-            <el-tab-pane name="logs" label="积分流水" lazy><OrgPointLogs :org-id="orgId" /></el-tab-pane>
-            <el-tab-pane name="templates" label="积分模板" lazy><OrgTemplates :org-id="orgId" /></el-tab-pane>
-            <el-tab-pane name="works" label="工作模板" lazy><OrgWorks :org-id="orgId" /></el-tab-pane>
-            <el-tab-pane name="timeslots" label="时段配置" lazy><OrgTimeSlots :org-id="orgId" /></el-tab-pane>
-            <el-tab-pane name="groups" label="组预设" lazy><OrgGroups :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="logs" label="积分流水" lazy><OrgPointLogs ref="logsRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="templates" label="积分模板" lazy><OrgTemplates ref="templatesRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="works" label="工作模板" lazy><OrgWorks ref="worksRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="timeslots" label="时段配置" lazy><OrgTimeSlots ref="slotsRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="groups" label="组预设" lazy><OrgGroups ref="groupsRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane v-if="canManage" name="archived" label="归档数据" lazy><OrgArchived ref="archivedRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="alerts" label="公告" lazy>
               <OrgAlerts :org-id="orgId" :can-manage="canManage" />
             </el-tab-pane>
@@ -200,6 +236,12 @@ onMounted(load);
         <el-form-item label="状态">
           <el-switch v-model="editForm.active" active-text="启用" inactive-text="停用" />
         </el-form-item>
+        <el-form-item label="公示完整分析页">
+          <div class="public-switch-box">
+            <el-switch v-model="editForm.publicStats" active-text="公开" inactive-text="不公开" />
+            <el-text type="info" size="small">开启后，任何人可通过链接免登录查看组织积分分析（成员积分榜、趋势、分布）</el-text>
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
@@ -210,6 +252,11 @@ onMounted(load);
 </template>
 
 <style scoped>
+.public-switch-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .back-row {
   margin-bottom: 12px;
 }

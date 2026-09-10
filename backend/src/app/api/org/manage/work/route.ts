@@ -17,10 +17,11 @@ export async function GET(req: Request) {
 
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
 
+    const archivedOnly = searchParams.get("active") === "false"; // 归档数据页传 active=false
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const [total, list] = await Promise.all([
-      prisma.workTemplate.count({ where: { orgId } }),
-      prisma.workTemplate.findMany({ where: { orgId }, orderBy: { createdAt: "desc" }, skip, take }),
+      prisma.workTemplate.count({ where: { orgId, ...(archivedOnly ? { active: false } : { active: true }) } }),
+      prisma.workTemplate.findMany({ where: { orgId, ...(archivedOnly ? { active: false } : { active: true }) }, orderBy: { createdAt: "desc" }, skip, take }),
     ]);
     return ok({ total, page, pageSize, list });
   } catch (e) {

@@ -38,21 +38,3 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return handleError(e, "org/manage/work/[id]");
   }
 }
-
-/** 删除工作模板 */
-export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const auth = await requireUser();
-    if (!auth.ok) return fail(auth.error, auth.status);
-
-    const { id } = await params;
-    const wt = await prisma.workTemplate.findUnique({ where: { id } });
-    if (!wt) return fail("工作模板不存在", 404);
-    if (!(await canManageOrg(auth.user, wt.orgId))) return fail("无权操作该组织", 403);
-
-    await prisma.workTemplate.delete({ where: { id } });
-    return ok(null);
-  } catch (e) {
-    return handleError(e, "org/manage/work/[id]");
-  }
-}

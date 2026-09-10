@@ -52,22 +52,3 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return handleError(e, "org/manage/user/[id]");
   }
 }
-
-/** 删除组织用户（级联删除其积分、流水、组成员） */
-export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const auth = await requireUser();
-    if (!auth.ok) return fail(auth.error, auth.status);
-
-    const { id } = await params;
-    const orgUser = await prisma.orgUser.findUnique({ where: { id } });
-    if (!orgUser) return fail("组织用户不存在", 404);
-
-    if (!(await canManageOrg(auth.user, orgUser.orgId))) return fail("无权操作该组织", 403);
-
-    await prisma.orgUser.delete({ where: { id } });
-    return ok(null);
-  } catch (e) {
-    return handleError(e, "org/manage/user/[id]");
-  }
-}

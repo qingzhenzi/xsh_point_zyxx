@@ -26,6 +26,8 @@ export async function GET(req: Request) {
       prisma.pointLog.count({ where }),
       prisma.pointLog.findMany({
         where,
+        // 列表不需要快照（详情页才展示），省去每条 ~250B 的传输
+        omit: { snapshot: true },
         include: {
           orgUser: { select: { id: true, name: true } },
           pointTemplate: { select: { id: true, name: true, point: true } },

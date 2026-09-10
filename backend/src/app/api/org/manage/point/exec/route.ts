@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
@@ -8,8 +9,8 @@ import { ok, fail, handleError, zodMessage } from "@/lib/response";
 const schema = z.object({
   orgId: z.string().min(1),
   orgUserId: z.string().min(1),
-  action: z.enum(["add", "archive"]),
-  point: z.number().int().optional(), // add 时必填，可正可负
+  action: z.literal("add"), // 仅发放/扣除；流水归档走 PATCH /point/log/[id]
+  point: z.number().int(), // 可正可负，0 拒绝
   note: z.string().optional(),
   pointTemplateId: z.string().optional(), // 关联积分模板（可选）
   timeSlotId: z.string().optional(), // 关联时段（可选）
@@ -17,8 +18,10 @@ const schema = z.object({
 
 /**
  * 积分操作（事务保证余额与流水一致）
- * - add:     添加积分（point 正负），流水 active=true
- * - archive: 归档当前余额：生成一条负流水（active=false）并把余额清零
+ * - add: 添加积分（point 正负），流水 active=true
+ *
+ * 归档语义：流水归档（active=false）表示该笔不进入余额计算，
+ * 见 PATCH /org/manage/point/log/[id]，余额 = 全部 active 流水之和。
  *
  * 支持两种请求体：
  * - application/json：纯 JSON（无附件，向后兼容）
@@ -50,70 +53,74 @@ export async function POST(req: Request) {
     const { orgId, orgUserId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
 
-    if (action === "add" && point === undefined) {
-      return fail("添加积分时 point 必填", 400);
-    }
+    if (point === 0) return fail("积分变动不能为 0", 400);
 
     // 关联字段归属校验（不属于该组织则拒绝，避免脏关联）
+    let tpl: { name: string; point: number } | null = null;
     if (pointTemplateId) {
-      const tpl = await prisma.pointTemplate.findFirst({ where: { id: pointTemplateId, orgId } });
-      if (!tpl) return fail("积分模板不存在", 404);
+      const found = await prisma.pointTemplate.findFirst({ where: { id: pointTemplateId, orgId } });
+      if (!found) return fail("积分模板不存在", 404);
+      if (!found.active) return fail("积分模板已归档", 400);
+      tpl = { name: found.name, point: found.point };
     }
+    let slot: { name: string; startTime: string | null; endTime: string | null } | null = null;
     if (timeSlotId) {
-      const slot = await prisma.timeSlot.findFirst({ where: { id: timeSlotId, orgId } });
-      if (!slot) return fail("时段不存在", 404);
+      const found = await prisma.timeSlot.findFirst({ where: { id: timeSlotId, orgId } });
+      if (!found) return fail("时段不存在", 404);
+      slot = { name: found.name, startTime: found.startTime, endTime: found.endTime };
     }
 
     const orgUser = await prisma.orgUser.findFirst({ where: { id: orgUserId, orgId } });
     if (!orgUser) return fail("组织用户不存在", 404);
+    if (!orgUser.active) return fail("成员已归档，无法操作积分", 400);
+
+    // 快照：成员当时的组及组内工作（含已归档组，记录历史事实）
+    const groupMembers = await prisma.groupMember.findMany({
+      where: { orgUserId },
+      include: {
+        groupPreset: { select: { name: true } },
+        workTemplate: { select: { name: true } },
+      },
+    });
 
     const result = await prisma.$transaction(async (tx) => {
       // 当前余额
       const current = await tx.point.findUnique({ where: { orgUserId } });
       const balance = current?.point ?? 0;
 
-      if (action === "add") {
-        const delta = point!;
-        // 更新余额
-        await tx.point.upsert({
-          where: { orgUserId },
-          create: { orgId, orgUserId, point: delta },
-          update: { point: { increment: delta } },
-        });
-        // 写流水（记录来源模板与时段）
-        const log = await tx.pointLog.create({
-          data: {
-            orgId,
-            orgUserId,
-            point: delta,
-            note,
-            active: true,
-            ...(pointTemplateId && { pointTemplateId }),
-            ...(timeSlotId && { timeSlotId }),
-          },
-        });
-        return { balance: balance + delta, log };
-      }
-
-      // archive：清零并留档
+      const delta = point!;
+      // 更新余额
+      await tx.point.upsert({
+        where: { orgUserId },
+        create: { orgId, orgUserId, point: delta },
+        update: { point: { increment: delta } },
+      });
+      // 当时状态快照（详情页优先展示快照，旧流水回退实时关联）
+      const snapshot = {
+        memberName: orgUser.name,
+        groups: groupMembers.map((gm) => ({ name: gm.groupPreset.name, work: gm.workTemplate?.name ?? null })),
+        ...(tpl && { templateName: tpl.name, templatePoint: tpl.point }),
+        ...(slot && {
+          timeSlotName: slot.name,
+          ...(slot.startTime && slot.endTime && { timeSlotRange: `${slot.startTime}~${slot.endTime}` }),
+        }),
+        balanceBefore: balance,
+        balanceAfter: balance + delta,
+      };
+      // 写流水（记录来源模板与时段）
       const log = await tx.pointLog.create({
         data: {
           orgId,
           orgUserId,
-          point: -balance,
-          note: note ?? "归档",
-          active: false,
+          point: delta,
+          note,
+          active: true,
+          snapshot: snapshot as unknown as Prisma.InputJsonValue,
+          ...(pointTemplateId && { pointTemplateId }),
           ...(timeSlotId && { timeSlotId }),
         },
       });
-      if (balance !== 0) {
-        await tx.point.upsert({
-          where: { orgUserId },
-          create: { orgId, orgUserId, point: 0 },
-          update: { point: 0 },
-        });
-      }
-      return { balance: 0, log };
+      return { balance: balance + delta, log };
     });
 
     // 附件：先校验全部通过再落盘，随后写库（失败则清理已落盘文件，避免孤儿文件）

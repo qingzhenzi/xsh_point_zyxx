@@ -6,6 +6,7 @@ import { orgApi, type OrgUser, type PointTemplate, type GroupPreset, type WorkTe
 import { useAuthStore } from "@/stores/auth";
 import UserSelect from "@/components/UserSelect.vue";
 import MemberSelect from "./MemberSelect.vue";
+import MemberDetailDrawer from "./MemberDetailDrawer.vue";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -18,11 +19,38 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = 20;
 const keyword = ref("");
+
+/* ---------- 组织积分总结（页顶卡片） ---------- */
+const orgStats = ref({
+  memberTotal: 0,
+  memberActive: 0,
+  memberDisabled: 0,
+  totalBalance: 0,
+  monthEarned: 0,
+  monthSpent: 0,
+  monthNet: 0,
+  todayCount: 0,
+});
+async function loadOrgStats() {
+  try {
+    orgStats.value = await orgApi.orgPointStats(props.orgId);
+  } catch {
+    /* 非关键数据，失败不阻塞页面 */
+  }
+}
+
+/* ---------- 成员详情抽屉 ---------- */
+const drawerVisible = ref(false);
+const detailMember = ref<OrgUser | null>(null);
+function openDetail(row: OrgUser) {
+  detailMember.value = row;
+  drawerVisible.value = true;
+}
 const loading = ref(false);
 
 /* ---------- 筛选（与导出共用参数） ---------- */
 const filters = reactive({
-  active: "" as "" | "true" | "false",
+  active: "" as "" | "false" | "all",
   bound: "" as "" | "yes" | "no",
   groupId: "",
   workTemplateId: "",
@@ -46,7 +74,8 @@ const hasFilters = computed(
 function buildFilterParams() {
   return {
     q: keyword.value.trim() || undefined,
-    active: (filters.active || undefined) as boolean | undefined,
+    // 默认（空）不传 → 后端仅返回未归档；"false" 仅归档；"all" 含归档
+    active: (filters.active || undefined) as "false" | "all" | undefined,
     bound: (filters.bound || undefined) as "yes" | "no" | undefined,
     groupId: filters.groupId || undefined,
     workTemplateId: filters.workTemplateId || undefined,
@@ -103,12 +132,12 @@ const editRules = { name: [{ required: true, message: "请输入姓名", trigger
 /**
  * 加分 / 扣分必须基于积分模板：先选模板（带出预设分值），
  * 允许在本次操作中临时调整分值，提交后不影响模板本身。
- * 归档清零不需要模板。
+ * 流水归档在「积分流水」页针对已有流水操作，不在此处。
  */
 const pointVisible = ref(false);
 const pointTarget = ref<OrgUser | null>(null);
 const pointForm = reactive({
-  mode: "add" as "add" | "subtract" | "archive",
+  mode: "add" as "add" | "subtract",
   value: 1,
   note: "",
 });
@@ -168,14 +197,18 @@ const memberWork = computed<WorkTemplate | null>(() => {
   return null;
 });
 
-/** 成员所在组列表：[{ 组名, 组员记录, 工作 }]（可同时属于多个组） */
+/** 成员所在组列表（同组多条工作记录聚为一个 tag，工作全部展示） */
 function memberGroups(uid: string) {
-  const hits: { name: string; workName: string }[] = [];
+  const map = new Map<string, { id: string; name: string; works: string[] }>();
   for (const g of groups.value) {
-    const m = (g.groupMembers ?? []).find((x) => x.orgUserId === uid);
-    if (m) hits.push({ name: g.name, workName: m.workTemplate?.name ?? "" });
+    for (const m of g.groupMembers ?? []) {
+      if (m.orgUserId !== uid) continue;
+      const entry = map.get(g.id) ?? { id: g.id, name: g.name, works: [] };
+      if (m.workTemplate?.name) entry.works.push(m.workTemplate.name);
+      map.set(g.id, entry);
+    }
   }
-  return hits;
+  return [...map.values()];
 }
 
 /** 筛选下拉与所在组列用的组/工作数据 */
@@ -281,6 +314,8 @@ async function load() {
   }
   // 组/工作数据用于「所在组」列、发分时的成员工作匹配与筛选下拉
   loadFilterMeta();
+  // 积分可能变化，同步刷新总结卡片
+  loadOrgStats();
 }
 
 function search() {
@@ -336,22 +371,26 @@ async function saveEdit() {
   }
 }
 
-async function removeMember(u: OrgUser) {
+/** 归档/恢复成员（不删数据，可随时恢复） */
+async function toggleArchive(u: OrgUser) {
+  const toActive = !u.active;
   try {
     await ElMessageBox.confirm(
-      `确定移除「${u.name}」吗？其积分余额与流水将一并删除，不可恢复。`,
-      "移除成员",
-      { type: "warning", confirmButtonText: "确定移除", cancelButtonText: "取消" }
+      toActive
+        ? `确定恢复「${u.name}」吗？恢复后重新显示在成员列表。`
+        : `确定归档「${u.name}」吗？归档后不再显示在成员列表，积分与历史流水全部保留，可随时在「归档数据」页恢复。`,
+      toActive ? "恢复成员" : "归档成员",
+      { type: "warning", confirmButtonText: toActive ? "确定恢复" : "确定归档", cancelButtonText: "取消" }
     );
   } catch {
     return;
   }
   try {
-    await orgApi.removeUser(u.id);
-    ElMessage.success("已移除");
+    await orgApi.updateUser(u.id, { active: toActive });
+    ElMessage.success(toActive ? "已恢复" : "已归档");
     load();
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "移除失败");
+    ElMessage.error(e instanceof Error ? e.message : (toActive ? "恢复失败" : "归档失败"));
   }
 }
 
@@ -370,6 +409,10 @@ function openPoint(u: OrgUser) {
 
 function openBatchPoint() {
   if (!selection.value.length) return;
+  if (selection.value.some((r) => !r.active)) {
+    ElMessage.warning("所选成员包含已归档成员，请取消勾选后再操作积分");
+    return;
+  }
   batchMode.value = true;
   pointTarget.value = null;
   pointForm.mode = "add";
@@ -386,37 +429,31 @@ async function submitPoint() {
   const targets = pointTargets.value;
   if (!targets.length) return;
 
-  let action: "add" | "archive" = "add";
-  let point: number | undefined;
   let note = pointForm.note.trim();
 
-  if (pointForm.mode === "archive") {
-    action = "archive";
-  } else {
-    const tpl = selectedTemplate.value;
-    if (!tpl) {
-      ElMessage.warning("请先选择积分模板");
-      return;
-    }
-    const range = tplRange.value!;
-    if (range.fixed && pointForm.value !== range.def) {
-      pointForm.value = range.def;
-    }
-    if (pointForm.value < range.lo || pointForm.value > range.hi) {
-      ElMessage.warning(`分数需在模板范围内（${range.lo} ~ ${range.hi} 分）`);
-      return;
-    }
-    point = pointForm.mode === "add" ? pointForm.value : -pointForm.value;
-    // 未填备注时以模板名作为流水出处
-    if (!note) note = tpl.name;
+  const tpl = selectedTemplate.value;
+  if (!tpl) {
+    ElMessage.warning("请先选择积分模板");
+    return;
   }
+  const range = tplRange.value!;
+  if (range.fixed && pointForm.value !== range.def) {
+    pointForm.value = range.def;
+  }
+  if (pointForm.value < range.lo || pointForm.value > range.hi) {
+    ElMessage.warning(`分数需在模板范围内（${range.lo} ~ ${range.hi} 分）`);
+    return;
+  }
+  const point = pointForm.mode === "add" ? pointForm.value : -pointForm.value;
+  // 未填备注时以模板名作为流水出处
+  if (!note) note = tpl.name;
 
   const execArgs = {
     orgId: props.orgId,
-    action,
+    action: "add" as const,
     point,
     note: note || undefined,
-    pointTemplateId: pointForm.mode !== "archive" ? selectedTemplate.value?.id : undefined,
+    pointTemplateId: selectedTemplate.value?.id,
     timeSlotId: selectedSlotId.value || undefined,
   };
 
@@ -436,15 +473,13 @@ async function submitPoint() {
     pointVisible.value = false;
     load();
     if (failed) ElMessage.warning(`批量完成：成功 ${success} 人，失败 ${failed} 人`);
-    else ElMessage.success(pointForm.mode === "archive" ? `已归档清零（${success} 人）` : `批量发放成功（${success} 人）`);
+    else ElMessage.success(`批量发放成功（${success} 人）`);
     return;
   }
 
   try {
     const result = await orgApi.execPoint({ ...execArgs, orgUserId: targets[0].id }, collectPointFiles());
-    ElMessage.success(
-      pointForm.mode === "archive" ? "已归档清零" : `操作成功，当前余额 ${result.balance}`
-    );
+    ElMessage.success(`操作成功，当前余额 ${result.balance}`);
     pointVisible.value = false;
     load();
   } catch (e) {
@@ -452,11 +487,11 @@ async function submitPoint() {
   }
 }
 
-/** 批量启用/停用成员 */
+/** 批量恢复成员（归档数据页/含归档视图用） */
 async function batchSetActive(active: boolean) {
   const rows = selection.value.filter((r) => r.active !== active);
   if (!rows.length) {
-    ElMessage.info("所选成员均已是该状态");
+    ElMessage.info(active ? "所选成员均未归档" : "所选成员均已归档");
     return;
   }
   let success = 0;
@@ -471,7 +506,7 @@ async function batchSetActive(active: boolean) {
   }
   load();
   if (failed) ElMessage.warning(`批量完成：成功 ${success} 人，失败 ${failed} 人`);
-  else ElMessage.success(active ? `已启用 ${success} 名成员` : `已停用 ${success} 名成员`);
+  else ElMessage.success(active ? `已恢复 ${success} 名成员` : `已归档 ${success} 名成员`);
 }
 
 /** 批量加入组：为选中成员创建组员关系（保留其原有组） */
@@ -516,14 +551,14 @@ async function batchAddToGroup() {
   else ElMessage.success(`已将 ${success} 名成员加入「${gName}」`);
 }
 
-/** 批量移除成员 */
-async function batchRemove() {
+/** 批量归档成员 */
+async function batchArchive() {
   const count = selection.value.length;
   try {
     await ElMessageBox.confirm(
-      `确定移除选中的 ${count} 名成员吗？其积分余额与组内关联将被删除，历史流水保留。`,
-      "批量移除成员",
-      { type: "warning", confirmButtonText: "确定移除", cancelButtonText: "取消" }
+      `确定归档选中的 ${count} 名成员吗？归档后不再显示，积分与历史流水保留，可在「归档数据」页恢复。`,
+      "批量归档成员",
+      { type: "warning", confirmButtonText: "确定归档", cancelButtonText: "取消" }
     );
   } catch {
     return;
@@ -532,7 +567,7 @@ async function batchRemove() {
   let failed = 0;
   for (const r of [...selection.value]) {
     try {
-      await orgApi.removeUser(r.id);
+      await orgApi.updateUser(r.id, { active: false });
       success++;
     } catch {
       failed++;
@@ -541,7 +576,7 @@ async function batchRemove() {
   selection.value = [];
   load();
   if (failed) ElMessage.warning(`批量完成：成功 ${success} 人，失败 ${failed} 人`);
-  else ElMessage.success(`已移除 ${success} 名成员`);
+  else ElMessage.success(`已归档 ${success} 名成员（可在归档数据页恢复）`);
 }
 
 /** 导出成员 + 积分余额 CSV（带当前筛选条件） */
@@ -556,11 +591,40 @@ function fmtBalance(p?: number | null) {
   return v > 0 ? `+${v}` : `${v}`;
 }
 
-onMounted(load);
+onMounted(() => {
+  load();
+  loadOrgStats();
+});
+/* 供父组件在 tab 切换时刷新数据（跨 tab 操作保证一致性） */
+defineExpose({ reload: load });
 </script>
 
 <template>
   <div>
+    <!-- 组织积分总结 -->
+    <div class="stats-strip">
+      <div class="stat-cell">
+        <span class="stat-label">成员</span>
+        <span class="stat-value">{{ orgStats.memberTotal }}</span>
+        <span class="stat-sub">启用 {{ orgStats.memberActive }} · 停用 {{ orgStats.memberDisabled }}</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">总余额</span>
+        <span class="stat-value">{{ orgStats.totalBalance }}</span>
+        <span class="stat-sub">全体成员积分合计</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">本月发放</span>
+        <span class="stat-value plus">+{{ orgStats.monthEarned }}</span>
+        <span class="stat-sub">扣除 {{ orgStats.monthSpent }}</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">本月净变动</span>
+        <span class="stat-value" :class="orgStats.monthNet >= 0 ? 'plus' : 'minus'">{{ orgStats.monthNet >= 0 ? '+' : '' }}{{ orgStats.monthNet }}</span>
+        <span class="stat-sub">今日操作 {{ orgStats.todayCount }} 次</span>
+      </div>
+    </div>
+
     <div class="toolbar">
       <el-input
         v-model="keyword"
@@ -575,19 +639,18 @@ onMounted(load);
       <el-button type="success" plain :disabled="!selection.length" @click="openBatchPoint">
         批量积分（{{ selection.length }}）
       </el-button>
-      <el-button :disabled="!selection.length" @click="batchSetActive(true)">批量启用</el-button>
-      <el-button :disabled="!selection.length" @click="batchSetActive(false)">批量停用</el-button>
+      <el-button :disabled="!selection.length" @click="batchSetActive(false)">批量归档</el-button>
+      <el-button :disabled="!selection.length" @click="batchSetActive(true)">批量恢复</el-button>
       <el-button :disabled="!selection.length" type="warning" plain @click="openAddToGroup">批量加入组</el-button>
-      <el-button type="danger" plain :disabled="!selection.length" @click="batchRemove">批量移除</el-button>
       <el-button :icon="Download" @click="exportCsv">导出 CSV</el-button>
       <el-button type="primary" :icon="Plus" @click="addVisible = true">添加成员</el-button>
     </div>
 
     <div class="filter-bar">
-      <el-select v-model="filters.active" placeholder="全部状态" clearable style="width: 110px" @change="search">
-        <el-option label="全部状态" value="" />
-        <el-option label="启用" value="true" />
-        <el-option label="停用" value="false" />
+      <el-select v-model="filters.active" placeholder="未归档" style="width: 110px" @change="search">
+        <el-option label="未归档" value="" />
+        <el-option label="已归档" value="false" />
+        <el-option label="含归档" value="all" />
       </el-select>
       <el-select v-model="filters.bound" placeholder="绑定状态" clearable style="width: 130px" @change="search">
         <el-option label="全部绑定" value="" />
@@ -639,7 +702,7 @@ onMounted(load);
       <el-table-column type="selection" width="42" />
       <el-table-column prop="name" label="姓名" min-width="110" sortable="custom">
         <template #default="{ row }">
-          <span class="member-name">{{ row.name }}</span>
+          <span class="member-name clickable" title="查看详情" @click="openDetail(row)">{{ row.name }}</span>
         </template>
       </el-table-column>
       <el-table-column prop="description" label="描述" min-width="140">
@@ -652,12 +715,12 @@ onMounted(load);
           <div v-if="memberGroups(row.id).length" class="group-tags">
             <el-tooltip
               v-for="g in memberGroups(row.id)"
-              :key="g.name"
-              :content="g.workName ? `组内工作：${g.workName}` : '未设置组内工作'"
+              :key="g.id"
+              :content="g.works.length ? `组内工作：${g.works.join('、')}` : '未设置组内工作'"
               placement="top"
             >
               <el-tag size="small" effect="plain" class="group-tag">
-                {{ g.workName ? `${g.name} · ${g.workName}` : g.name }}
+                {{ g.works.length === 1 ? `${g.name} · ${g.works[0]}` : g.works.length > 1 ? `${g.name} · ${g.works.join('/')}` : g.name }}
               </el-tag>
             </el-tooltip>
           </div>
@@ -680,15 +743,17 @@ onMounted(load);
       <el-table-column label="状态" width="80">
         <template #default="{ row }">
           <el-tag :type="row.active ? 'success' : 'info'" size="small" effect="light">
-            {{ row.active ? "启用" : "停用" }}
+            {{ row.active ? "启用" : "已归档" }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="240" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" type="primary" plain @click="openPoint(row)">积分</el-button>
-          <el-button size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button size="small" type="danger" plain @click="removeMember(row)">移除</el-button>
+          <el-button size="small" type="primary" plain :disabled="!row.active" @click="openPoint(row)">积分</el-button>
+          <el-button size="small" @click="openDetail(row)">详情</el-button>
+          <el-button v-if="row.active" size="small" @click="openEdit(row)">编辑</el-button>
+          <el-button v-else size="small" type="success" plain @click="toggleArchive(row)">恢复</el-button>
+          <el-button v-if="row.active" size="small" type="warning" plain @click="toggleArchive(row)">归档</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -741,8 +806,8 @@ onMounted(load);
             <UserSelect v-model="editForm.userId" placeholder="搜索并选择系统用户" />
           </div>
         </el-form-item>
-        <el-form-item label="状态">
-          <el-switch v-model="editForm.active" active-text="启用" inactive-text="停用" />
+        <el-form-item v-if="editForm.active" label="状态">
+          <el-text type="info" size="small">启用中（归档请用列表中的「归档」按钮）</el-text>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -779,12 +844,10 @@ onMounted(load);
           <el-radio-group v-model="pointForm.mode" @change="onModeChange">
             <el-radio-button value="add">加分</el-radio-button>
             <el-radio-button value="subtract">扣分</el-radio-button>
-            <el-radio-button value="archive">归档清零</el-radio-button>
           </el-radio-group>
         </el-form-item>
 
-        <template v-if="pointForm.mode !== 'archive'">
-          <el-form-item required>
+        <el-form-item required>
             <template #label>
               选择{{ pointForm.mode === "add" ? "加分" : "扣分" }}模板
               <span class="tpl-count">{{ modeTemplates.length }} 个可选</span>
@@ -846,15 +909,6 @@ onMounted(load);
               </template>
             </div>
           </el-form-item>
-        </template>
-        <el-alert
-          v-else
-          type="warning"
-          :closable="false"
-          show-icon
-          title="归档将当前余额清零，并生成一条归档流水"
-          style="margin-bottom: 16px"
-        />
         <el-form-item v-if="timeSlots.length" label="时段">
           <el-select v-model="selectedSlotId" placeholder="不标记时段" clearable style="width: 100%">
             <el-option v-for="s in timeSlots" :key="s.id" :value="s.id" :label="slotLabel(s)" />
@@ -908,6 +962,9 @@ onMounted(load);
         <el-button type="warning" @click="batchAddToGroup">开始</el-button>
       </template>
     </el-dialog>
+
+    <!-- 成员详情抽屉 -->
+    <MemberDetailDrawer v-model="drawerVisible" :org-id="props.orgId" :member="detailMember" />
   </div>
 </template>
 
@@ -1037,6 +1094,46 @@ onMounted(load);
   font-size: 12px;
   color: var(--app-text-muted);
   line-height: 1.5;
+}
+.stats-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  background: var(--el-fill-color-lighter);
+  border-radius: 12px;
+}
+.stat-cell .stat-label {
+  font-size: 12px;
+  color: var(--app-text-muted);
+}
+.stat-cell .stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.stat-cell .stat-value.plus {
+  color: #22a05c;
+}
+.stat-cell .stat-value.minus {
+  color: #e5484d;
+}
+.stat-cell .stat-sub {
+  font-size: 12px;
+  color: var(--app-text-muted);
+}
+.member-name.clickable {
+  cursor: pointer;
+}
+.member-name.clickable:hover {
+  color: var(--el-color-primary);
+  text-decoration: underline;
 }
 .filter-bar {
   display: flex;

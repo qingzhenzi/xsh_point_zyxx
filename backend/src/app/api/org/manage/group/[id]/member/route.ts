@@ -29,8 +29,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     // 校验成员与工作模板都属于该组织
     const orgUser = await prisma.orgUser.findFirst({ where: { id: orgUserId, orgId: group.orgId } });
     if (!orgUser) return fail("组织用户不存在", 404);
+    if (!orgUser.active) return fail("成员已归档，无法加入组", 400);
     const wt = await prisma.workTemplate.findFirst({ where: { id: workTemplateId, orgId: group.orgId } });
     if (!wt) return fail("工作模板不存在", 404);
+    if (!wt.active) return fail("工作模板已归档", 400);
 
     const dup = await prisma.groupMember.findUnique({
       where: { orgUserId_groupId_workTemplateId: { orgUserId, groupId, workTemplateId } },

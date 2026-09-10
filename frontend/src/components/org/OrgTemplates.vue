@@ -123,24 +123,24 @@ async function save() {
 
 async function remove(t: PointTemplate) {
   try {
-    await ElMessageBox.confirm(`确定删除模板「${t.name}」吗？`, "删除模板", {
+    await ElMessageBox.confirm(`确定归档模板「${t.name}」吗？`, "归档模板", {
       type: "warning",
-      confirmButtonText: "确定删除",
+      confirmButtonText: "确定归档",
       cancelButtonText: "取消",
     });
   } catch {
     return;
   }
   try {
-    await orgApi.removeTemplate(t.id);
-    ElMessage.success("已删除");
+    await orgApi.updateTemplate(t.id, { active: false });
+    ElMessage.success("已归档");
     load();
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "删除失败");
+    ElMessage.error(e instanceof Error ? e.message : "归档失败");
   }
 }
 
-/* ---------- 批量删除 ---------- */
+/* ---------- 批量归档 ---------- */
 const tableRef = ref<TableInstance>();
 const selection = ref<PointTemplate[]>([]);
 function onSelectionChange(rows: PointTemplate[]) {
@@ -150,9 +150,9 @@ async function batchRemove() {
   const count = selection.value.length;
   if (!count) return;
   try {
-    await ElMessageBox.confirm(`确定删除选中的 ${count} 个模板吗？删除后不可恢复。`, "批量删除模板", {
+    await ElMessageBox.confirm(`确定归档选中的 ${count} 个模板吗？归档后不再显示，可在归档数据页恢复。`, "批量归档模板", {
       type: "warning",
-      confirmButtonText: "确定删除",
+      confirmButtonText: "确定归档",
       cancelButtonText: "取消",
     });
   } catch {
@@ -162,7 +162,7 @@ async function batchRemove() {
   let failed = 0;
   for (const t of [...selection.value]) {
     try {
-      await orgApi.removeTemplate(t.id);
+      await orgApi.updateTemplate(t.id, { active: false });
       success++;
     } catch {
       failed++;
@@ -171,7 +171,7 @@ async function batchRemove() {
   selection.value = [];
   load();
   if (failed) ElMessage.warning(`批量完成：成功 ${success} 个，失败 ${failed} 个`);
-  else ElMessage.success(`已删除 ${success} 个模板`);
+  else ElMessage.success(`已归档 ${success} 个模板`);
 }
 
 onMounted(load);
@@ -180,6 +180,8 @@ onMounted(load);
 function fmtPoint(v: number) {
   return v > 0 ? `+${v}` : `${v}`;
 }
+/* 供父组件在 tab 切换时刷新数据（跨 tab 操作保证一致性） */
+defineExpose({ reload: load });
 </script>
 
 <template>
@@ -187,8 +189,8 @@ function fmtPoint(v: number) {
     <div class="toolbar">
       <span class="hint">预设常用积分操作，发放积分时可直接套用</span>
       <div class="spacer" />
-      <el-button type="danger" plain :disabled="!selection.length" @click="batchRemove">
-        批量删除（{{ selection.length }}）
+      <el-button type="warning" plain :disabled="!selection.length" @click="batchRemove">
+        批量归档（{{ selection.length }}）
       </el-button>
       <el-button type="primary" :icon="Plus" @click="openCreate">新建模板</el-button>
     </div>
@@ -231,7 +233,7 @@ function fmtPoint(v: number) {
       <el-table-column label="操作" width="160" fixed="right">
         <template #default="{ row }">
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
+          <el-button size="small" type="warning" plain @click="remove(row)">归档</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -293,7 +295,7 @@ function fmtPoint(v: number) {
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-switch v-model="form.active" active-text="启用" inactive-text="停用" />
+          <el-text type="info" size="small">新建默认启用（归档请用列表中的「归档」按钮）</el-text>
         </el-form-item>
       </el-form>
       <template #footer>

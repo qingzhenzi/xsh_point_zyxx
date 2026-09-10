@@ -97,23 +97,23 @@ async function toggle(slot: TimeSlot) {
 async function remove(slot: TimeSlot) {
   try {
     await ElMessageBox.confirm(
-      `确定删除时段「${slot.name}」吗？历史流水保留，仅解除关联。`,
-      "删除时段",
-      { type: "warning", confirmButtonText: "确定删除", cancelButtonText: "取消" }
+      `确定归档时段「${slot.name}」吗？历史流水保留，仅解除关联。`,
+      "归档时段",
+      { type: "warning", confirmButtonText: "确定归档", cancelButtonText: "取消" }
     );
   } catch {
     return;
   }
   try {
-    await orgApi.removeTimeSlot(slot.id);
-    ElMessage.success("已删除");
+    await orgApi.updateTimeSlot(slot.id, { active: false });
+    ElMessage.success("已归档");
     load();
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "删除失败");
+    ElMessage.error(e instanceof Error ? e.message : "归档失败");
   }
 }
 
-/* ---------- 批量删除 ---------- */
+/* ---------- 批量归档 ---------- */
 const tableRef = ref<TableInstance>();
 const selection = ref<TimeSlot[]>([]);
 function onSelectionChange(rows: TimeSlot[]) {
@@ -124,9 +124,9 @@ async function batchRemove() {
   if (!count) return;
   try {
     await ElMessageBox.confirm(
-      `确定删除选中的 ${count} 个时段吗？历史流水保留，仅解除关联。`,
-      "批量删除时段",
-      { type: "warning", confirmButtonText: "确定删除", cancelButtonText: "取消" }
+      `确定归档选中的 ${count} 个时段吗？历史流水保留，仅解除关联。`,
+      "批量归档时段",
+      { type: "warning", confirmButtonText: "确定归档", cancelButtonText: "取消" }
     );
   } catch {
     return;
@@ -135,7 +135,7 @@ async function batchRemove() {
   let failed = 0;
   for (const s of [...selection.value]) {
     try {
-      await orgApi.removeTimeSlot(s.id);
+      await orgApi.updateTimeSlot(slot.id, { active: false });
       success++;
     } catch {
       failed++;
@@ -144,10 +144,12 @@ async function batchRemove() {
   selection.value = [];
   load();
   if (failed) ElMessage.warning(`批量完成：成功 ${success} 个，失败 ${failed} 个`);
-  else ElMessage.success(`已删除 ${success} 个时段`);
+  else ElMessage.success(`已归档 ${success} 个时段`);
 }
 
 onMounted(load);
+/* 供父组件在 tab 切换时刷新数据（跨 tab 操作保证一致性） */
+defineExpose({ reload: load });
 </script>
 
 <template>
@@ -155,8 +157,8 @@ onMounted(load);
     <div class="toolbar">
       <span class="hint">时段用于发放积分时标记来源时间段，流水可按时段筛选</span>
       <div class="spacer" />
-      <el-button type="danger" plain :disabled="!selection.length" @click="batchRemove">
-        批量删除（{{ selection.length }}）
+      <el-button type="warning" plain :disabled="!selection.length" @click="batchRemove">
+        批量归档（{{ selection.length }}）
       </el-button>
       <el-button type="primary" :icon="Plus" @click="openCreate">新建时段</el-button>
     </div>
@@ -185,7 +187,7 @@ onMounted(load);
         <template #default="{ row }">
           <el-button size="small" @click="toggle(row)">{{ row.active ? "停用" : "启用" }}</el-button>
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
+          <el-button size="small" type="warning" plain @click="remove(row)">归档</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -233,7 +235,7 @@ onMounted(load);
           <el-input-number v-model="form.sort" :min="0" :max="999" controls-position="right" />
         </el-form-item>
         <el-form-item label="状态">
-          <el-switch v-model="form.active" active-text="启用" inactive-text="停用" />
+          <el-text type="info" size="small">新建默认启用（归档请用列表中的「归档」按钮）</el-text>
         </el-form-item>
       </el-form>
       <template #footer>

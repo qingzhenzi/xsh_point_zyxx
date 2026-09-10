@@ -71,21 +71,3 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return handleError(e, "org/manage/point/template/[id]");
   }
 }
-
-/** 删除积分模板 */
-export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const auth = await requireUser();
-    if (!auth.ok) return fail(auth.error, auth.status);
-
-    const { id } = await params;
-    const tpl = await prisma.pointTemplate.findUnique({ where: { id } });
-    if (!tpl) return fail("模板不存在", 404);
-    if (!(await canManageOrg(auth.user, tpl.orgId))) return fail("无权操作该组织", 403);
-
-    await prisma.pointTemplate.delete({ where: { id } });
-    return ok(null);
-  } catch (e) {
-    return handleError(e, "org/manage/point/template/[id]");
-  }
-}

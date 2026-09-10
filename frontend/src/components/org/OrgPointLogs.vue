@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
-import { Download, View } from "@element-plus/icons-vue";
-import { ElMessage } from "element-plus";
+import { computed, onMounted, reactive, ref } from "vue";
+import { CopyDocument, Download, View } from "@element-plus/icons-vue";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { orgApi, type PointLog, type TimeSlot } from "@/api";
 import MemberSelect from "./MemberSelect.vue";
+import DateRangeQuick from "../DateRangeQuick.vue";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -101,6 +102,109 @@ async function openDetail(row: PointLog) {
   }
 }
 
+/* ---------- 流水归档/恢复（归档 = 该笔不进入余额计算） ---------- */
+const selectedLogs = ref<PointLog[]>([]);
+
+function onSelectionChange(rows: PointLog[]) {
+  selectedLogs.value = rows;
+}
+
+async function toggleArchive(row: PointLog) {
+  const toArchive = row.active; // active 流水 → 本次归档；归档流水 → 本次恢复
+  const targetActive = !toArchive;
+  let archiveReason: string | undefined;
+  if (toArchive) {
+    try {
+      const { value } = await ElMessageBox.prompt(
+        `归档后 ${row.point > 0 ? `+${row.point}` : row.point} 分将不计入余额，可随时恢复。请填写归档原因：`,
+        "归档流水",
+        {
+          type: "warning",
+          confirmButtonText: "确定归档",
+          cancelButtonText: "取消",
+          inputPlaceholder: "必填，1~100 字，如「错记需作废」",
+          inputValidator: (v: string) => (v?.trim() ? true : "归档原因不能为空"),
+        }
+      );
+      archiveReason = value?.trim();
+    } catch {
+      return; // 用户取消
+    }
+  } else {
+    try {
+      await ElMessageBox.confirm("确定恢复该笔流水吗？恢复后分值将重新计入余额。", "恢复流水", {
+        type: "warning",
+        confirmButtonText: "确定恢复",
+        cancelButtonText: "取消",
+      });
+    } catch {
+      return; // 用户取消
+    }
+  }
+  try {
+    await orgApi.archivePointLog(row.id, targetActive, archiveReason);
+    ElMessage.success(toArchive ? "已归档" : "已恢复");
+    load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : (toArchive ? "归档失败" : "恢复失败"));
+  }
+}
+
+/** 批量归档/恢复：toArchive=true 归档所选 active 流水（统一原因），false 恢复所选归档流水 */
+async function batchToggleArchive(toArchive: boolean) {
+  const rows = selectedLogs.value.filter((r) => r.active === toArchive);
+  if (!rows.length) {
+    ElMessage.info(toArchive ? "所选流水均已计入计算（未归档）" : "所选流水均未计入计算（已归档）");
+    return;
+  }
+  let archiveReason: string | undefined;
+  if (toArchive) {
+    try {
+      const { value } = await ElMessageBox.prompt(
+        `将对所选 ${rows.length} 条流水执行归档，对应分值将不计入余额，可随时恢复。请填写统一的归档原因：`,
+        "批量归档",
+        {
+          type: "warning",
+          confirmButtonText: "确定归档",
+          cancelButtonText: "取消",
+          inputPlaceholder: "必填，1~100 字",
+          inputValidator: (v: string) => (v?.trim() ? true : "归档原因不能为空"),
+        }
+      );
+      archiveReason = value?.trim();
+    } catch {
+      return; // 用户取消
+    }
+  } else {
+    try {
+      await ElMessageBox.confirm(
+        `确定恢复所选 ${rows.length} 条流水吗？恢复后分值将重新计入余额。`,
+        "批量恢复",
+        { type: "warning", confirmButtonText: "确定恢复", cancelButtonText: "取消" }
+      );
+    } catch {
+      return; // 用户取消
+    }
+  }
+  let success = 0;
+  let failed = 0;
+  for (const r of rows) {
+    try {
+      await orgApi.archivePointLog(r.id, !toArchive, archiveReason);
+      success++;
+    } catch {
+      failed++;
+    }
+  }
+  if (failed) ElMessage.warning(`批量完成：成功 ${success} 条，失败 ${failed} 条`);
+  else ElMessage.success(toArchive ? `已归档 ${success} 条流水` : `已恢复 ${success} 条流水`);
+  load();
+}
+
+function rowClass({ row }: { row: PointLog }) {
+  return row.active ? "" : "archived-row";
+}
+
 function fmtSize(size: number) {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
@@ -125,6 +229,8 @@ onMounted(() => {
   load();
   loadTimeSlots();
 });
+/* 供父组件在 tab 切换时刷新数据（跨 tab 操作保证一致性） */
+defineExpose({ reload: load });
 </script>
 
 <template>
@@ -137,16 +243,7 @@ onMounted(() => {
         placeholder="全部成员"
         @change="applyFilter"
       />
-      <el-date-picker
-        v-model="dateRange"
-        type="daterange"
-        range-separator="至"
-        start-placeholder="开始日期"
-        end-placeholder="结束日期"
-        value-format="YYYY-MM-DD"
-        style="width: 260px"
-        @change="applyFilter"
-      />
+      <DateRangeQuick v-model="dateRange" width="260px" placeholder="日期" @change="applyFilter" />
       <el-select v-model="query.type" placeholder="全部类型" style="width: 130px" @change="applyFilter">
         <el-option label="全部类型" value="" />
         <el-option label="流水" value="active" />
@@ -165,10 +262,13 @@ onMounted(() => {
       <el-button @click="applyFilter">查询</el-button>
       <el-button @click="resetFilter">重置</el-button>
       <div class="spacer" />
+      <el-button :disabled="!selectedLogs.length" @click="batchToggleArchive(true)">批量归档</el-button>
+      <el-button :disabled="!selectedLogs.length" @click="batchToggleArchive(false)">批量恢复</el-button>
       <el-button type="success" plain :icon="Download" @click="exportCsv">导出 CSV</el-button>
     </div>
 
-    <el-table :data="list" v-loading="loading" stripe>
+    <el-table :data="list" v-loading="loading" stripe @selection-change="onSelectionChange" :row-class-name="rowClass">
+      <el-table-column type="selection" width="42" />
       <el-table-column label="成员" width="130">
         <template #default="{ row }">
           <span class="member-name">{{ row.orgUser?.name ?? "-" }}</span>
@@ -184,6 +284,9 @@ onMounted(() => {
       <el-table-column prop="note" label="备注" min-width="160">
         <template #default="{ row }">
           <span class="td-muted">{{ row.note || "-" }}</span>
+          <div v-if="!row.active && row.archiveReason" class="archive-reason" :title="row.archiveReason">
+            归档原因：{{ row.archiveReason }}
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="类型" min-width="150">
@@ -220,9 +323,11 @@ onMounted(() => {
           <span class="td-muted">{{ fmtTime(row.createdAt) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="90" fixed="right">
+      <el-table-column label="操作" width="140" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" plain :icon="View" @click="openDetail(row)">详情</el-button>
+          <el-button v-if="row.active" size="small" type="warning" plain @click="toggleArchive(row)">归档</el-button>
+          <el-button v-else size="small" type="success" plain @click="toggleArchive(row)">恢复</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -251,14 +356,22 @@ onMounted(() => {
             </el-tag>
           </div>
           <el-descriptions :column="2" border size="small" style="margin-top: 14px">
-            <el-descriptions-item label="积分模板" :span="2">
+            <el-descriptions-item label="成员" :span="2">
+              {{ detail.orgUser?.name ?? "-" }}
+              <span v-if="detail.orgUser?.id" class="member-id">
+                ID：{{ detail.orgUser.id }}
+                <el-button text size="small" :icon="CopyDocument" class="copy-btn" @click="copyMemberId(detail.orgUser!.id)" />
+              </span>
+            </el-descriptions-item>
+            <el-descriptions-item label="发生时间" :span="2">{{ fmtTime(detail.createdAt) }}</el-descriptions-item>
+            <el-descriptions-item label="积分模板（当前）" :span="2">
               <template v-if="detail.pointTemplate">
                 {{ detail.pointTemplate.name }}
                 <span class="td-muted">（{{ detail.pointTemplate.point }} 分）</span>
               </template>
               <span v-else class="td-muted">未关联</span>
             </el-descriptions-item>
-            <el-descriptions-item label="时段" :span="2">
+            <el-descriptions-item label="时段（当前）" :span="2">
               <template v-if="detail.timeSlot">
                 {{ detail.timeSlot.name }}
                 <span v-if="detail.timeSlot.startTime && detail.timeSlot.endTime" class="td-muted">
@@ -267,11 +380,55 @@ onMounted(() => {
               </template>
               <span v-else class="td-muted">未标记</span>
             </el-descriptions-item>
-            <el-descriptions-item label="发生时间" :span="2">{{ fmtTime(detail.createdAt) }}</el-descriptions-item>
             <el-descriptions-item label="备注" :span="2">
               <span :class="detail.note ? '' : 'td-muted'">{{ detail.note || "（无）" }}</span>
             </el-descriptions-item>
+            <el-descriptions-item v-if="!detail.active" label="归档原因" :span="2">
+              <span :class="detail.archiveReason ? 'archive-reason-text' : 'td-muted'">{{ detail.archiveReason || "（未填写）" }}</span>
+            </el-descriptions-item>
           </el-descriptions>
+
+          <!-- 产生时状态快照（旧流水无快照则提示） -->
+          <template v-if="detail.snapshot">
+            <div class="detail-att-title">产生时状态</div>
+            <el-descriptions :column="2" border size="small">
+              <el-descriptions-item label="当时成员" :span="2">
+                {{ detail.snapshot.memberName }}
+                <span v-if="detail.orgUser && detail.snapshot.memberName !== detail.orgUser.name" class="stale-hint">（已改名）</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="当时所在组" :span="2">
+                <span v-if="detail.snapshot.groups.length">
+                  {{ detail.snapshot.groups.map((g) => (g.work ? `${g.name} · ${g.work}` : g.name)).join("、") }}
+                </span>
+                <span v-else class="td-muted">未分组</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="当时模板" :span="2">
+                <template v-if="detail.snapshot.templateName">
+                  {{ detail.snapshot.templateName }}
+                  <span v-if="detail.snapshot.templatePoint != null" class="td-muted">（{{ detail.snapshot.templatePoint }} 分）</span>
+                  <span v-if="detail.pointTemplate && detail.snapshot.templateName !== detail.pointTemplate.name" class="stale-hint">（与当前不同）</span>
+                </template>
+                <span v-else class="td-muted">未关联</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="当时时段" :span="2">
+                <template v-if="detail.snapshot.timeSlotName">
+                  {{ detail.snapshot.timeSlotName }}
+                  <span v-if="detail.snapshot.timeSlotRange" class="td-muted">（{{ detail.snapshot.timeSlotRange }}）</span>
+                </template>
+                <span v-else class="td-muted">未标记</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="余额变动" :span="2">
+                {{ detail.snapshot.balanceBefore }} →
+                <b :class="detail.point >= 0 ? 'delta plus' : 'delta minus'">
+                  {{ detail.point > 0 ? `+${detail.point}` : detail.point }}
+                </b>
+                → {{ detail.snapshot.balanceAfter }}
+              </el-descriptions-item>
+            </el-descriptions>
+          </template>
+          <div v-else class="no-snapshot-hint">
+            ⓘ 该流水产生于快照功能上线前，未记录当时状态；上方模板 / 时段为当前数据。
+          </div>
 
           <div class="detail-att-title">附件（{{ detail.attachments?.length ?? 0 }}）</div>
           <div v-if="!detail.attachments?.length" class="td-muted" style="font-size: 13px">无附件</div>
@@ -379,5 +536,45 @@ onMounted(() => {
 }
 .att-ops {
   flex-shrink: 0;
+}
+.archive-reason {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #b8860b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+.member-id {
+  margin-left: 8px;
+  font-size: 12px;
+  color: #909399;
+  word-break: break-all;
+}
+.copy-btn {
+  height: auto;
+  padding: 0 2px;
+  color: #909399;
+}
+.no-snapshot-hint {
+  margin-top: 12px;
+  font-size: 12px;
+  color: #909399;
+  background: #f5f7fa;
+  border-radius: 4px;
+  padding: 8px 10px;
+}
+.stale-hint {
+  margin-left: 4px;
+  font-size: 12px;
+  color: #909399;
+}
+.archive-reason-text {
+  color: #b8860b;
+}
+/* 归档流水行淡化 */
+:deep(.archived-row) {
+  opacity: 0.55;
 }
 </style>

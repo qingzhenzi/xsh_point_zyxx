@@ -28,6 +28,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const data = parsed.data;
 
+    // 同名查重（改名或恢复启用时，同组织启用中不可重名；排除自身）
+    const nextName = data.name?.trim() ?? slot.name;
+    const nextActive = data.active ?? slot.active;
+    if (nextActive) {
+      const dup = await prisma.timeSlot.findFirst({
+        where: { orgId: slot.orgId, name: nextName, active: true, id: { not: slot.id } },
+      });
+      if (dup) return fail("时段名称已存在", 400);
+    }
+
     const startTime = data.startTime !== undefined ? data.startTime : slot.startTime;
     const endTime = data.endTime !== undefined ? data.endTime : slot.endTime;
     if ((startTime && !/^\d{1,2}:\d{2}$/.test(startTime)) || (endTime && !/^\d{1,2}:\d{2}$/.test(endTime))) {
@@ -48,24 +58,6 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       },
     });
     return ok(updated);
-  } catch (e) {
-    return handleError(e, "org/manage/timeslot/[id]");
-  }
-}
-
-/** 删除时段（流水上的关联置空，不影响历史流水） */
-export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const auth = await requireUser();
-    if (!auth.ok) return fail(auth.error, auth.status);
-
-    const { id } = await params;
-    const slot = await prisma.timeSlot.findUnique({ where: { id } });
-    if (!slot) return fail("时段不存在", 404);
-    if (!(await canManageOrg(auth.user, slot.orgId))) return fail("无权操作该组织", 403);
-
-    await prisma.timeSlot.delete({ where: { id } });
-    return ok(null);
   } catch (e) {
     return handleError(e, "org/manage/timeslot/[id]");
   }

@@ -24,12 +24,49 @@ export interface LoginUser {
   prems: "superadmin" | "admin" | "user";
 }
 
+export interface PublicMemberLogsData {
+  member: { name: string; description: string | null; active: boolean; balance: number };
+  total: number;
+  page: number;
+  pageSize: number;
+  list: {
+    point: number;
+    active: boolean;
+    createdAt: string;
+    note: string | null;
+    archiveReason: string | null;
+    templateName: string | null;
+    slotName: string | null;
+    slotTime: string | null;
+  }[];
+}
+
+export interface PublicOrgStatsData {
+  org: { name: string; description: string | null; createdAt: string };
+  stats: {
+    memberTotal: number;
+    memberActive: number;
+    totalBalance: number;
+    totalEarned: number;
+    totalSpent: number;
+    monthEarned: number;
+    monthSpent: number;
+    logCount: number;
+  };
+  trend: { date: string; delta: number; cumulative: number }[];
+  memberRank: { id: string; name: string; description: string | null; active: boolean; balance: number }[];
+  templateRank: { name: string; earned: number; spent: number; count: number }[];
+  slotRank: { name: string; count: number; points: number }[];
+}
+
 export interface Org {
   id: string;
   name: string;
   description: string | null;
   ownerUserId: string;
   active: boolean;
+  /** 是否公开完整分析页（公示） */
+  publicStats: boolean;
   createdAt: string;
   updatedAt: string;
   owner?: { id: string; name: string; email: string };
@@ -152,6 +189,18 @@ export interface TimeSlot {
   updatedAt: string;
 }
 
+/** 流水产生时的状态快照（详情页优先展示快照，旧流水为 null 回退实时关联） */
+export interface PointLogSnapshot {
+  memberName: string;
+  groups: { name: string; work: string | null }[];
+  templateName?: string;
+  templatePoint?: number;
+  timeSlotName?: string;
+  timeSlotRange?: string;
+  balanceBefore: number;
+  balanceAfter: number;
+}
+
 export interface PointLog {
   id: string;
   orgId: string;
@@ -159,6 +208,10 @@ export interface PointLog {
   point: number;
   note: string | null;
   active: boolean;
+  /** 归档原因（归档流水才有，恢复时清空） */
+  archiveReason?: string | null;
+  /** 产生时的状态快照（组/工作/模板/时段/前后余额） */
+  snapshot?: PointLogSnapshot | null;
   createdAt: string;
   updatedAt: string;
   orgUser?: { id: string; name: string };
@@ -253,6 +306,8 @@ export interface PointLogQuery {
   endDate?: string;
   type?: "active" | "archive";
   timeSlotId?: string;
+  /** 加分/扣分：plus（point > 0）/ minus（point < 0） */
+  direction?: "plus" | "minus";
 }
 
 // ===== 组织 =====
@@ -264,8 +319,21 @@ export const orgApi = {
   detail: (id: string) => request<Org>({ method: "GET", url: "/org/info", params: { id } }),
   create: (name: string, description?: string) =>
     request<Org>({ method: "POST", url: "/org/info", data: { name, description } }),
-  update: (id: string, data: { name?: string; description?: string | null; active?: boolean }) =>
+  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; publicStats?: boolean }) =>
     request<Org>({ method: "PATCH", url: "/org/info", params: { id }, data }),
+  /** 公示分析页（免登录，仅当组织开启 publicStats） */
+  publicStats: (orgId: string) => request<PublicOrgStatsData>({ method: "GET", url: `/org/public/${orgId}` }),
+  /** 公示页：成员详细流水（免登录，仅当组织开启 publicStats） */
+  publicMemberLogs: (
+    orgId: string,
+    orgUserId: string,
+    params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }
+  ) =>
+    request<PublicMemberLogsData>({
+      method: "GET",
+      url: `/org/public/${orgId}/member/${orgUserId}`,
+      params,
+    }),
 
   // ---- 组织公告（GET 仅登录即可读启用中的，POST owner/superadmin） ----
   listAlerts: (orgId: string, params?: { page?: number; pageSize?: number }) =>
@@ -282,7 +350,8 @@ export const orgApi = {
       pageSize?: number;
       /** 关键词：姓名/描述/绑定邮箱 */
       q?: string;
-      active?: boolean;
+      /** true 未归档（默认）/ false 已归档 / all 含归档 */
+      active?: boolean | "all";
       bound?: "yes" | "no";
       groupId?: string;
       workTemplateId?: string;
@@ -308,7 +377,6 @@ export const orgApi = {
     id: string,
     data: { name?: string; description?: string | null; userId?: string | null; active?: boolean }
   ) => request<OrgUser>({ method: "PATCH", url: `/org/manage/user/${id}`, data }),
-  removeUser: (id: string) => request<null>({ method: "DELETE", url: `/org/manage/user/${id}` }),
   /** 成员 + 余额 CSV 导出（与列表相同的筛选条件） */
   exportUsersUrl: (
     orgId: string,
@@ -339,15 +407,16 @@ export const orgApi = {
 
   // ---- 积分操作 ----
   /**
-   * action=add（point 可正可负）| archive（当前余额归档清零）；可选关联积分模板与时段。
+   * 积分操作（加分/扣分，point 可正可负）；可选关联积分模板与时段。
    * files：可选附件（每个 ≤ 5MB，≤ 5 个）；有附件时走 multipart，无附件保持 JSON。
+   * 流水归档/恢复请用 archivePointLog。
    */
   execPoint: (
     data: {
       orgId: string;
       orgUserId: string;
-      action: "add" | "archive";
-      point?: number;
+      action: "add";
+      point: number;
       note?: string;
       pointTemplateId?: string;
       timeSlotId?: string;
@@ -368,6 +437,45 @@ export const orgApi = {
     });
   },
 
+  /** 组织积分统计（成员数/总余额/本月发放扣除/今日操作数） */
+  orgPointStats: (orgId: string) =>
+    request<{
+      memberTotal: number;
+      memberActive: number;
+      memberDisabled: number;
+      totalBalance: number;
+      monthEarned: number;
+      monthSpent: number;
+      monthNet: number;
+      todayCount: number;
+    }>({ method: "GET", url: "/org/manage/point/stats", params: { orgId } }),
+  /** 成员个人统计：汇总 + 按日趋势 + 模板分布 */
+  memberStats: (id: string) =>
+    request<{
+      user: {
+        id: string;
+        name: string;
+        description: string | null;
+        active: boolean;
+        createdAt: string;
+        boundEmail: string | null;
+      };
+      balance: number;
+      summary: {
+        logCount: number;
+        activeCount: number;
+        earned: number;
+        spent: number;
+        archiveCount: number;
+        archiveTotal: number;
+        firstLogAt: string | null;
+        lastLogAt: string | null;
+        activeDays: number;
+      };
+      trend: { date: string; delta: number; cumulative: number }[];
+      templateStats: { id: string | null; name: string; earned: number; spent: number; count: number }[];
+    }>({ method: "GET", url: `/org/manage/user/${id}/stats` }),
+
   listPointLogs: (
     orgId: string,
     params?: PointLogQuery & { page?: number; pageSize?: number }
@@ -376,6 +484,17 @@ export const orgApi = {
       method: "GET",
       url: "/org/manage/point/log",
       params: { orgId, ...params },
+    }),
+  /**
+   * 归档/恢复单条积分流水（事务，余额同步）。
+   * 归档必须填写原因（archiveReason）；恢复时原因自动清空。
+   * 余额 = 全部 active 流水之和；归档该笔退出计算，恢复重新计入。
+   */
+  archivePointLog: (id: string, active: boolean, archiveReason?: string) =>
+    request<{ log: PointLog; balance: number }>({
+      method: "PATCH",
+      url: `/org/manage/point/log/${id}`,
+      data: { active, ...(active ? {} : { archiveReason }) },
     }),
   /** 流水 CSV 导出（与列表相同的筛选条件） */
   exportPointLogsUrl: (orgId: string, params?: PointLogQuery) => {
@@ -395,7 +514,7 @@ export const orgApi = {
     `/api/org/manage/point/attachment/${id}${download ? "?download=1" : ""}`,
 
   // ---- 积分模板 ----
-  listTemplates: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+  listTemplates: (orgId: string, params?: { page?: number; pageSize?: number; /** true 未归档（默认）/ false 已归档 */ active?: boolean }) =>
     request<Paged<PointTemplate>>({
       method: "GET",
       url: "/org/manage/point/template",
@@ -422,11 +541,8 @@ export const orgApi = {
       active?: boolean;
     }
   ) => request<PointTemplate>({ method: "PATCH", url: `/org/manage/point/template/${id}`, data }),
-  removeTemplate: (id: string) =>
-    request<null>({ method: "DELETE", url: `/org/manage/point/template/${id}` }),
-
   // ---- 时段配置 ----
-  listTimeSlots: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+  listTimeSlots: (orgId: string, params?: { page?: number; pageSize?: number; /** true 未归档（默认）/ false 已归档 */ active?: boolean }) =>
     request<Paged<TimeSlot>>({
       method: "GET",
       url: "/org/manage/timeslot",
@@ -450,11 +566,8 @@ export const orgApi = {
       active?: boolean;
     }
   ) => request<TimeSlot>({ method: "PATCH", url: `/org/manage/timeslot/${id}`, data }),
-  removeTimeSlot: (id: string) =>
-    request<null>({ method: "DELETE", url: `/org/manage/timeslot/${id}` }),
-
   // ---- 工作模板 ----
-  listWorks: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+  listWorks: (orgId: string, params?: { page?: number; pageSize?: number; /** true 未归档（默认）/ false 已归档 */ active?: boolean }) =>
     request<Paged<WorkTemplate>>({
       method: "GET",
       url: "/org/manage/work",
@@ -466,10 +579,8 @@ export const orgApi = {
     id: string,
     data: { name?: string; description?: string | null; active?: boolean }
   ) => request<WorkTemplate>({ method: "PATCH", url: `/org/manage/work/${id}`, data }),
-  removeWork: (id: string) => request<null>({ method: "DELETE", url: `/org/manage/work/${id}` }),
-
   // ---- 组预设 ----
-  listGroups: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+  listGroups: (orgId: string, params?: { page?: number; pageSize?: number; /** true 未归档（默认）/ false 已归档 */ active?: boolean }) =>
     request<Paged<GroupPreset>>({
       method: "GET",
       url: "/org/manage/group",
@@ -481,7 +592,6 @@ export const orgApi = {
     id: string,
     data: { name?: string; description?: string | null; active?: boolean }
   ) => request<GroupPreset>({ method: "PATCH", url: `/org/manage/group/${id}`, data }),
-  removeGroup: (id: string) => request<null>({ method: "DELETE", url: `/org/manage/group/${id}` }),
   /** 添加组成员（成员 + 工作模板） */
   addGroupMember: (groupId: string, orgUserId: string, workTemplateId: string) =>
     request<GroupMember>({

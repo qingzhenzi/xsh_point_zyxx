@@ -2,7 +2,7 @@
  * 组织成员列表/导出共用的筛选条件构建。
  * 支持参数：
  * - q          关键词：姓名 / 描述 / 绑定账号邮箱（模糊）
- * - active     true | false（启用/停用）
+ * - active     true | false | all；默认 true（未归档），all 表示含归档
  * - bound      yes | no（是否绑定系统账号）
  * - groupId    所在组（组员关系）
  * - workTemplateId 组内工作模板
@@ -32,8 +32,8 @@ export function buildOrgUserWhere(sp: URLSearchParams) {
       ],
     });
   }
-  if (active === "true") and.push({ active: true });
   if (active === "false") and.push({ active: false });
+  else if (active !== "all") and.push({ active: true }); // 默认仅未归档
   if (bound === "yes") and.push({ userId: { not: null } });
   if (bound === "no") and.push({ userId: null });
   if (groupId) and.push({ groupMembers: { some: { groupId } } });
@@ -53,7 +53,8 @@ export function buildOrgUserWhere(sp: URLSearchParams) {
   }
 
   // 排序（白名单）
-  let orderBy: Record<string, "asc" | "desc"> = { createdAt: order };
+  type OrderBy = Record<string, "asc" | "desc" | { point: "asc" | "desc" }>;
+  let orderBy: OrderBy = { createdAt: order };
   if (sort === "name") orderBy = { name: order };
   else if (sort === "point") orderBy = { point: { point: order } };
 

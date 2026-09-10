@@ -97,6 +97,7 @@ const updateSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().nullable().optional(),
   active: z.boolean().optional(),
+  publicStats: z.boolean().optional(), // 是否公开完整分析页（公示）
 });
 
 /** 更新组织（owner / superadmin） */
@@ -121,6 +122,7 @@ export async function PATCH(req: Request) {
         ...(parsed.data.name !== undefined && { name: parsed.data.name }),
         ...(parsed.data.description !== undefined && { description: parsed.data.description }),
         ...(parsed.data.active !== undefined && { active: parsed.data.active }),
+        ...(parsed.data.publicStats !== undefined && { publicStats: parsed.data.publicStats }),
       },
     });
 

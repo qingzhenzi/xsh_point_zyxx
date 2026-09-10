@@ -180,24 +180,24 @@ async function saveGroup() {
 
 async function removeGroup(g: GroupPreset) {
   try {
-    await ElMessageBox.confirm(`确定删除组「${g.name}」吗？组内成员关系将一并删除。`, "删除组", {
+    await ElMessageBox.confirm(`确定归档组「${g.name}」吗？归档后不再显示，组内成员关系保留，可在归档数据页恢复。`, "归档组", {
       type: "warning",
-      confirmButtonText: "确定删除",
+      confirmButtonText: "确定归档",
       cancelButtonText: "取消",
     });
   } catch {
     return;
   }
   try {
-    await orgApi.removeGroup(g.id);
-    ElMessage.success("已删除");
+    await orgApi.updateGroup(g.id, { active: false });
+    ElMessage.success("已归档");
     load();
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "删除失败");
+    ElMessage.error(e instanceof Error ? e.message : "归档失败");
   }
 }
 
-/* ---------- 批量删除 ---------- */
+/* ---------- 批量归档 ---------- */
 const tableRef = ref<TableInstance>();
 const selection = ref<GroupPreset[]>([]);
 function onSelectionChange(rows: GroupPreset[]) {
@@ -208,9 +208,9 @@ async function batchRemoveGroups() {
   if (!count) return;
   try {
     await ElMessageBox.confirm(
-      `确定删除选中的 ${count} 个组吗？组内成员关系将一并删除。`,
-      "批量删除组",
-      { type: "warning", confirmButtonText: "确定删除", cancelButtonText: "取消" }
+      `确定归档选中的 ${count} 个组吗？归档后不再显示，组内成员关系保留，可在归档数据页恢复。`,
+      "批量归档组",
+      { type: "warning", confirmButtonText: "确定归档", cancelButtonText: "取消" }
     );
   } catch {
     return;
@@ -219,7 +219,7 @@ async function batchRemoveGroups() {
   let failed = 0;
   for (const g of [...selection.value]) {
     try {
-      await orgApi.removeGroup(g.id);
+      await orgApi.updateGroup(g.id, { active: false });
       success++;
     } catch {
       failed++;
@@ -228,7 +228,7 @@ async function batchRemoveGroups() {
   selection.value = [];
   load();
   if (failed) ElMessage.warning(`批量完成：成功 ${success} 个，失败 ${failed} 个`);
-  else ElMessage.success(`已删除 ${success} 个组`);
+  else ElMessage.success(`已归档 ${success} 个组`);
 }
 
 function openAddMember(groupId: string) {
@@ -269,6 +269,8 @@ async function removeMember(groupId: string, memberId: string, name: string) {
 }
 
 onMounted(load);
+/* 供父组件在 tab 切换时刷新数据（跨 tab 操作保证一致性） */
+defineExpose({ reload: load });
 </script>
 
 <template>
@@ -279,8 +281,8 @@ onMounted(load);
       <el-button type="warning" plain :disabled="!selectedMemberIds.length" @click="openBatchTransfer">
         批量迁移（{{ selectedMemberIds.length }}）
       </el-button>
-      <el-button type="danger" plain :disabled="!selection.length" @click="batchRemoveGroups">
-        批量删除（{{ selection.length }}）
+      <el-button type="warning" plain :disabled="!selection.length" @click="batchRemoveGroups">
+        批量归档（{{ selection.length }}）
       </el-button>
       <el-button type="primary" :icon="Plus" @click="openCreateGroup">新建组</el-button>
     </div>
@@ -320,7 +322,7 @@ onMounted(load);
         <template #default="{ row }">
           <el-button size="small" type="primary" plain @click="openAddMember(row.id)">加成员</el-button>
           <el-button size="small" @click="openEditGroup(row)">编辑</el-button>
-          <el-button size="small" type="danger" plain @click="removeGroup(row)">删除</el-button>
+          <el-button size="small" type="warning" plain @click="removeGroup(row)">归档</el-button>
         </template>
       </el-table-column>
     </el-table>

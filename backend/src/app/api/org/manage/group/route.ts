@@ -17,11 +17,12 @@ export async function GET(req: Request) {
 
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
 
+    const archivedOnly = searchParams.get("active") === "false"; // 归档数据页传 active=false
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const [total, list] = await Promise.all([
-      prisma.groupPreset.count({ where: { orgId } }),
+      prisma.groupPreset.count({ where: { orgId, ...(archivedOnly ? { active: false } : { active: true }) } }),
       prisma.groupPreset.findMany({
-        where: { orgId },
+        where: { orgId, ...(archivedOnly ? { active: false } : { active: true }) },
         include: {
           groupMembers: {
             include: {

@@ -40,10 +40,11 @@ export async function GET(req: Request) {
       l.point,
       l.note ?? "",
       l.active ? "流水" : "归档",
+      l.active ? "" : (l.archiveReason ?? ""),
       slotLabel(l.timeSlot),
     ]);
 
-    const csv = toCsv(["时间", "成员", "变动", "备注", "类型", "时段"], rows);
+    const csv = toCsv(["时间", "成员", "变动", "备注", "类型", "归档原因", "时段"], rows);
     return new NextResponse(csv, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

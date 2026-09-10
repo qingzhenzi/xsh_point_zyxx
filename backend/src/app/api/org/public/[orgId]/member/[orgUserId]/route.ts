@@ -1,0 +1,80 @@
+import { prisma } from "@/lib/prisma";
+import { getPagination } from "@/lib/pagination";
+import { ok, fail, handleError } from "@/lib/response";
+
+/**
+ * 公示页成员详细流水（免登录）：
+ * 仅当组织开启 publicStats 时可用；仅返回展示字段（时间/变动/模板/时段/状态/备注），
+ * 不暴露操作人、内部 id 与附件。
+ */
+export async function GET(
+  req: Request,
+  { params }: { params: Promise<{ orgId: string; orgUserId: string }> }
+) {
+  try {
+    const { orgId, orgUserId } = await params;
+    const org = await prisma.org.findUnique({ where: { id: orgId } });
+    if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
+
+    const member = await prisma.orgUser.findUnique({
+      where: { id: orgUserId },
+      include: { point: { select: { point: true } } },
+    });
+    if (!member || member.orgId !== orgId) return fail("成员不存在", 404);
+
+    const { searchParams } = new URL(req.url);
+    const { page, pageSize, skip, take } = getPagination(searchParams);
+
+    // 日期范围筛选（与内部流水列表同语义，含当天）
+    const startDate = searchParams.get("startDate") || undefined;
+    const endDate = searchParams.get("endDate") || undefined;
+    const createdAt: { gte?: Date; lte?: Date } = {};
+    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00.000Z`);
+    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999Z`);
+
+    const where = { orgUserId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
+
+    const [total, list] = await Promise.all([
+      prisma.pointLog.count({ where }),
+      prisma.pointLog.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take,
+        select: {
+          point: true,
+          active: true,
+          createdAt: true,
+          note: true,
+          archiveReason: true,
+          pointTemplate: { select: { name: true } },
+          timeSlot: { select: { name: true, startTime: true, endTime: true } },
+        },
+      }),
+    ]);
+
+    return ok({
+      member: {
+        name: member.name,
+        description: member.description,
+        active: member.active,
+        balance: member.point?.point ?? 0,
+      },
+      total,
+      page,
+      pageSize,
+      list: list.map((l) => ({
+        point: l.point,
+        active: l.active,
+        createdAt: l.createdAt,
+        note: l.note,
+        archiveReason: l.archiveReason,
+        templateName: l.pointTemplate?.name ?? null,
+        slotName: l.timeSlot?.name ?? null,
+        slotTime: l.timeSlot ? `${l.timeSlot.startTime}-${l.timeSlot.endTime}` : null,
+      })),
+    });
+  } catch (e) {
+    return handleError(e, "org/public/[orgId]/member/[orgUserId]");
+  }
+}

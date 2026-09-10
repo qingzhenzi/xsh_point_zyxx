@@ -17,11 +17,12 @@ export async function GET(req: Request) {
 
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
 
+    const archivedOnly = searchParams.get("active") === "false"; // 归档数据页传 active=false
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const [total, list] = await Promise.all([
-      prisma.timeSlot.count({ where: { orgId } }),
+      prisma.timeSlot.count({ where: { orgId, ...(archivedOnly ? { active: false } : { active: true }) } }),
       prisma.timeSlot.findMany({
-        where: { orgId },
+        where: { orgId, ...(archivedOnly ? { active: false } : { active: true }) },
         orderBy: [{ sort: "asc" }, { createdAt: "asc" }],
         skip,
         take,
@@ -54,6 +55,12 @@ export async function POST(req: Request) {
 
     const { orgId, name, startTime, endTime, sort, active } = parsed.data;
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    // 同名查重（同组织启用中的时段不允许重名；归档同名不冲突）
+    const dup = await prisma.timeSlot.findFirst({
+      where: { orgId, name: name.trim(), active: true },
+    });
+    if (dup) return fail("时段名称已存在", 400);
 
     if ((startTime && !/^\d{1,2}:\d{2}$/.test(startTime)) || (endTime && !/^\d{1,2}:\d{2}$/.test(endTime))) {
       return fail("时间格式应为 HH:MM", 400);
