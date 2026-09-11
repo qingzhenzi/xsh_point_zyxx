@@ -337,6 +337,46 @@ export interface AnalyzeSlot extends AnalyzeBucket {
 export interface AnalyzeTrend extends AnalyzeBucket {
   bucket: string;
 }
+
+/** 值日安排 */
+export interface DutyPlan {
+  id: string;
+  orgId: string;
+  /** YYYY-MM-DD */
+  date: string;
+  timeSlotId: string | null;
+  /** 原值日人（永久编排） */
+  orgUserId: string;
+  /** 实际执行人（临时替换后 = 顶班人） */
+  actualUserId: string;
+  pointTemplateId: string | null;
+  workTemplateId: string | null;
+  note: string | null;
+  status: "pending" | "done";
+  doneAt: string | null;
+  doneLogId: string | null;
+  createdAt: string;
+  orgUser?: { id: string; name: string; active: boolean };
+  actualUser?: { id: string; name: string; active: boolean };
+  timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
+  pointTemplate?: { id: string; name: string; point: number } | null;
+  workTemplate?: { id: string; name: string } | null;
+  _count?: { changes: number };
+}
+/** 值日临时替换/换人留痕 */
+export interface DutyChange {
+  id: string;
+  planId: string;
+  fromUserId: string;
+  toUserId: string;
+  reason: string | null;
+  createdAt: string;
+  fromUser?: { id: string; name: string };
+  toUser?: { id: string; name: string };
+}
+export interface DutyPlanDetail extends DutyPlan {
+  changes: DutyChange[];
+}
 export interface AnalyzeResult {
   summary: AnalyzeBucket & { memberCount: number };
   members: AnalyzeMember[];
@@ -529,6 +569,35 @@ export const orgApi = {
       url: "/org/manage/point/analyze",
       params: { orgId, ...params },
     }),
+
+  // ==================== 值日 ====================
+  duty: {
+    /** 值日列表（含人员/时段/模板/替换数） */
+    list: (
+      orgId: string,
+      params?: { startDate?: string; endDate?: string; timeSlotId?: string; orgUserId?: string; status?: "pending" | "done"; page?: number; pageSize?: number }
+    ) =>
+      request<Paged<DutyPlan>>({ method: "GET", url: "/org/manage/duty", params: { orgId, ...params } }),
+    /** 单条编排 */
+    create: (data: { orgId: string; date: string; timeSlotId?: string | null; orgUserId: string; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
+      request<DutyPlan>({ method: "POST", url: "/org/manage/duty", data }),
+    /** 批量编排：日期 × 成员（同日同时段同人自动跳过） */
+    batch: (data: { orgId: string; dates: string[]; timeSlotId?: string | null; orgUserIds: string[]; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
+      request<{ created: number; skipped: number }>({ method: "POST", url: "/org/manage/duty/batch", data }),
+    /** 详情（含替换完整记录） */
+    detail: (id: string) => request<DutyPlanDetail>({ method: "GET", url: `/org/manage/duty/${id}` }),
+    /** 编辑（仅待完成） */
+    update: (id: string, data: { date?: string; timeSlotId?: string | null; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
+      request<DutyPlan>({ method: "PATCH", url: `/org/manage/duty/${id}`, data }),
+    /** 删除（仅待完成；已完成属历史记录） */
+    remove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/org/manage/duty/${id}` }),
+    /** 临时替换执行人（非永久，留痕） */
+    swap: (id: string, data: { toUserId: string; reason?: string }) =>
+      request<DutyPlan>({ method: "POST", url: `/org/manage/duty/${id}/swap`, data }),
+    /** 完成值日（按绑定模板产生积分流水 + 工作记录） */
+    complete: (id: string, data?: { point?: number; note?: string }) =>
+      request<{ plan: DutyPlan; point: number; hasLog: boolean }>({ method: "POST", url: `/org/manage/duty/${id}/complete`, data }),
+  },
   /**
    * 归档/恢复单条积分流水（事务，余额同步）。
    * 归档必须填写原因（archiveReason）；恢复时原因自动清空。

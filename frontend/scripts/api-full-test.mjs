@@ -525,6 +525,7 @@ console.log("\n── 流水分析 /org/manage/point/analyze ──");
   ok("公开页今天：流水在范围内（3笔/净8）", pubToday.data.range.logCount === 3 && pubToday.data.range.net === 8);
   ok("公开页昨天：范围内无流水（0笔/全员rangeNet=0）", pubYest.data.range.logCount === 0 && pubYest.data.memberRank.every((m) => m.rangeNet === 0));
   ok("总余额不受时间筛选影响（全=今=昨）", pubAll.data.stats.totalBalance === pubToday.data.stats.totalBalance && pubToday.data.stats.totalBalance === pubYest.data.stats.totalBalance);
+  await ad("PATCH", `/org/info?id=${aid}`, { publicStats: false });
 
   // 清理（DELETE /org/info 不存在，用 prisma 按 id 级联删）
   const { PrismaClient } = await import("file:////path/to/project/backend/node_modules/@prisma/client/index.js").catch(() => ({}));
@@ -535,6 +536,86 @@ console.log("\n── 流水分析 /org/manage/point/analyze ──");
     ok("分析测试组织已清理（prisma 级联）", true);
   } else {
     ok("分析测试组织已清理", false, "prisma 不可用");
+  }
+}
+
+/* ============================ 6.6 值日 ============================ */
+console.log("\n── 值日 /org/manage/duty ──");
+{
+  const org = await ad("POST", "/org/info", { name: "__值日E2E__" });
+  const did = org.json?.data?.id;
+  const jia = (await ad("POST", "/org/manage/user", { orgId: did, name: "甲" })).json.data;
+  const yi = (await ad("POST", "/org/manage/user", { orgId: did, name: "乙" })).json.data;
+  const wt = (await ad("POST", "/org/manage/work", { orgId: did, name: "门卫工作" })).json.data;
+  const tpl = (await ad("POST", "/org/manage/point/template", { orgId: did, name: "值日加分", point: 3, workTemplateId: wt.id })).json.data;
+  const slot = (await ad("POST", "/org/manage/timeslot", { orgId: did, name: "上午", startTime: "08:00", endTime: "12:00" })).json.data;
+  const today = new Date().toLocaleDateString("sv-SE");
+  const tomorrow = new Date(Date.now() + 864e5).toLocaleDateString("sv-SE");
+
+  // 批量编排：2 天 × 2 人（同日同时段同人查重）
+  const batch = await ad("POST", "/org/manage/duty/batch", {
+    orgId: did, dates: [today, tomorrow], orgUserIds: [jia.id, yi.id],
+    timeSlotId: slot.id, pointTemplateId: tpl.id, note: "测试批次",
+  });
+  ok("批量编排 2天×2人 = 4条", batch.json?.ok === true && batch.json.data.created === 4 && batch.json.data.skipped === 0);
+  const dup = await ad("POST", "/org/manage/duty/batch", { orgId: did, dates: [today], orgUserIds: [jia.id], timeSlotId: slot.id });
+  ok("重复编排自动跳过", dup.json?.data?.created === 0 && dup.json?.data?.skipped === 1);
+
+  // 列表与筛选
+  const lst = await ad("GET", `/org/manage/duty?orgId=${did}&date=&status=pending&pageSize=50`);
+  ok("列表 4 条待完成", lst.json?.data?.total === 4);
+  const lstJia = await ad("GET", `/org/manage/duty?orgId=${did}&orgUserId=${jia.id}`);
+  ok("按成员筛选（甲=2条，含实际执行人）", lstJia.json?.data?.total === 2);
+
+  // 单条创建 + 同日同时段同人查重
+  const single = await ad("POST", "/org/manage/duty", { orgId: did, date: today, orgUserId: jia.id, workTemplateId: wt.id, note: "全天加岗" });
+  ok("单条创建（无时段不查重时段位）", single.json?.ok === true);
+  const dupSingle = await ad("POST", "/org/manage/duty", { orgId: did, date: today, orgUserId: jia.id, timeSlotId: slot.id });
+  ok("同日同时段同人 → 400", dupSingle.status === 400);
+
+  // 临时替换：乙顶甲的班（留痕、非永久）
+  const planJia = lst.json.data.list.find((p) => p.orgUser?.name === "甲");
+  const swap = await ad("POST", `/org/manage/duty/${planJia.id}/swap`, { toUserId: yi.id, reason: "甲请假" });
+  ok("临时替换成功（actualUser=乙，原值日人仍为甲）", swap.json?.ok === true && swap.json.data.actualUser?.name === "乙" && swap.json.data.orgUser?.name === "甲");
+  const det = await ad("GET", `/org/manage/duty/${planJia.id}`);
+  ok("替换留痕（changes=1，from=甲→to=乙，含原因）", det.json?.data?.changes?.length === 1 && det.json.data.changes[0].reason === "甲请假");
+
+  // 完成（执行人=顶班人乙 → 乙 +3 分，流水带模板/时段/工作快照）
+  const done = await ad("POST", `/org/manage/duty/${planJia.id}/complete`, {});
+  ok("完成后产生积分（+3，hasLog）", done.json?.ok === true && done.json.data.point === 3 && done.json.data.hasLog === true);
+  const log = (await ad("GET", `/org/manage/point/log?orgId=${did}&orgUserId=${yi.id}&pageSize=5`)).json.data.list[0];
+  ok("值日流水：执行人=乙 +3 分，含模板/时段/值日备注", log?.point === 3 && log?.pointTemplate?.name === "值日加分" && log?.timeSlot?.name === "上午" && (log?.note ?? "").includes("值日"));
+  const ystat = (await ad("GET", `/org/manage/user/${yi.id}/stats`)).json.data;
+  ok("乙余额 +3", ystat.balance === 3);
+  const reDone = await ad("POST", `/org/manage/duty/${planJia.id}/complete`, {});
+  ok("重复完成 → 400", reDone.status === 400);
+
+  // 已完成保护：不可编辑/删除/替换
+  const patchDone = await ad("PATCH", `/org/manage/duty/${planJia.id}`, { note: "改不动" });
+  const delDone = await ad("DELETE", `/org/manage/duty/${planJia.id}`);
+  const swapDone = await ad("POST", `/org/manage/duty/${planJia.id}/swap`, { toUserId: jia.id });
+  ok("已完成不可编辑/删除/替换", patchDone.status === 400 && delDone.status === 400 && swapDone.status === 400);
+
+  // 待完成的编辑与删除
+  const planYi = lst.json.data.list.find((p) => p.orgUser?.name === "乙");
+  const patch = await ad("PATCH", `/org/manage/duty/${planYi.id}`, { note: "改备注", pointTemplateId: null });
+  ok("待完成可编辑", patch.json?.ok === true && patch.json.data.note === "改备注");
+  const del = await ad("DELETE", `/org/manage/duty/${planYi.id}`);
+  ok("待完成可删除", del.json?.ok === true && del.json.data.deleted === true);
+
+  // 无权限
+  const denyList = await us("GET", `/org/manage/duty?orgId=${did}`);
+  ok("user 访问值日 → 403", denyList.status === 403);
+
+  // 清理（prisma 按 id 级联删 duty_change → duty_plan → org）
+  const { PrismaClient } = await import("file:////path/to/project/backend/node_modules/@prisma/client/index.js").catch(() => ({}));
+  if (PrismaClient) {
+    const p3 = new PrismaClient();
+    await p3.org.delete({ where: { id: did } }).catch(() => {});
+    await p3.$disconnect();
+    ok("值日测试组织已清理（prisma 级联）", true);
+  } else {
+    ok("值日测试组织已清理", false, "prisma 不可用");
   }
 }
 

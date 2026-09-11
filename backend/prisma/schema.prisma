@@ -91,6 +91,7 @@ model Org {
   points       Point[]
   pointLogs    PointLog[]
   pointLogAttachments PointLogAttachment[]
+  dutyPlans     DutyPlan[]
 
   @@map("org")
 }
@@ -111,6 +112,10 @@ model OrgUser {
   point Point?
   pointLogs   PointLog[]
   groupMembers GroupMember[]
+  dutyPlansOrg    DutyPlan[]  @relation("dutyPlanUser")
+  dutyPlansActual DutyPlan[]  @relation("dutyPlanActual")
+  dutyChangesFrom DutyChange[] @relation("dutyChangeFrom")
+  dutyChangesTo   DutyChange[] @relation("dutyChangeTo")
 
   @@unique([orgId, userId])
   @@map("org_user")
@@ -129,6 +134,7 @@ model WorkTemplate {
   org            Org             @relation(fields: [orgId], references: [id], onDelete: Cascade)
   groupMembers   GroupMember[]
   pointTemplates PointTemplate[]
+  dutyPlans      DutyPlan[]
 
   @@map("work_template")
 }
@@ -185,6 +191,7 @@ model PointTemplate {
   org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
   workTemplate WorkTemplate? @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
   pointLogs    PointLog[]
+  dutyPlans    DutyPlan[]
 
   @@map("point_template")
 }
@@ -262,6 +269,63 @@ model TimeSlot {
 
   org       Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
   pointLogs PointLog[]
+  dutyPlans DutyPlan[]
 
   @@map("time_slot")
+}
+
+// ===== 值日安排（某人某天某时段的一次值日任务；完成后按绑定模板产生积分流水） =====
+model DutyPlan {
+  id              String    @id @default(cuid())
+  orgId           String    @map("org_id")
+  /// 值日日期 YYYY-MM-DD
+  date            String
+  /// 关联时段（可空 = 全天/不指定）
+  timeSlotId      String?   @map("time_slot_id")
+  /// 原值日人（永久编排，不因临时替换而改变）
+  orgUserId       String    @map("org_user_id")
+  /// 实际执行人（临时替换后 = 顶班人；默认 = 原值日人）
+  actualUserId    String    @map("actual_user_id")
+  /// 完成时加分的积分模板（可空 = 不产生积分）
+  pointTemplateId String?   @map("point_template_id")
+  /// 完成时记录的工作模板（可空；独立于积分模板的工作关联）
+  workTemplateId  String?   @map("work_template_id")
+  note            String?
+  /// pending 待完成 / done 已完成
+  status          String    @default("pending")
+  doneAt          DateTime? @map("done_at")
+  /// 完成时产生的积分流水（完整记录可追溯）
+  doneLogId       String?   @map("done_log_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  org           Org            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgUser       OrgUser        @relation("dutyPlanUser", fields: [orgUserId], references: [id], onDelete: Cascade)
+  actualUser    OrgUser        @relation("dutyPlanActual", fields: [actualUserId], references: [id], onDelete: Cascade)
+  timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
+  pointTemplate PointTemplate? @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
+  workTemplate  WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
+  changes       DutyChange[]
+
+  @@index([orgId, date])
+  @@map("duty_plan")
+}
+
+// 值日变更记录（临时替换留痕：from → to，非永久替换可随时再换回）
+model DutyChange {
+  id         String   @id @default(cuid())
+  planId     String   @map("plan_id")
+  /// 变更前执行人
+  fromUserId String   @map("from_user_id")
+  /// 变更后执行人
+  toUserId   String   @map("to_user_id")
+  reason     String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  plan     DutyPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  fromUser OrgUser  @relation("dutyChangeFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUser   OrgUser  @relation("dutyChangeTo", fields: [toUserId], references: [id], onDelete: Cascade)
+
+  @@index([planId])
+  @@map("duty_change")
 }
