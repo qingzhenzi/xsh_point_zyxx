@@ -16,7 +16,11 @@ const createSchema = z.object({
 
 const batchSchema = createSchema.extend({
   dates: z.array(z.string().regex(DATE_RE)).min(1).max(62),
-  orgUserIds: z.array(z.string().min(1)).min(1).max(100),
+  orgUserIds: z.array(z.string().min(1)).max(100).optional(),
+  /** 按组编排：组内 active 成员展开（与 orgUserIds 合并去重） */
+  groupIds: z.array(z.string().min(1)).max(20).optional(),
+  /** 多时段：与 timeSlotId 二选一；都不传 = 全天 */
+  timeSlotIds: z.array(z.string().min(1)).max(10).optional(),
 });
 
 /** 校验编排引用的子资源都属于本组织且可用 */
@@ -62,32 +66,51 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => null);
     const parsed = batchSchema.safeParse(body);
     if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? "参数错误");
-    const { orgId, dates, orgUserIds, ...rest } = parsed.data;
+    const { orgId, dates, orgUserIds, groupIds, timeSlotIds, timeSlotId, ...rest } = parsed.data;
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
 
-    // 校验全部成员
-    for (const uid of orgUserIds) {
+    // 成员 = 手选 ∪ 组内 active 成员（去重），并逐个校验
+    const memberIds = new Set(orgUserIds ?? []);
+    for (const gid of groupIds ?? []) {
+      const g = await prisma.groupPreset.findFirst({ where: { id: gid, orgId } });
+      if (!g) return fail("组不存在", 404);
+      const ms = await prisma.groupMember.findMany({ where: { groupId: gid, orgUser: { active: true } }, select: { orgUserId: true } });
+      ms.forEach((m) => memberIds.add(m.orgUserId));
+    }
+    if (!memberIds.size) return fail("请选择值日成员或组");
+
+    const slotIds = timeSlotIds?.length ? timeSlotIds : timeSlotId ? [timeSlotId] : [null as string | null];
+    for (const uid of memberIds) {
       const err = await validateRefs(orgId, { orgUserId: uid, ...rest });
       if (err) return fail(`${err}（成员 ${uid}）`, 404);
     }
+    for (const sid of slotIds) {
+      if (sid) {
+        const s = await prisma.timeSlot.findFirst({ where: { id: sid, orgId } });
+        if (!s) return fail("时段不存在", 404);
+      }
+    }
 
-    // 范围内已有 pending 安排用于查重
+    // 已有 pending 安排用于查重
     const existing = await prisma.dutyPlan.findMany({
       where: { orgId, date: { in: dates }, status: "pending" },
       select: { date: true, timeSlotId: true, orgUserId: true },
     });
     const existSet = new Set(existing.map((e) => `${e.date}|${e.timeSlotId ?? ""}|${e.orgUserId}`));
 
+    const all = dates.length * memberIds.size * slotIds.length;
     const data = [];
     for (const date of dates) {
-      for (const orgUserId of orgUserIds) {
-        if (existSet.has(`${date}|${rest.timeSlotId ?? ""}|${orgUserId}`)) continue;
-        data.push({ orgId, date, orgUserId, actualUserId: orgUserId, ...cleanRefs(rest) });
+      for (const orgUserId of memberIds) {
+        for (const sid of slotIds) {
+          if (existSet.has(`${date}|${sid ?? ""}|${orgUserId}`)) continue;
+          data.push({ orgId, date, orgUserId, actualUserId: orgUserId, ...(sid ? { timeSlotId: sid } : {}), ...cleanRefs(rest) });
+        }
       }
     }
     const created = data.length ? (await prisma.dutyPlan.createMany({ data })).count : 0;
 
-    return ok({ created, skipped: dates.length * orgUserIds.length - data.length });
+    return ok({ created, skipped: all - data.length });
   } catch (e) {
     return handleError(e, "org/manage/duty/batch");
   }

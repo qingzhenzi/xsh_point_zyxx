@@ -35,7 +35,8 @@
           <div class="rule-day-head">周{{ WEEKDAY_NAMES[wd] }}</div>
           <div v-for="r in rulesOfDay(wd)" :key="r.id" class="rule-item">
             <div class="rule-item-name">
-              {{ r.orgUser?.name ?? "?" }}
+              <template v-if="r.group">{{ r.group.name }}<el-tag size="small" effect="plain" style="margin-left: 3px">组</el-tag></template>
+              <template v-else>{{ r.orgUser?.name ?? "?" }}</template>
               <el-icon class="link" @click="ruleOpen(r)"><EditPen /></el-icon>
             </div>
             <div class="muted rule-item-sub">
@@ -129,13 +130,25 @@
         <el-form-item label="日期" required>
           <el-date-picker v-model="singleForm.date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
         </el-form-item>
+        <el-form-item label="按组快选">
+          <div class="group-chips">
+            <el-tag
+              v-for="g in groups"
+              :key="g.id"
+              :class="['group-chip', { on: groupChosen(g.id, singleMembers) }]"
+              :effect="groupChosen(g.id, singleMembers) ? 'dark' : 'plain'"
+              @click="toggleGroup(g.id, singleMembers)"
+            >{{ g.name }}（{{ (groupMemberMap.get(g.id) ?? []).length }}）</el-tag>
+            <span v-if="!groups.length" class="muted" style="font-size: 12px">暂无组预设</span>
+          </div>
+        </el-form-item>
         <el-form-item label="值日成员" required>
-          <el-select v-model="singleForm.orgUserId" filterable placeholder="选择成员" style="width: 100%">
+          <el-select v-model="singleMembers" multiple filterable placeholder="选择成员（可多选）" style="width: 100%">
             <el-option v-for="m in members" :key="m.id" :label="m.name" :value="m.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="时段">
-          <el-select v-model="singleForm.timeSlotId" placeholder="全天 / 不指定时段" clearable style="width: 100%">
+          <el-select v-model="singleSlots" multiple placeholder="不选 = 全天 / 不指定时段" clearable style="width: 100%">
             <el-option v-for="s in slots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
           </el-select>
         </el-form-item>
@@ -155,7 +168,7 @@
       </el-form>
       <template #footer>
         <el-button @click="singleVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitSingle">创建</el-button>
+        <el-button type="primary" :loading="saving" @click="submitSingle">创建（{{ Math.max(1, singleMembers.length * Math.max(1, singleSlots.length)) }} 条）</el-button>
       </template>
     </el-dialog>
 
@@ -167,9 +180,20 @@
             <el-option v-for="(n, wd) in WEEKDAY_NAMES" :key="wd" :label="`周${n}`" :value="Number(wd)" />
           </el-select>
         </el-form-item>
-        <el-form-item label="值日成员" required>
+        <el-form-item label="编排对象" required>
+          <el-radio-group v-model="ruleForm.type">
+            <el-radio-button value="user">指定成员</el-radio-button>
+            <el-radio-button value="group">按组（成员变动自动跟随）</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="ruleForm.type === 'user'" label="值日成员" required>
           <el-select v-model="ruleForm.orgUserId" filterable placeholder="选择成员" style="width: 100%">
             <el-option v-for="m in members" :key="m.id" :label="m.name" :value="m.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-else label="选择组" required>
+          <el-select v-model="ruleForm.groupId" filterable placeholder="选择组（组内在册成员每人一条）" style="width: 100%">
+            <el-option v-for="g in groups" :key="g.id" :label="`${g.name}（${(groupMemberMap.get(g.id) ?? []).length} 人）`" :value="g.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="时段">
@@ -214,15 +238,28 @@
             style="width: 100%"
           />
         </el-form-item>
+        <el-form-item label="按组快选">
+          <div class="group-chips">
+            <el-tag
+              v-for="g in groups"
+              :key="g.id"
+              :class="['group-chip', { on: groupChosen(g.id, batchMembers) }]"
+              :effect="groupChosen(g.id, batchMembers) ? 'dark' : 'plain'"
+              @click="toggleGroup(g.id, batchMembers)"
+            >{{ g.name }}（{{ (groupMemberMap.get(g.id) ?? []).length }}）</el-tag>
+            <span v-if="!groups.length" class="muted" style="font-size: 12px">暂无组预设</span>
+          </div>
+        </el-form-item>
         <el-form-item label="值日成员" required>
-          <el-select v-model="batchMembers" multiple filterable placeholder="选择成员（可多选）" style="width: 100%">
+          <el-select v-model="batchMembers" multiple filterable placeholder="选择成员（可多选，可点上方组快选）" style="width: 100%">
             <el-option v-for="m in members" :key="m.id" :label="m.name" :value="m.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="时段">
-          <el-select v-model="batchForm.timeSlotId" placeholder="全天 / 不指定时段" clearable style="width: 100%">
+          <el-select v-model="batchSlots" multiple placeholder="不选 = 全天 / 不指定时段" clearable style="width: 100%">
             <el-option v-for="s in slots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
           </el-select>
+          <div class="form-hint">可多选：每人每天每个时段各一条安排</div>
         </el-form-item>
         <el-form-item label="积分模板">
           <el-select v-model="batchForm.pointTemplateId" placeholder="完成后不产生积分" clearable style="width: 100%">
@@ -342,7 +379,7 @@
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Calendar, EditPen, Right } from "@element-plus/icons-vue";
-import { orgApi, type DutyPlan, type DutyRule, type OrgUser, type PointTemplate, type TimeSlot, type WorkTemplate } from "@/api";
+import { orgApi, type DutyPlan, type DutyRule, type GroupPreset, type OrgUser, type PointTemplate, type TimeSlot, type WorkTemplate } from "@/api";
 import DateRangeQuick from "@/components/DateRangeQuick.vue";
 
 const props = defineProps<{ orgId: string }>();
@@ -352,18 +389,23 @@ const members = ref<OrgUser[]>([]);
 const slots = ref<TimeSlot[]>([]);
 const templates = ref<PointTemplate[]>([]);
 const works = ref<WorkTemplate[]>([]);
+const groups = ref<GroupPreset[]>([]);
+const groupMemberMap = ref<Map<string, string[]>>(new Map());
 
 async function loadMeta() {
-  const [ms, ss, ts, ws] = await Promise.all([
+  const [ms, ss, ts, ws, gs] = await Promise.all([
     orgApi.listUsers(props.orgId, { page: 1, pageSize: 500, active: true }),
     orgApi.listTimeSlots(props.orgId, { pageSize: 200 }),
     orgApi.listTemplates(props.orgId, { pageSize: 200 }),
     orgApi.listWorks(props.orgId, { pageSize: 200 }),
+    orgApi.listGroups(props.orgId, { pageSize: 200 }),
   ]);
   members.value = ms.list;
   slots.value = ss.list;
   templates.value = ts.list;
   works.value = ws.list;
+  groups.value = gs.list;
+  groupMemberMap.value = new Map(gs.list.map((g) => [g.id, (g.groupMembers ?? []).map((m) => m.orgUserId)]));
 }
 
 /* ---------- 列表 ---------- */
@@ -415,24 +457,35 @@ const rulesOfDay = (wd: number) => rules.value.filter((r) => r.weekday === wd);
 
 const ruleVisible = ref(false);
 const ruleEditing = ref<DutyRule | null>(null);
-const ruleForm = ref({ weekday: 1, orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" });
+const ruleForm = ref({ type: "user" as "user" | "group", weekday: 1, orgUserId: "", groupId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" });
 
 function ruleOpen(rule?: DutyRule) {
   ruleEditing.value = rule ?? null;
   ruleForm.value = rule
-    ? { weekday: rule.weekday, orgUserId: rule.orgUserId, timeSlotId: rule.timeSlotId ?? "", pointTemplateId: rule.pointTemplateId ?? "", workTemplateId: rule.workTemplateId ?? "", note: rule.note ?? "" }
-    : { weekday: new Date().getDay(), orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" };
+    ? {
+        type: rule.groupId ? "group" : "user",
+        weekday: rule.weekday,
+        orgUserId: rule.orgUserId ?? "",
+        groupId: rule.groupId ?? "",
+        timeSlotId: rule.timeSlotId ?? "",
+        pointTemplateId: rule.pointTemplateId ?? "",
+        workTemplateId: rule.workTemplateId ?? "",
+        note: rule.note ?? "",
+      }
+    : { type: "user", weekday: new Date().getDay(), orgUserId: "", groupId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" };
   ruleVisible.value = true;
 }
 
 async function submitRule() {
   const f = ruleForm.value;
-  if (!f.orgUserId) return ElMessage.warning("请选择值日成员");
+  if (f.type === "user" && !f.orgUserId) return ElMessage.warning("请选择值日成员");
+  if (f.type === "group" && !f.groupId) return ElMessage.warning("请选择组");
   saving.value = true;
   try {
     const payload = {
       weekday: f.weekday,
-      orgUserId: f.orgUserId,
+      orgUserId: f.type === "user" ? f.orgUserId || null : null,
+      groupId: f.type === "group" ? f.groupId || null : null,
       timeSlotId: f.timeSlotId || null,
       pointTemplateId: f.pointTemplateId || null,
       workTemplateId: f.workTemplateId || null,
@@ -464,21 +517,25 @@ async function removeRule() {
 
 /* ---------- 单条编排（特定日期） ---------- */
 const singleVisible = ref(false);
-const singleForm = ref({ date: todayStr, orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" });
+const singleForm = ref({ date: todayStr, pointTemplateId: "", workTemplateId: "", note: "" });
+const singleMembers = ref<string[]>([]);
+const singleSlots = ref<string[]>([]);
 function openSingle() {
-  singleForm.value = { date: todayStr, orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" };
+  singleForm.value = { date: todayStr, pointTemplateId: "", workTemplateId: "", note: "" };
+  singleMembers.value = [];
+  singleSlots.value = [];
   singleVisible.value = true;
 }
 async function submitSingle() {
   const f = singleForm.value;
-  if (!f.date || !f.orgUserId) return ElMessage.warning("请选择日期和值日成员");
+  if (!f.date || !singleMembers.value.length) return ElMessage.warning("请选择日期和值日成员");
   saving.value = true;
   try {
-    await orgApi.duty.create({
+    await orgApi.duty.batch({
       orgId: props.orgId,
-      date: f.date,
-      orgUserId: f.orgUserId,
-      timeSlotId: f.timeSlotId || null,
+      dates: [f.date],
+      orgUserIds: singleMembers.value,
+      timeSlotIds: singleSlots.value.length ? singleSlots.value : undefined,
       pointTemplateId: f.pointTemplateId || null,
       workTemplateId: f.workTemplateId || null,
       note: f.note || null,
@@ -495,7 +552,20 @@ async function submitSingle() {
 const batchVisible = ref(false);
 const batchDates = ref<[string, string] | null>(null);
 const batchMembers = ref<string[]>([]);
-const batchForm = ref({ timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" });
+const batchSlots = ref<string[]>([]);
+const batchForm = ref({ pointTemplateId: "", workTemplateId: "", note: "" });
+
+/** 组快选：点击把组内在册成员加入/移出选择列表 */
+type MemberList = typeof batchMembers;
+function toggleGroup(gid: string, list: MemberList) {
+  const ids = groupMemberMap.value.get(gid) ?? [];
+  const allIn = ids.length > 0 && ids.every((id) => list.value.includes(id));
+  list.value = allIn ? list.value.filter((id) => !ids.includes(id)) : [...new Set([...list.value, ...ids])];
+}
+const groupChosen = (gid: string, list: MemberList) => {
+  const ids = groupMemberMap.value.get(gid) ?? [];
+  return ids.length > 0 && ids.every((id) => list.value.includes(id));
+};
 
 const batchDays = computed(() => {
   if (!batchDates.value) return [] as string[];
@@ -509,16 +579,17 @@ const batchDays = computed(() => {
   }
   return out;
 });
-const batchCount = computed(() => batchDays.value.length * batchMembers.value.length);
+const batchCount = computed(() => batchDays.value.length * Math.max(1, batchMembers.value.length) * Math.max(1, batchSlots.value.length));
 const batchPreview = computed(() => {
   if (!batchDays.value.length || !batchMembers.value.length) return "";
-  return `将为 ${batchDays.value[0]} ~ ${batchDays.value[batchDays.value.length - 1]} 共 ${batchDays.value.length} 天 × ${batchMembers.value.length} 名成员创建值日安排（当天同时段已有安排的自动跳过）`;
+  return `将为 ${batchDays.value[0]} ~ ${batchDays.value[batchDays.value.length - 1]} 共 ${batchDays.value.length} 天 × ${batchMembers.value.length} 名成员${batchSlots.value.length ? ` × ${batchSlots.value.length} 个时段` : "（全天）"}创建值日安排（当天同时段已有安排的自动跳过）`;
 });
 
 function openBatch() {
   batchDates.value = [todayStr, todayStr];
   batchMembers.value = [];
-  batchForm.value = { timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" };
+  batchSlots.value = [];
+  batchForm.value = { pointTemplateId: "", workTemplateId: "", note: "" };
   batchVisible.value = true;
 }
 async function submitBatch() {
@@ -529,7 +600,7 @@ async function submitBatch() {
       orgId: props.orgId,
       dates: batchDays.value,
       orgUserIds: batchMembers.value,
-      timeSlotId: batchForm.value.timeSlotId || null,
+      timeSlotIds: batchSlots.value.length ? batchSlots.value : undefined,
       pointTemplateId: batchForm.value.pointTemplateId || null,
       workTemplateId: batchForm.value.workTemplateId || null,
       note: batchForm.value.note || null,
@@ -787,6 +858,18 @@ defineExpose({
   color: #909399;
   line-height: 1.4;
   margin-top: 2px;
+}
+.group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.group-chip {
+  cursor: pointer;
+  user-select: none;
+}
+.group-chip.on {
+  border-color: var(--el-color-primary);
 }
 .pager {
   margin-top: 12px;

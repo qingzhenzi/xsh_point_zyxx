@@ -154,6 +154,7 @@ model GroupPreset {
 
   org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
   groupMembers GroupMember[]
+  dutyRules    DutyRule[]
 
   @@map("group_preset")
 }
@@ -328,7 +329,10 @@ model DutyRule {
   /// 星期几：0=周日 1=周一 … 6=周六（每周循环）
   weekday         Int
   timeSlotId      String? @map("time_slot_id")
-  orgUserId       String  @map("org_user_id")
+  /// 值日成员（与 groupId 二选一）
+  orgUserId       String? @map("org_user_id")
+  /// 按组编排（组内 active 成员展开为每人一条实例，组员变动自动跟随）
+  groupId         String? @map("group_id")
   pointTemplateId String? @map("point_template_id")
   workTemplateId  String? @map("work_template_id")
   note            String?
@@ -336,7 +340,8 @@ model DutyRule {
   createdAt       DateTime @default(now()) @map("created_at")
 
   org           Org            @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  orgUser       OrgUser        @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  orgUser       OrgUser?       @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  group         GroupPreset?   @relation(fields: [groupId], references: [id], onDelete: Cascade)
   timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
   pointTemplate PointTemplate? @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
   workTemplate  WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)

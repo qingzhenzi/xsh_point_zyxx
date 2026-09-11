@@ -9,16 +9,27 @@ const createSchema = z.object({
   /** 星期几：0=周日 1=周一 … 6=周六 */
   weekday: z.number().int().min(0).max(6),
   timeSlotId: z.string().optional().nullable(),
-  orgUserId: z.string().min(1),
+  /** 成员 / 组 二选一 */
+  orgUserId: z.string().optional().nullable(),
+  groupId: z.string().optional().nullable(),
   pointTemplateId: z.string().optional().nullable(),
   workTemplateId: z.string().optional().nullable(),
   note: z.string().max(200).optional().nullable(),
 });
 
-async function validateRefs(orgId: string, refs: { orgUserId: string; timeSlotId?: string | null; pointTemplateId?: string | null; workTemplateId?: string | null }) {
-  const u = await prisma.orgUser.findFirst({ where: { id: refs.orgUserId, orgId } });
-  if (!u) return "值日成员不存在";
-  if (!u.active) return "值日成员已归档，请先恢复";
+async function validateRefs(orgId: string, refs: { orgUserId?: string | null; groupId?: string | null; timeSlotId?: string | null; pointTemplateId?: string | null; workTemplateId?: string | null }) {
+  if (refs.orgUserId) {
+    const u = await prisma.orgUser.findFirst({ where: { id: refs.orgUserId, orgId } });
+    if (!u) return "值日成员不存在";
+    if (!u.active) return "值日成员已归档，请先恢复";
+  }
+  if (refs.groupId) {
+    const g = await prisma.groupPreset.findFirst({ where: { id: refs.groupId, orgId } });
+    if (!g) return "组不存在";
+    const activeCount = await prisma.groupMember.count({ where: { groupId: refs.groupId, orgUser: { active: true } } });
+    if (!activeCount) return "组内暂无在册成员，无法按组编排";
+  }
+  if (!refs.orgUserId && !refs.groupId) return "请选择值日成员或组";
   if (refs.timeSlotId) {
     const s = await prisma.timeSlot.findFirst({ where: { id: refs.timeSlotId, orgId } });
     if (!s) return "时段不存在";
@@ -37,6 +48,7 @@ async function validateRefs(orgId: string, refs: { orgUserId: string; timeSlotId
 
 const ruleInclude = {
   orgUser: { select: { id: true, name: true, active: true } },
+  group: { select: { id: true, name: true } },
   timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
   pointTemplate: { select: { id: true, name: true, point: true } },
   workTemplate: { select: { id: true, name: true } },
@@ -70,23 +82,30 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => null);
     const parsed = createSchema.safeParse(body);
     if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? "参数错误");
-    const { orgId, orgUserId, ...rest } = parsed.data;
+    const { orgId, orgUserId, groupId, ...rest } = parsed.data;
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
 
-    const err = await validateRefs(orgId, { orgUserId, ...rest });
+    const err = await validateRefs(orgId, { orgUserId, groupId, ...rest });
     if (err) return fail(err, 404);
 
-    // 同星期+同时段+同人 查重（active 规则内）
+    // 同星期+同时段+同一编排对象（成员或组） 查重（active 规则内）
     const dup = await prisma.dutyRule.findFirst({
-      where: { orgId, weekday: parsed.data.weekday, orgUserId, active: true, ...(rest.timeSlotId ? { timeSlotId: rest.timeSlotId } : { timeSlotId: null }) },
+      where: {
+        orgId,
+        weekday: parsed.data.weekday,
+        active: true,
+        ...(rest.timeSlotId ? { timeSlotId: rest.timeSlotId } : { timeSlotId: null }),
+        ...(orgUserId ? { orgUserId } : { groupId: groupId! }),
+      },
     });
-    if (dup) return fail("该成员当天相同时段已有每周编排", 400);
+    if (dup) return fail("该成员/组当天相同时段已有每周编排", 400);
 
     const rule = await prisma.dutyRule.create({
       data: {
         orgId,
         weekday: parsed.data.weekday,
-        orgUserId,
+        ...(orgUserId ? { orgUserId } : {}),
+        ...(groupId ? { groupId } : {}),
         ...(rest.timeSlotId ? { timeSlotId: rest.timeSlotId } : {}),
         ...(rest.pointTemplateId ? { pointTemplateId: rest.pointTemplateId } : {}),
         ...(rest.workTemplateId ? { workTemplateId: rest.workTemplateId } : {}),

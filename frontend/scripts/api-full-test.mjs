@@ -565,11 +565,26 @@ console.log("\n── 值日 /org/manage/duty ──");
   const dup = await ad("POST", "/org/manage/duty/batch", { orgId: did, dates: [today], orgUserIds: [jia.id], timeSlotId: slot.id });
   ok("重复编排自动跳过", dup.json?.data?.created === 0 && dup.json?.data?.skipped === 1);
 
+  // 组 + 多时段编排
+  const slot2 = (await ad("POST", "/org/manage/timeslot", { orgId: did, name: "下午", startTime: "14:00", endTime: "18:00" })).json.data;
+  const grp = (await ad("POST", "/org/manage/group", { orgId: did, name: "值日组" })).json.data;
+  await ad("POST", `/org/manage/group/${grp.id}/member`, { orgUserId: jia.id, workTemplateId: wt.id });
+  await ad("POST", `/org/manage/group/${grp.id}/member`, { orgUserId: yi.id, workTemplateId: wt.id });
+  const d7 = new Date(Date.now() + 8 * 864e5).toLocaleDateString("sv-SE");
+  const multi = await ad("POST", "/org/manage/duty/batch", { orgId: did, dates: [d7], orgUserIds: [jia.id], timeSlotIds: [slot.id, slot2.id] });
+  ok("多时段编排：1人×2时段 = 2条", multi.json?.data?.created === 2 && multi.json?.data?.skipped === 0);
+  const d8 = new Date(Date.now() + 9 * 864e5).toLocaleDateString("sv-SE");
+  const byGroup = await ad("POST", "/org/manage/duty/batch", { orgId: did, dates: [d8], groupIds: [grp.id], orgUserIds: [yi.id] });
+  ok("按组编排：组内2人（与手选合并去重）= 2条", byGroup.json?.data?.created === 2 && byGroup.json?.data?.skipped === 0);
+  const emptyGroup = await ad("POST", "/org/manage/duty/batch", { orgId: did, dates: [today], groupIds: [grp.id], timeSlotId: slot.id });
+  const eg2 = await ad("POST", "/org/manage/duty/batch", { orgId: did, dates: [today] });
+  ok("仅组（重复跳过）/ 无成员无组 → 400", emptyGroup.json?.data?.created === 0 && emptyGroup.json?.data?.skipped === 2 && eg2.status === 400);
+
   // 列表与筛选
   const lst = await ad("GET", `/org/manage/duty?orgId=${did}&date=&status=pending&pageSize=50`);
-  ok("列表 4 条待完成", lst.json?.data?.total === 4);
+  ok("列表 8 条待完成", lst.json?.data?.total === 8);
   const lstJia = await ad("GET", `/org/manage/duty?orgId=${did}&orgUserId=${jia.id}`);
-  ok("按成员筛选（甲=2条，含实际执行人）", lstJia.json?.data?.total === 2);
+  ok("按成员筛选（甲=5条，含实际执行人）", lstJia.json?.data?.total === 5);
 
   // 单条创建 + 同日同时段同人查重
   const single = await ad("POST", "/org/manage/duty", { orgId: did, date: today, orgUserId: jia.id, workTemplateId: wt.id, note: "全天加岗" });
@@ -577,8 +592,8 @@ console.log("\n── 值日 /org/manage/duty ──");
   const dupSingle = await ad("POST", "/org/manage/duty", { orgId: did, date: today, orgUserId: jia.id, timeSlotId: slot.id });
   ok("同日同时段同人 → 400", dupSingle.status === 400);
 
-  // 临时替换：乙顶甲的班（留痕、非永久）
-  const planJia = lst.json.data.list.find((p) => p.orgUser?.name === "甲");
+  // 临时替换：乙顶甲的班（留痕、非永久）——取今天带时段的甲（积分模板为 tpl）
+  const planJia = lst.json.data.list.find((p) => p.orgUser?.name === "甲" && p.date === today && p.timeSlotId === slot.id);
   const swap = await ad("POST", `/org/manage/duty/${planJia.id}/swap`, { toUserId: yi.id, reason: "甲请假" });
   ok("临时替换成功（actualUser=乙，原值日人仍为甲）", swap.json?.ok === true && swap.json.data.actualUser?.name === "乙" && swap.json.data.orgUser?.name === "甲");
   const det = await ad("GET", `/org/manage/duty/${planJia.id}`);
@@ -625,6 +640,19 @@ console.log("\n── 值日 /org/manage/duty ──");
   const lstAfter = await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=100`);
   const fromRule = lstAfter.json.data.list.filter((p) => p.ruleId === rule.json.data.id);
   ok("规则已滚动生成未来实例（含明天，ruleId 标记）", fromRule.length >= 1 && fromRule.some((p) => p.date === tomorrow && p.orgUserId === yi.id));
+
+  // 组规则：按组编排，组内 active 成员每人一条（无时段规则避开冲突）
+  const d2 = new Date(Date.now() + 2 * 864e5).toLocaleDateString("sv-SE");
+  const d2wd = new Date(Date.now() + 2 * 864e5).getDay();
+  const grpRule = await ad("POST", "/org/manage/duty/rule", { orgId: did, weekday: d2wd, groupId: grp.id, pointTemplateId: tpl.id, note: "组每周自动" });
+  ok("新增按组每周编排规则", grpRule.json?.ok === true && grpRule.json.data.group?.id === grp.id);
+  const dupGrpRule = await ad("POST", "/org/manage/duty/rule", { orgId: did, weekday: d2wd, groupId: grp.id });
+  ok("同星期同时段同组规则 → 400", dupGrpRule.status === 400);
+  await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=200`); // 触发 ensure
+  const grpInst = (await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=200`)).json.data.list.filter((p) => p.ruleId === grpRule.json.data.id && p.date === d2);
+  ok("组规则展开：组内2人各一条（含未来对应用日）", grpInst.length === 2 && grpInst.every((p) => [jia.id, yi.id].includes(p.orgUserId)));
+  const delGrp = await ad("DELETE", `/org/manage/duty/rule/${grpRule.json.data.id}`);
+  ok("删除组规则（实例保留）", delGrp.json?.data?.deleted === true);
 
   // 过期物化：昨天的手动编排 → 列表查询后变 expired
   const stale = await ad("POST", "/org/manage/duty", { orgId: did, date: yest, orgUserId: jia.id, pointTemplateId: tpl.id, note: "没完成的值日" });

@@ -387,13 +387,15 @@ export interface DutyRule {
   orgId: string;
   weekday: number;
   timeSlotId: string | null;
-  orgUserId: string;
+  orgUserId: string | null;
+  groupId: string | null;
   pointTemplateId: string | null;
   workTemplateId: string | null;
   note: string | null;
   active: boolean;
   createdAt: string;
-  orgUser?: { id: string; name: string; active: boolean };
+  orgUser?: { id: string; name: string; active: boolean } | null;
+  group?: { id: string; name: string } | null;
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
   pointTemplate?: { id: string; name: string; point: number } | null;
   workTemplate?: { id: string; name: string } | null;
@@ -604,8 +606,8 @@ export const orgApi = {
     /** 单条编排 */
     create: (data: { orgId: string; date: string; timeSlotId?: string | null; orgUserId: string; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
       request<DutyPlan>({ method: "POST", url: "/org/manage/duty", data }),
-    /** 批量编排：日期 × 成员（同日同时段同人自动跳过） */
-    batch: (data: { orgId: string; dates: string[]; timeSlotId?: string | null; orgUserIds: string[]; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
+    /** 批量编排：日期 × 成员/组 × 多时段（同日同时段同人自动跳过） */
+    batch: (data: { orgId: string; dates: string[]; timeSlotId?: string | null; timeSlotIds?: string[]; orgUserIds?: string[]; groupIds?: string[]; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
       request<{ created: number; skipped: number }>({ method: "POST", url: "/org/manage/duty/batch", data }),
     /** 详情（含替换完整记录） */
     detail: (id: string) => request<DutyPlanDetail>({ method: "GET", url: `/org/manage/duty/${id}` }),
@@ -622,11 +624,11 @@ export const orgApi = {
       request<{ plan: DutyPlan; point: number; hasLog: boolean }>({ method: "POST", url: `/org/manage/duty/${id}/complete`, data }),
     /** 每周默认编排规则列表（按星期分组） */
     ruleList: (orgId: string) => request<DutyRule[]>({ method: "GET", url: "/org/manage/duty/rule", params: { orgId } }),
-    /** 新增每周编排规则（立即生效，未来 14 天滚动生成实例） */
-    ruleCreate: (data: { orgId: string; weekday: number; timeSlotId?: string | null; orgUserId: string; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
+    /** 新增每周编排规则（成员/组二选一,立即生效,未来 14 天滚动生成实例） */
+    ruleCreate: (data: { orgId: string; weekday: number; timeSlotId?: string | null; orgUserId?: string | null; groupId?: string | null; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
       request<DutyRule>({ method: "POST", url: "/org/manage/duty/rule", data }),
     /** 编辑规则（已生成实例不变，此后按新规则生成） */
-    ruleUpdate: (id: string, data: { weekday?: number; timeSlotId?: string | null; orgUserId?: string; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null; active?: boolean }) =>
+    ruleUpdate: (id: string, data: { weekday?: number; timeSlotId?: string | null; orgUserId?: string | null; groupId?: string | null; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null; active?: boolean }) =>
       request<DutyRule>({ method: "PATCH", url: `/org/manage/duty/rule/${id}`, data }),
     /** 删除规则（已生成实例保留为历史，此后不再生成） */
     ruleRemove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/org/manage/duty/rule/${id}` }),
