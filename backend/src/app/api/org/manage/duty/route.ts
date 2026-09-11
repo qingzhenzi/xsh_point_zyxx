@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { ok, fail, handleError } from "@/lib/response";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
+import { ensureDuty } from "@/lib/duty";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -60,6 +61,9 @@ export async function GET(req: Request) {
     if (!orgId) return fail("缺少 orgId", 400);
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权访问该组织", 403);
 
+    // 物化：过期 pending → expired；按周规则滚动生成未来实例
+    await ensureDuty(orgId);
+
     const where: Record<string, unknown> = { orgId };
     const startDate = sp.get("startDate");
     const endDate = sp.get("endDate");
@@ -71,7 +75,8 @@ export async function GET(req: Request) {
     const orgUserId = sp.get("orgUserId");
     if (orgUserId) where.OR = [{ orgUserId }, { actualUserId: orgUserId }];
     const status = sp.get("status");
-    if (status === "pending" || status === "done") where.status = status;
+    if (status && ["pending", "done", "expired", "skipped"].includes(status)) where.status = status;
+    else where.status = { in: ["pending", "done", "expired"] }; // 默认不显示已移除的规则实例
 
     const page = Math.max(1, parseInt(sp.get("page") ?? "1", 10) || 1);
     const pageSize = Math.min(200, Math.max(1, parseInt(sp.get("pageSize") ?? "20", 10) || 20));

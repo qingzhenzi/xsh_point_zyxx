@@ -34,7 +34,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
     if (!plan) return fail("值日安排不存在", 404);
     if (!(await canManageOrg(auth.user, plan.orgId))) return fail("无权操作该组织", 403);
-    if (plan.status !== "pending") return fail("该值日已完成，请勿重复操作", 400);
+    if (plan.status === "done") return fail("该值日已完成，请勿重复操作", 400);
+    if (plan.status === "skipped") return fail("该值日已被移除，不可完成", 400);
+    // pending 正常完成 / expired 允许补完成（过期记录保留，完成后转为 done）
 
     const body = await req.json().catch(() => ({}));
     const parsed = completeSchema.safeParse(body ?? {});

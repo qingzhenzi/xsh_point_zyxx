@@ -92,6 +92,7 @@ model Org {
   pointLogs    PointLog[]
   pointLogAttachments PointLogAttachment[]
   dutyPlans     DutyPlan[]
+  dutyRules     DutyRule[]
 
   @@map("org")
 }
@@ -114,6 +115,7 @@ model OrgUser {
   groupMembers GroupMember[]
   dutyPlansOrg    DutyPlan[]  @relation("dutyPlanUser")
   dutyPlansActual DutyPlan[]  @relation("dutyPlanActual")
+  dutyRules       DutyRule[]
   dutyChangesFrom DutyChange[] @relation("dutyChangeFrom")
   dutyChangesTo   DutyChange[] @relation("dutyChangeTo")
 
@@ -135,6 +137,7 @@ model WorkTemplate {
   groupMembers   GroupMember[]
   pointTemplates PointTemplate[]
   dutyPlans      DutyPlan[]
+  dutyRules      DutyRule[]
 
   @@map("work_template")
 }
@@ -192,6 +195,7 @@ model PointTemplate {
   workTemplate WorkTemplate? @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
   pointLogs    PointLog[]
   dutyPlans    DutyPlan[]
+  dutyRules    DutyRule[]
 
   @@map("point_template")
 }
@@ -270,6 +274,7 @@ model TimeSlot {
   org       Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
   pointLogs PointLog[]
   dutyPlans DutyPlan[]
+  dutyRules DutyRule[]
 
   @@map("time_slot")
 }
@@ -291,9 +296,13 @@ model DutyPlan {
   /// 完成时记录的工作模板（可空；独立于积分模板的工作关联）
   workTemplateId  String?   @map("work_template_id")
   note            String?
-  /// pending 待完成 / done 已完成
+  /// pending 待完成 / done 已完成 / expired 已过期未完成 / skipped 规则实例被移除
   status          String    @default("pending")
   doneAt          DateTime? @map("done_at")
+  /// 过期物化时间（status=expired 时记录）
+  expiredAt       DateTime? @map("expired_at")
+  /// 来源周规则（空 = 手动编排）；规则生成的实例删除时软删为 skipped
+  ruleId          String?   @map("rule_id")
   /// 完成时产生的积分流水（完整记录可追溯）
   doneLogId       String?   @map("done_log_id")
   createdAt       DateTime  @default(now()) @map("created_at")
@@ -305,10 +314,36 @@ model DutyPlan {
   timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
   pointTemplate PointTemplate? @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
   workTemplate  WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
+  dutyRule      DutyRule?      @relation(fields: [ruleId], references: [id], onDelete: SetNull)
   changes       DutyChange[]
 
   @@index([orgId, date])
   @@map("duty_plan")
+}
+
+// 值日变更记录（临时替换留痕：from → to，非永久替换可随时再换回）
+model DutyRule {
+  id              String  @id @default(cuid())
+  orgId           String  @map("org_id")
+  /// 星期几：0=周日 1=周一 … 6=周六（每周循环）
+  weekday         Int
+  timeSlotId      String? @map("time_slot_id")
+  orgUserId       String  @map("org_user_id")
+  pointTemplateId String? @map("point_template_id")
+  workTemplateId  String? @map("work_template_id")
+  note            String?
+  active          Boolean @default(true)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  org           Org            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgUser       OrgUser        @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
+  pointTemplate PointTemplate? @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
+  workTemplate  WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
+  plans         DutyPlan[]
+
+  @@index([orgId, weekday])
+  @@map("duty_rule")
 }
 
 // 值日变更记录（临时替换留痕：from → to，非永久替换可随时再换回）

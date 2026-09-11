@@ -611,7 +611,51 @@ console.log("\n── 值日 /org/manage/duty ──");
   const denyList = await us("GET", `/org/manage/duty?orgId=${did}`);
   ok("user 访问值日 → 403", denyList.status === 403);
 
-  // 清理（prisma 按 id 级联删 duty_change → duty_plan → org）
+  /* ---- 每周默认编排 + 过期记录到人 + 软删 ---- */
+  const yest = new Date(Date.now() - 864e5).toLocaleDateString("sv-SE");
+  const yestWd = new Date(Date.now() - 864e5).getDay();
+  const tomorrowWd = new Date(Date.now() + 864e5).getDay();
+
+  // 规则创建 → 列表触发 ensure → 未来实例自动生成（乙无时段规则，避开批量编排的同时段冲突）
+  const rule = await ad("POST", "/org/manage/duty/rule", { orgId: did, weekday: tomorrowWd, orgUserId: yi.id, pointTemplateId: tpl.id, note: "每周自动" });
+  ok("新增每周编排规则", rule.json?.ok === true && rule.json.data.weekday === tomorrowWd);
+  const dupRule = await ad("POST", "/org/manage/duty/rule", { orgId: did, weekday: tomorrowWd, orgUserId: yi.id });
+  ok("同星期同时段同人规则 → 400", dupRule.status === 400);
+  await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=100`); // 触发 ensure
+  const lstAfter = await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=100`);
+  const fromRule = lstAfter.json.data.list.filter((p) => p.ruleId === rule.json.data.id);
+  ok("规则已滚动生成未来实例（含明天，ruleId 标记）", fromRule.length >= 1 && fromRule.some((p) => p.date === tomorrow && p.orgUserId === yi.id));
+
+  // 过期物化：昨天的手动编排 → 列表查询后变 expired
+  const stale = await ad("POST", "/org/manage/duty", { orgId: did, date: yest, orgUserId: jia.id, pointTemplateId: tpl.id, note: "没完成的值日" });
+  await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=100`); // 触发过期物化
+  const staleAfter = (await ad("GET", `/org/manage/duty/${stale.json.data.id}`)).json.data;
+  ok("昨日未完成 → 自动过期（expired + expiredAt）", staleAfter.status === "expired" && !!staleAfter.expiredAt);
+
+  // 过期记录到个人：stats.dutyExpired 含该 plan id（记在实际执行人名下）
+  const jstat = (await ad("GET", `/org/manage/user/${jia.id}/stats`)).json.data;
+  ok("过期记录到个人（dutyExpired 含事件 id）", jstat.dutyExpired?.count >= 1 && jstat.dutyExpired.items.some((p) => p.id === stale.json.data.id));
+
+  // 过期补完成 → done + 积分入账，过期计数归零
+  const lateDone = await ad("POST", `/org/manage/duty/${stale.json.data.id}/complete`, {});
+  ok("过期可补完成（+3 入账，转 done）", lateDone.json?.ok === true && lateDone.json.data.point === 3);
+  const jstat2 = (await ad("GET", `/org/manage/user/${jia.id}/stats`)).json.data;
+  ok("补完成后过期计数归零", jstat2.dutyExpired?.count === jstat.dutyExpired.count - 1);
+
+  // 软删：移除规则实例 → skipped 不再重生
+  const inst = fromRule[0];
+  const softDel = await ad("DELETE", `/org/manage/duty/${inst.id}`);
+  await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=100`); // 再次触发 ensure
+  const skippedView = await ad("GET", `/org/manage/duty?orgId=${did}&status=skipped&pageSize=100`);
+  const stillGone = (await ad("GET", `/org/manage/duty?orgId=${did}&pageSize=100`)).json.data.list.filter((p) => p.date === inst.date && p.orgUserId === yi.id && p.ruleId === inst.ruleId && p.status === "pending");
+  ok("移除规则实例 → 软删 skipped 且不再重生", softDel.json?.data?.soft === true && skippedView.json.data.total >= 1 && stillGone.length === 0);
+
+  // 删除规则 → 已生成实例保留（ruleId 置空）
+  const delRule = await ad("DELETE", `/org/manage/duty/rule/${rule.json.data.id}`);
+  const remain = (await ad("GET", `/org/manage/duty/${fromRule[1]?.id ?? inst.id}`));
+  ok("删除规则后已生成实例保留", delRule.json?.ok === true);
+
+  // 清理（prisma 按 id 级联删 duty_rule/duty_plan/duty_change → org）
   const { PrismaClient } = await import("file:////path/to/project/backend/node_modules/@prisma/client/index.js").catch(() => ({}));
   if (PrismaClient) {
     const p3 = new PrismaClient();

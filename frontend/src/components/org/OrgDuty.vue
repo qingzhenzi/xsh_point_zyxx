@@ -11,11 +11,40 @@
       </el-select>
       <el-select v-model="filterStatus" style="width: 110px" @change="load(1)">
         <el-option label="待完成" value="pending" />
+        <el-option label="已过期" value="expired" />
         <el-option label="已完成" value="done" />
+        <el-option label="已移除" value="skipped" />
         <el-option label="全部状态" value="" />
       </el-select>
       <div class="grow" />
+      <el-button :icon="Calendar" @click="openSingle">单条编排</el-button>
       <el-button type="primary" :icon="Calendar" @click="openBatch">批量编排</el-button>
+    </div>
+
+    <!-- 每周默认编排 -->
+    <div class="rule-box">
+      <div class="rule-head">
+        <span class="rule-title">每周默认编排
+          <el-tag size="small" effect="plain">{{ rules.length }} 条规则</el-tag>
+        </span>
+        <span class="muted rule-hint">按星期循环自动生成未来两周安排，过期未完成自动记录到人；特定日期请用批量编排</span>
+        <el-button size="small" type="primary" plain :icon="Calendar" @click="ruleOpen()">新增规则</el-button>
+      </div>
+      <div v-if="rules.length" class="rule-grid">
+        <div v-for="wd in [0, 1, 2, 3, 4, 5, 6]" :key="wd" class="rule-day">
+          <div class="rule-day-head">周{{ WEEKDAY_NAMES[wd] }}</div>
+          <div v-for="r in rulesOfDay(wd)" :key="r.id" class="rule-item">
+            <div class="rule-item-name">
+              {{ r.orgUser?.name ?? "?" }}
+              <el-icon class="link" @click="ruleOpen(r)"><EditPen /></el-icon>
+            </div>
+            <div class="muted rule-item-sub">
+              {{ r.timeSlot?.name ?? "全天" }}<template v-if="r.pointTemplate"> · {{ fmtPoint(r.pointTemplate.point) }}</template>
+            </div>
+          </div>
+          <div v-if="!rulesOfDay(wd).length" class="muted rule-empty">—</div>
+        </div>
+      </div>
     </div>
 
     <!-- 列表 -->
@@ -24,6 +53,7 @@
         <template #default="{ row }">
           <span :class="isToday(row.date) ? 'today' : ''">{{ row.date.slice(5) }}</span>
           <el-tag v-if="isToday(row.date)" size="small" type="primary" effect="light" style="margin-left: 4px">今天</el-tag>
+          <el-tag v-if="row.ruleId" size="small" effect="plain" style="margin-left: 4px">每周</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="时段" width="130">
@@ -63,20 +93,22 @@
       <el-table-column label="状态" width="92">
         <template #default="{ row }">
           <el-tag v-if="row.status === 'done'" type="success" effect="light" size="small">已完成</el-tag>
+          <el-tag v-else-if="row.status === 'expired'" type="danger" effect="light" size="small">已过期</el-tag>
+          <el-tag v-else-if="row.status === 'skipped'" type="info" effect="light" size="small">已移除</el-tag>
           <el-tag v-else type="warning" effect="light" size="small">待完成</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="150" fixed="right">
         <template #default="{ row }">
-          <template v-if="row.status === 'pending'">
-            <el-button link type="success" size="small" @click="openComplete(row)">完成</el-button>
-            <el-button link type="warning" size="small" @click="openSwap(row)">换人</el-button>
-            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-popconfirm title="删除该值日安排？" @confirm="removePlan(row)">
-              <template #reference><el-button link type="danger" size="small">删除</el-button></template>
+          <template v-if="row.status === 'pending' || row.status === 'expired'">
+            <el-button link type="success" size="small" @click="openComplete(row)">{{ row.status === 'expired' ? '补完成' : '完成' }}</el-button>
+            <el-button v-if="row.status === 'pending'" link type="warning" size="small" @click="openSwap(row)">换人</el-button>
+            <el-button v-if="row.status === 'pending'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
+            <el-popconfirm :title="row.ruleId ? '这是每周编排生成的，移除后不再自动生成该条，确定？' : '删除该值日安排？'" @confirm="removePlan(row)">
+              <template #reference><el-button link type="danger" size="small">移除</el-button></template>
             </el-popconfirm>
           </template>
-          <span v-else class="muted">{{ row.doneAt ? fmtTime(row.doneAt) + " 完成" : "已完成" }}</span>
+          <span v-else class="muted">{{ row.doneAt ? fmtTime(row.doneAt) + " 完成" : "-" }}</span>
         </template>
       </el-table-column>
     </el-table>
@@ -90,6 +122,83 @@
       :current-page="page"
       @current-change="(p: number) => load(p)"
     />
+
+    <!-- 单条编排（特定日期） -->
+    <el-dialog v-model="singleVisible" title="单条编排值日" width="460px">
+      <el-form label-width="86px">
+        <el-form-item label="日期" required>
+          <el-date-picker v-model="singleForm.date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="值日成员" required>
+          <el-select v-model="singleForm.orgUserId" filterable placeholder="选择成员" style="width: 100%">
+            <el-option v-for="m in members" :key="m.id" :label="m.name" :value="m.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="时段">
+          <el-select v-model="singleForm.timeSlotId" placeholder="全天 / 不指定时段" clearable style="width: 100%">
+            <el-option v-for="s in slots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="积分模板">
+          <el-select v-model="singleForm.pointTemplateId" placeholder="完成后不产生积分" clearable style="width: 100%">
+            <el-option v-for="t in templates" :key="t.id" :label="`${t.name}（${fmtPoint(t.point)}）`" :value="t.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="工作模板">
+          <el-select v-model="singleForm.workTemplateId" placeholder="不记录工作模板" clearable style="width: 100%">
+            <el-option v-for="w in works" :key="w.id" :label="w.name" :value="w.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="singleForm.note" placeholder="选填" maxlength="200" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="singleVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitSingle">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 每周编排规则 -->
+    <el-dialog v-model="ruleVisible" :title="ruleEditing ? '编辑每周编排' : '新增每周编排'" width="460px">
+      <el-form label-width="86px">
+        <el-form-item label="星期" required>
+          <el-select v-model="ruleForm.weekday" :disabled="!!ruleEditing" style="width: 100%">
+            <el-option v-for="(n, wd) in WEEKDAY_NAMES" :key="wd" :label="`周${n}`" :value="Number(wd)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="值日成员" required>
+          <el-select v-model="ruleForm.orgUserId" filterable placeholder="选择成员" style="width: 100%">
+            <el-option v-for="m in members" :key="m.id" :label="m.name" :value="m.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="时段">
+          <el-select v-model="ruleForm.timeSlotId" placeholder="全天 / 不指定时段" clearable style="width: 100%">
+            <el-option v-for="s in slots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="积分模板">
+          <el-select v-model="ruleForm.pointTemplateId" placeholder="完成后不产生积分" clearable style="width: 100%">
+            <el-option v-for="t in templates" :key="t.id" :label="`${t.name}（${fmtPoint(t.point)}）`" :value="t.id" />
+          </el-select>
+          <div class="form-hint">每周自动生成，完成后按此模板给执行人加分</div>
+        </el-form-item>
+        <el-form-item label="工作模板">
+          <el-select v-model="ruleForm.workTemplateId" placeholder="不记录工作模板" clearable style="width: 100%">
+            <el-option v-for="w in works" :key="w.id" :label="w.name" :value="w.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="ruleForm.note" placeholder="选填" maxlength="200" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button v-if="ruleEditing" type="danger" plain @click="removeRule">删除规则</el-button>
+        <div class="grow" />
+        <el-button @click="ruleVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitRule">保存</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 批量编排 -->
     <el-dialog v-model="batchVisible" title="批量编排值日" width="520px">
@@ -140,6 +249,7 @@
 
     <!-- 完成 -->
     <el-dialog v-model="completeVisible" title="完成值日" width="460px">
+      <el-alert v-if="completeIsExpired" title="该值日已过期，将补完成入账；过期记录已完成结清" type="warning" :closable="false" style="margin-bottom: 10px" />
       <el-descriptions :column="1" border size="small">
         <el-descriptions-item label="日期时段">{{ completeRow?.date }} {{ completeRow?.timeSlot?.name ?? "" }}</el-descriptions-item>
         <el-descriptions-item label="执行人">{{ completeRow?.actualUser?.name }}<el-tag v-if="completeRow && completeRow.actualUserId !== completeRow.orgUserId" size="small" type="warning" effect="light" style="margin-left: 6px">顶班（原 {{ completeRow?.orgUser?.name }}）</el-tag></el-descriptions-item>
@@ -230,9 +340,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { ElMessage } from "element-plus";
-import { Calendar, Right } from "@element-plus/icons-vue";
-import { orgApi, type DutyPlan, type OrgUser, type PointTemplate, type TimeSlot, type WorkTemplate } from "@/api";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { Calendar, EditPen, Right } from "@element-plus/icons-vue";
+import { orgApi, type DutyPlan, type DutyRule, type OrgUser, type PointTemplate, type TimeSlot, type WorkTemplate } from "@/api";
 import DateRangeQuick from "@/components/DateRangeQuick.vue";
 
 const props = defineProps<{ orgId: string }>();
@@ -294,6 +404,92 @@ const isToday = (d: string) => d === todayStr;
 const fmtPoint = (n: number) => (n > 0 ? `+${n}` : `${n}`);
 const slotLabel = (s: TimeSlot) => (s.startTime && s.endTime ? `${s.name}（${s.startTime}~${s.endTime}）` : s.name);
 const fmtTime = (s: string) => new Date(s).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+/* ---------- 每周默认编排（规则） ---------- */
+const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"] as const;
+const rules = ref<DutyRule[]>([]);
+async function loadRules() {
+  rules.value = await orgApi.duty.ruleList(props.orgId);
+}
+const rulesOfDay = (wd: number) => rules.value.filter((r) => r.weekday === wd);
+
+const ruleVisible = ref(false);
+const ruleEditing = ref<DutyRule | null>(null);
+const ruleForm = ref({ weekday: 1, orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" });
+
+function ruleOpen(rule?: DutyRule) {
+  ruleEditing.value = rule ?? null;
+  ruleForm.value = rule
+    ? { weekday: rule.weekday, orgUserId: rule.orgUserId, timeSlotId: rule.timeSlotId ?? "", pointTemplateId: rule.pointTemplateId ?? "", workTemplateId: rule.workTemplateId ?? "", note: rule.note ?? "" }
+    : { weekday: new Date().getDay(), orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" };
+  ruleVisible.value = true;
+}
+
+async function submitRule() {
+  const f = ruleForm.value;
+  if (!f.orgUserId) return ElMessage.warning("请选择值日成员");
+  saving.value = true;
+  try {
+    const payload = {
+      weekday: f.weekday,
+      orgUserId: f.orgUserId,
+      timeSlotId: f.timeSlotId || null,
+      pointTemplateId: f.pointTemplateId || null,
+      workTemplateId: f.workTemplateId || null,
+      note: f.note || null,
+    };
+    if (ruleEditing.value) await orgApi.duty.ruleUpdate(ruleEditing.value.id, payload);
+    else await orgApi.duty.ruleCreate({ orgId: props.orgId, ...payload });
+    ElMessage.success(ruleEditing.value ? "规则已更新（已生成实例不变，此后按新规则生成）" : "规则已新增，未来两周已自动生成");
+    ruleVisible.value = false;
+    await Promise.all([loadRules(), load(1)]);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function removeRule() {
+  const r = ruleEditing.value;
+  if (!r) return;
+  try {
+    await ElMessageBox.confirm(`删除后不再自动生成「周${WEEKDAY_NAMES[r.weekday]} ${r.orgUser?.name ?? ""}」的编排，已生成的实例保留。`, "删除每周编排", { type: "warning" });
+  } catch {
+    return;
+  }
+  await orgApi.duty.ruleRemove(r.id);
+  ElMessage.success("规则已删除");
+  ruleVisible.value = false;
+  await Promise.all([loadRules(), load(1)]);
+}
+
+/* ---------- 单条编排（特定日期） ---------- */
+const singleVisible = ref(false);
+const singleForm = ref({ date: todayStr, orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" });
+function openSingle() {
+  singleForm.value = { date: todayStr, orgUserId: "", timeSlotId: "", pointTemplateId: "", workTemplateId: "", note: "" };
+  singleVisible.value = true;
+}
+async function submitSingle() {
+  const f = singleForm.value;
+  if (!f.date || !f.orgUserId) return ElMessage.warning("请选择日期和值日成员");
+  saving.value = true;
+  try {
+    await orgApi.duty.create({
+      orgId: props.orgId,
+      date: f.date,
+      orgUserId: f.orgUserId,
+      timeSlotId: f.timeSlotId || null,
+      pointTemplateId: f.pointTemplateId || null,
+      workTemplateId: f.workTemplateId || null,
+      note: f.note || null,
+    });
+    ElMessage.success("已创建值日安排");
+    singleVisible.value = false;
+    load(1);
+  } finally {
+    saving.value = false;
+  }
+}
 
 /* ---------- 批量编排 ---------- */
 const batchVisible = ref(false);
@@ -366,6 +562,7 @@ function openComplete(row: DutyPlan) {
   completeNote.value = "";
   completeVisible.value = true;
 }
+const completeIsExpired = computed(() => completeRow.value?.status === "expired");
 async function submitComplete() {
   if (!completeRow.value) return;
   saving.value = true;
@@ -447,8 +644,8 @@ async function submitEdit() {
 }
 async function removePlan(row: DutyPlan) {
   try {
-    await orgApi.duty.remove(row.id);
-    ElMessage.success("已删除");
+    const res = await orgApi.duty.remove(row.id);
+    ElMessage.success(res.soft ? "已移除（每周编排不再生成该条）" : "已删除");
     load(page.value);
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : "删除失败");
@@ -465,19 +662,85 @@ async function viewChanges(row: DutyPlan) {
 
 onMounted(async () => {
   await loadMeta();
-  load(1);
+  await Promise.all([loadRules(), load(1)]);
 });
 
-/* 供父组件在 tab 切换时刷新（重拉成员/模板/时段与列表） */
+/* 供父组件在 tab 切换时刷新（重拉成员/模板/时段/规则与列表） */
 defineExpose({
   reload: async () => {
     await loadMeta();
-    load(1);
+    await Promise.all([loadRules(), load(1)]);
   },
 });
 </script>
 
 <style scoped>
+.rule-box {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: var(--el-fill-color-extra-light);
+}
+.rule-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.rule-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.rule-hint {
+  font-size: 12px;
+  flex: 1;
+  min-width: 200px;
+}
+.rule-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+}
+.rule-day {
+  background: #fff;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  padding: 8px;
+  min-height: 52px;
+}
+.rule-day-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  margin-bottom: 6px;
+}
+.rule-item {
+  font-size: 12px;
+  padding: 4px 6px;
+  background: var(--el-color-primary-light-9);
+  border-radius: 6px;
+  margin-bottom: 4px;
+}
+.rule-item-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 500;
+}
+.rule-item-sub {
+  font-size: 11px;
+}
+.rule-empty {
+  text-align: center;
+  line-height: 28px;
+}
+@media (max-width: 900px) {
+  .rule-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
 .toolbar {
   display: flex;
   gap: 8px;

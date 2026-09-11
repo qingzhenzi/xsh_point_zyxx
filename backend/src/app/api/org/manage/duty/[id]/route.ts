@@ -102,8 +102,13 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     const plan = await prisma.dutyPlan.findUnique({ where: { id } });
     if (!plan) return fail("值日安排不存在", 404);
     if (!(await canManageOrg(auth.user, plan.orgId))) return fail("无权操作该组织", 403);
-    if (plan.status !== "pending") return fail("已完成的值日属于历史记录，不可删除", 400);
+    if (plan.status !== "pending" && plan.status !== "expired") return fail("已完成的值日属于历史记录，不可删除", 400);
 
+    // 规则生成的实例软删（skipped：不再自动重生）；手动编排真删
+    if (plan.ruleId) {
+      await prisma.dutyPlan.update({ where: { id }, data: { status: "skipped" } });
+      return ok({ deleted: true, soft: true });
+    }
     await prisma.dutyPlan.delete({ where: { id } });
     return ok({ deleted: true });
   } catch (e) {

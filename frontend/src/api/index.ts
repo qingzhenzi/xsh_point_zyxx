@@ -352,9 +352,13 @@ export interface DutyPlan {
   pointTemplateId: string | null;
   workTemplateId: string | null;
   note: string | null;
-  status: "pending" | "done";
+  status: "pending" | "done" | "expired" | "skipped";
   doneAt: string | null;
   doneLogId: string | null;
+  /** 过期物化时间（status=expired 时有值） */
+  expiredAt?: string | null;
+  /** 来源周规则（空 = 手动编排） */
+  ruleId?: string | null;
   createdAt: string;
   orgUser?: { id: string; name: string; active: boolean };
   actualUser?: { id: string; name: string; active: boolean };
@@ -376,6 +380,23 @@ export interface DutyChange {
 }
 export interface DutyPlanDetail extends DutyPlan {
   changes: DutyChange[];
+}
+/** 每周默认编排规则（0=周日 … 6=周六，每周循环自动生成实例） */
+export interface DutyRule {
+  id: string;
+  orgId: string;
+  weekday: number;
+  timeSlotId: string | null;
+  orgUserId: string;
+  pointTemplateId: string | null;
+  workTemplateId: string | null;
+  note: string | null;
+  active: boolean;
+  createdAt: string;
+  orgUser?: { id: string; name: string; active: boolean };
+  timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
+  pointTemplate?: { id: string; name: string; point: number } | null;
+  workTemplate?: { id: string; name: string } | null;
 }
 export interface AnalyzeResult {
   summary: AnalyzeBucket & { memberCount: number };
@@ -552,6 +573,7 @@ export const orgApi = {
       trend: { date: string; delta: number; cumulative: number }[];
       templateStats: { id: string | null; name: string; earned: number; spent: number; count: number }[];
       slotStats?: { id: string | null; name: string; earned: number; spent: number; count: number }[];
+      dutyExpired?: { count: number; items: { id: string; date: string; timeSlotName: string | null; note: string | null }[] };
     }>({ method: "GET", url: `/org/manage/user/${id}/stats` }),
 
   listPointLogs: (
@@ -573,10 +595,10 @@ export const orgApi = {
 
   // ==================== 值日 ====================
   duty: {
-    /** 值日列表（含人员/时段/模板/替换数） */
+    /** 值日列表（含人员/时段/模板/替换数；查询时自动过期物化+按周规则滚动生成） */
     list: (
       orgId: string,
-      params?: { startDate?: string; endDate?: string; timeSlotId?: string; orgUserId?: string; status?: "pending" | "done"; page?: number; pageSize?: number }
+      params?: { startDate?: string; endDate?: string; timeSlotId?: string; orgUserId?: string; status?: "pending" | "done" | "expired" | "skipped"; page?: number; pageSize?: number }
     ) =>
       request<Paged<DutyPlan>>({ method: "GET", url: "/org/manage/duty", params: { orgId, ...params } }),
     /** 单条编排 */
@@ -590,14 +612,24 @@ export const orgApi = {
     /** 编辑（仅待完成） */
     update: (id: string, data: { date?: string; timeSlotId?: string | null; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
       request<DutyPlan>({ method: "PATCH", url: `/org/manage/duty/${id}`, data }),
-    /** 删除（仅待完成；已完成属历史记录） */
-    remove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/org/manage/duty/${id}` }),
+    /** 删除（仅待完成/已过期；规则实例软删不再重生，手动编排真删） */
+    remove: (id: string) => request<{ deleted: boolean; soft?: boolean }>({ method: "DELETE", url: `/org/manage/duty/${id}` }),
     /** 临时替换执行人（非永久，留痕） */
     swap: (id: string, data: { toUserId: string; reason?: string }) =>
       request<DutyPlan>({ method: "POST", url: `/org/manage/duty/${id}/swap`, data }),
-    /** 完成值日（按绑定模板产生积分流水 + 工作记录） */
+    /** 完成值日（按绑定模板产生积分流水 + 工作记录；已过期可补完成） */
     complete: (id: string, data?: { point?: number; note?: string }) =>
       request<{ plan: DutyPlan; point: number; hasLog: boolean }>({ method: "POST", url: `/org/manage/duty/${id}/complete`, data }),
+    /** 每周默认编排规则列表（按星期分组） */
+    ruleList: (orgId: string) => request<DutyRule[]>({ method: "GET", url: "/org/manage/duty/rule", params: { orgId } }),
+    /** 新增每周编排规则（立即生效，未来 14 天滚动生成实例） */
+    ruleCreate: (data: { orgId: string; weekday: number; timeSlotId?: string | null; orgUserId: string; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null }) =>
+      request<DutyRule>({ method: "POST", url: "/org/manage/duty/rule", data }),
+    /** 编辑规则（已生成实例不变，此后按新规则生成） */
+    ruleUpdate: (id: string, data: { weekday?: number; timeSlotId?: string | null; orgUserId?: string; pointTemplateId?: string | null; workTemplateId?: string | null; note?: string | null; active?: boolean }) =>
+      request<DutyRule>({ method: "PATCH", url: `/org/manage/duty/rule/${id}`, data }),
+    /** 删除规则（已生成实例保留为历史，此后不再生成） */
+    ruleRemove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/org/manage/duty/rule/${id}` }),
   },
   /**
    * 归档/恢复单条积分流水（事务，余额同步）。
