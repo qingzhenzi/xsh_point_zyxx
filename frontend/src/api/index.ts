@@ -54,9 +54,11 @@ export interface PublicOrgStatsData {
     logCount: number;
   };
   trend: { date: string; delta: number; cumulative: number }[];
-  memberRank: { id: string; name: string; description: string | null; active: boolean; balance: number }[];
+  memberRank: { id: string; name: string; description: string | null; active: boolean; balance: number; rangeNet: number }[];
   templateRank: { name: string; earned: number; spent: number; count: number }[];
   slotRank: { name: string; count: number; points: number }[];
+  /** 筛选范围内的统计（无筛选时=全部 active 流水） */
+  range: { hasFilter: boolean; startDate: string | null; endDate: string | null; earned: number; spent: number; net: number; logCount: number; memberCount: number };
 }
 
 export interface Org {
@@ -306,8 +308,42 @@ export interface PointLogQuery {
   endDate?: string;
   type?: "active" | "archive";
   timeSlotId?: string;
+  templateId?: string;
   /** 加分/扣分：plus（point > 0）/ minus（point < 0） */
   direction?: "plus" | "minus";
+}
+
+// ===== 流水分析 =====
+export interface AnalyzeBucket {
+  plus: number;
+  minus: number;
+  net: number;
+  count: number;
+}
+export interface AnalyzeMember extends AnalyzeBucket {
+  id: string;
+  name: string;
+  /** 模板 id → 净分 */
+  byTemplate: Record<string, number>;
+}
+export interface AnalyzeTemplate extends AnalyzeBucket {
+  id: string;
+  name: string;
+}
+export interface AnalyzeSlot extends AnalyzeBucket {
+  id: string | null;
+  name: string;
+}
+export interface AnalyzeTrend extends AnalyzeBucket {
+  bucket: string;
+}
+export interface AnalyzeResult {
+  summary: AnalyzeBucket & { memberCount: number };
+  members: AnalyzeMember[];
+  templates: AnalyzeTemplate[];
+  slots: AnalyzeSlot[];
+  trend: AnalyzeTrend[];
+  trendInterval: "day" | "month";
 }
 
 // ===== 组织 =====
@@ -321,8 +357,9 @@ export const orgApi = {
     request<Org>({ method: "POST", url: "/org/info", data: { name, description } }),
   update: (id: string, data: { name?: string; description?: string | null; active?: boolean; publicStats?: boolean }) =>
     request<Org>({ method: "PATCH", url: "/org/info", params: { id }, data }),
-  /** 公示分析页（免登录，仅当组织开启 publicStats） */
-  publicStats: (orgId: string) => request<PublicOrgStatsData>({ method: "GET", url: `/org/public/${orgId}` }),
+  /** 公示分析页（免登录，仅当组织开启 publicStats）；startDate/endDate 可选（不传 = 全部） */
+  publicStats: (orgId: string, params?: { startDate?: string; endDate?: string }) =>
+    request<PublicOrgStatsData>({ method: "GET", url: `/org/public/${orgId}`, params }),
   /** 公示页：成员详细流水（免登录，仅当组织开启 publicStats） */
   publicMemberLogs: (
     orgId: string,
@@ -483,6 +520,13 @@ export const orgApi = {
     request<Paged<PointLog>>({
       method: "GET",
       url: "/org/manage/point/log",
+      params: { orgId, ...params },
+    }),
+  /** 流水分析聚合（排行/透视/构成/趋势一次返回） */
+  analyze: (orgId: string, params?: PointLogQuery) =>
+    request<AnalyzeResult>({
+      method: "GET",
+      url: "/org/manage/point/analyze",
       params: { orgId, ...params },
     }),
   /**

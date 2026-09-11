@@ -2,11 +2,12 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
-import { User, Files, Bell, Connection, Back, Edit } from "@element-plus/icons-vue";
+import { User, Files, Bell, Connection, Back, Edit, DataAnalysis, Hide, View } from "@element-plus/icons-vue";
 import { useAuthStore } from "@/stores/auth";
 import { orgApi, type Org } from "@/api";
 import OrgMembers from "@/components/org/OrgMembers.vue";
 import OrgPointLogs from "@/components/org/OrgPointLogs.vue";
+import OrgAnalyze from "@/components/org/OrgAnalyze.vue";
 import OrgTemplates from "@/components/org/OrgTemplates.vue";
 import OrgWorks from "@/components/org/OrgWorks.vue";
 import OrgGroups from "@/components/org/OrgGroups.vue";
@@ -29,6 +30,7 @@ const activeTab = ref("members");
    tab 切换时刷新所有已挂载的 tab，避免 lazy pane 缓存旧数据 */
 const membersRef = ref<InstanceType<typeof OrgMembers>>();
 const logsRef = ref<InstanceType<typeof OrgPointLogs>>();
+const analyzeRef = ref<InstanceType<typeof OrgAnalyze>>();
 const templatesRef = ref<InstanceType<typeof OrgTemplates>>();
 const worksRef = ref<InstanceType<typeof OrgWorks>>();
 const slotsRef = ref<InstanceType<typeof OrgTimeSlots>>();
@@ -38,6 +40,7 @@ const archivedRef = ref<InstanceType<typeof OrgArchived>>();
 function onTabChange() {
   membersRef.value?.reload?.();
   logsRef.value?.reload?.();
+  analyzeRef.value?.reload?.();
   templatesRef.value?.reload?.();
   worksRef.value?.reload?.();
   slotsRef.value?.reload?.();
@@ -49,6 +52,14 @@ function onTabChange() {
 const canManage = computed(
   () => !!org.value && (auth.isSuperadmin || org.value.ownerUserId === auth.user?.id)
 );
+
+/* 顶部 4 个统计卡默认隐藏，按钮切换（记忆偏好） */
+const STATS_KEY = "org-stats-visible";
+const showStats = ref(localStorage.getItem(STATS_KEY) === "1");
+function toggleStats() {
+  showStats.value = !showStats.value;
+  localStorage.setItem(STATS_KEY, showStats.value ? "1" : "0");
+}
 
 // 非管理者视角只有公告标签，回退激活状态避免空白内容区
 watch(
@@ -84,6 +95,12 @@ function copyPublicLink() {
     .catch(() => {
       ElMessageBox.alert(url, "公示链接", { confirmButtonText: "知道了" });
     });
+}
+
+/** 大屏在新标签页打开（投屏常开场景，当前页继续操作） */
+function openBigScreen() {
+  const { href } = router.resolve({ name: "org-analyze", params: { orgId: org.value!.id } });
+  window.open(href, "_blank");
 }
 
 function openEdit() {
@@ -153,13 +170,15 @@ onMounted(load);
           </div>
         </div>
         <div class="org-head-actions">
+          <el-button :icon="showStats ? Hide : View" @click="toggleStats">{{ showStats ? "隐藏统计" : "显示统计" }}</el-button>
+          <el-button v-if="canManage" type="primary" plain :icon="DataAnalysis" @click="openBigScreen">分析大屏</el-button>
           <el-button v-if="canManage && org.publicStats" @click="copyPublicLink">复制公示链接</el-button>
           <el-button v-if="canManage" :icon="Edit" @click="openEdit">编辑信息</el-button>
         </div>
       </div>
 
-      <!-- 统计 -->
-      <el-row v-if="org" :gutter="16" style="margin-top: 16px">
+      <!-- 统计（默认隐藏，可从右上角按钮展开） -->
+      <el-row v-if="org && showStats" :gutter="16" style="margin-top: 16px">
         <el-col :xs="12" :sm="6">
           <div class="stat-card">
             <div class="stat-icon icon-bg-primary"><el-icon><User /></el-icon></div>
@@ -206,6 +225,7 @@ onMounted(load);
               <OrgMembers ref="membersRef" :org-id="orgId" @create-template="activeTab = 'templates'" />
             </el-tab-pane>
             <el-tab-pane name="logs" label="积分流水" lazy><OrgPointLogs ref="logsRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="analyze" label="流水分析" lazy><OrgAnalyze ref="analyzeRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="templates" label="积分模板" lazy><OrgTemplates ref="templatesRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="works" label="工作模板" lazy><OrgWorks ref="worksRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="timeslots" label="时段配置" lazy><OrgTimeSlots ref="slotsRef" :org-id="orgId" /></el-tab-pane>

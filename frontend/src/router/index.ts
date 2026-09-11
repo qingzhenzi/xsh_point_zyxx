@@ -26,6 +26,7 @@ const routes: RouteRecordRaw[] = [
       { path: "dashboard", component: () => import("@/views/DashboardView.vue"), meta: { title: "首页", icon: "HomeFilled" } },
       { path: "orgs", component: () => import("@/views/OrgsView.vue"), meta: { title: "我的组织", icon: "OfficeBuilding" } },
       { path: "orgs/:id", component: () => import("@/views/OrgDetailView.vue"), meta: { title: "组织详情" } },
+      { path: "orgs/:orgId/analyze", name: "org-analyze", component: () => import("@/views/OrgAnalyzeView.vue"), meta: { title: "流水分析大屏" } },
       { path: "users", component: () => import("@/views/UsersView.vue"), meta: { title: "用户管理", role: "admin", icon: "User" } },
       { path: "alerts", component: () => import("@/views/AlertsView.vue"), meta: { title: "系统公告", role: "admin", icon: "Bell" } },
       { path: "system", component: () => import("@/views/SystemView.vue"), meta: { title: "系统配置", role: "admin", icon: "Setting" } },

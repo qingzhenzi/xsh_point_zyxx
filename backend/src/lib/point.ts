@@ -6,6 +6,7 @@ export function buildPointLogWhere(sp: URLSearchParams) {
   const endDate = sp.get("endDate") || undefined;
   const type = sp.get("type"); // "active" | "archive" | undefined(全部)
   const timeSlotId = sp.get("timeSlotId") || undefined;
+  const templateId = sp.get("templateId") || undefined;
   const direction = sp.get("direction"); // "plus"(加分) | "minus"(扣分) | undefined(全部)
 
   const createdAt: { gte?: Date; lte?: Date } = {};
@@ -18,6 +19,7 @@ export function buildPointLogWhere(sp: URLSearchParams) {
     ...(Object.keys(createdAt).length ? { createdAt } : {}),
     ...(type === "active" ? { active: true } : type === "archive" ? { active: false } : {}),
     ...(timeSlotId ? { timeSlotId } : {}),
+    ...(templateId ? { pointTemplateId: templateId } : {}),
     ...(direction === "plus" ? { point: { gt: 0 } } : direction === "minus" ? { point: { lt: 0 } } : {}),
   };
 }

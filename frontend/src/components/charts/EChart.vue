@@ -14,7 +14,8 @@ export default defineComponent({
     option: { type: Object as PropType<echarts.EChartsCoreOption>, required: true },
     height: { type: String, default: "260px" },
   },
-  setup(props) {
+  emits: { "chart-click": (params: unknown) => true },
+  setup(props, { emit }) {
     const el = ref<HTMLDivElement>();
     let chart: echarts.ECharts | null = null;
     const ro = new ResizeObserver(() => chart?.resize());
@@ -23,6 +24,7 @@ export default defineComponent({
       if (!el.value) return;
       chart = echarts.init(el.value);
       chart.setOption(props.option);
+      chart.on("click", (params) => emit("chart-click", params));
       ro.observe(el.value);
     });
     watch(

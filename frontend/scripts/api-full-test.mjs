@@ -456,6 +456,88 @@ console.log("\n── 系统配置 /system ──");
   ok("admin 读 config → 403", byAdminGet.status === 403);
 }
 
+/* ============================ 6.5 流水分析 ============================ */
+console.log("\n── 流水分析 /org/manage/point/analyze ──");
+{
+  // 独立小组织，构造已知流水验证聚合
+  const org = await ad("POST", "/org/info", { name: "__分析E2E__" });
+  const aid = org.json?.data?.id;
+  const m1 = (await ad("POST", "/org/manage/user", { orgId: aid, name: "甲" })).json.data;
+  const m2 = (await ad("POST", "/org/manage/user", { orgId: aid, name: "乙" })).json.data;
+  const tA = (await ad("POST", "/org/manage/point/template", { orgId: aid, name: "模板A", point: 5 })).json.data;
+  const tB = (await ad("POST", "/org/manage/point/template", { orgId: aid, name: "模板B", point: -2 })).json.data;
+  const slot = (await ad("POST", "/org/manage/timeslot", { orgId: aid, name: "上午", startTime: "09:00", endTime: "12:00" })).json.data;
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m1.id, action: "add", point: 5, pointTemplateId: tA.id, timeSlotId: slot.id });
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m1.id, action: "add", point: -2, pointTemplateId: tB.id });
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m1.id, action: "add", point: -2, pointTemplateId: tB.id });
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m2.id, action: "add", point: 5, pointTemplateId: tA.id });
+
+  const an = await ad("GET", `/org/manage/point/analyze?orgId=${aid}&type=active`);
+  const d = an.json?.data;
+  ok("analyze 接口", an.json?.ok === true);
+  ok("汇总（笔数/加/扣/净/参与人数）", d?.summary?.count === 4 && d.summary.plus === 10 && d.summary.minus === -4 && d.summary.net === 6 && d.summary.memberCount === 2);
+  const jia = d?.members?.find((m) => m.name === "甲");
+  const yi = d?.members?.find((m) => m.name === "乙");
+  ok("成员甲透视（A=+5, B=-4, 净=1）", jia && jia.byTemplate?.[tA.id] === 5 && jia.byTemplate?.[tB.id] === -4 && jia.net === 1);
+  ok("成员乙透视（A=+5, 净=5）", yi && yi.byTemplate?.[tA.id] === 5 && yi.net === 5);
+  const tplA = d?.templates?.find((t) => t.id === tA.id);
+  const tplB = d?.templates?.find((t) => t.id === tB.id);
+  ok("模板聚合（A: +10, B: -4）", tplA?.plus === 10 && tplB?.minus === -4);
+  const marked = d?.slots?.find((s) => s.id === slot.id);
+  const unmarked = d?.slots?.find((s) => s.id === null);
+  ok("时段分布（上午 +5 / 未标记 +1）", marked?.net === 5 && unmarked?.net === 1);
+  ok("趋势 bucket 存在", Array.isArray(d?.trend) && d.trend.length >= 1);
+
+  // 归档一笔甲的扣分 → active 默认不计入
+  const logs = (await ad("GET", `/org/manage/point/log?orgId=${aid}&direction=minus&pageSize=10`)).json.data.list;
+  const firstMinus = logs[0];
+  await ad("PATCH", `/org/manage/point/log/${firstMinus.id}`, { active: false, archiveReason: "测试归档" });
+  const an2 = (await ad("GET", `/org/manage/point/analyze?orgId=${aid}&type=active`)).json.data;
+  ok("归档后 active 不统计（净=8, 扣=-2）", an2.summary.net === 8 && an2.summary.minus === -2);
+  const anAll = (await ad("GET", `/org/manage/point/analyze?orgId=${aid}&type=`)).json.data;
+  ok("type=全部后包含归档（扣=-4）", anAll.summary.minus === -4);
+
+  // direction 联动
+  const anPlus = (await ad("GET", `/org/manage/point/analyze?orgId=${aid}&direction=plus&type=active`)).json.data;
+  ok("direction=plus 仅统计加分", anPlus.summary.minus === 0 && anPlus.summary.plus === 10);
+
+  // templateId 筛选（列表接口，供透视单元格下钻）
+  const byTpl = await ad("GET", `/org/manage/point/log?orgId=${aid}&orgUserId=${m1.id}&templateId=${tB.id}&type=active`);
+  const byTplAll = await ad("GET", `/org/manage/point/log?orgId=${aid}&orgUserId=${m1.id}&templateId=${tB.id}`);
+  ok(
+    "templateId 筛选流水（active=1 / 含归档=2）",
+    byTpl.json?.ok === true && byTpl.json.data.total === 1 && byTplAll.json?.data?.total === 2
+  );
+
+  // user 无权限
+  const deny = await us("GET", `/org/manage/point/analyze?orgId=${aid}`);
+  ok("user 访问 analyze → 403", deny.status === 403);
+
+  // 公开页时间范围（先开启 publicStats）
+  await ad("PATCH", `/org/info?id=${aid}`, { publicStats: true });
+  const todayStr = new Date().toLocaleDateString("sv-SE");
+  const yestStr = new Date(Date.now() - 864e5).toLocaleDateString("sv-SE");
+  const pubAll = await (await fetch(`${BASE}/org/public/${aid}`)).json();
+  const pubToday = await (await fetch(`${BASE}/org/public/${aid}?startDate=${todayStr}&endDate=${todayStr}`)).json();
+  const pubYest = await (await fetch(`${BASE}/org/public/${aid}?startDate=${yestStr}&endDate=${yestStr}`)).json();
+  ok("公开接口免登录 + range 字段", pubAll?.ok === true && pubAll.data?.range?.hasFilter === false);
+  ok("公开页全部：active流水(3笔/净8/参与2)", pubAll.data.range.logCount === 3 && pubAll.data.range.net === 8 && pubAll.data.range.memberCount === 2);
+  ok("公开页今天：流水在范围内（3笔/净8）", pubToday.data.range.logCount === 3 && pubToday.data.range.net === 8);
+  ok("公开页昨天：范围内无流水（0笔/全员rangeNet=0）", pubYest.data.range.logCount === 0 && pubYest.data.memberRank.every((m) => m.rangeNet === 0));
+  ok("总余额不受时间筛选影响（全=今=昨）", pubAll.data.stats.totalBalance === pubToday.data.stats.totalBalance && pubToday.data.stats.totalBalance === pubYest.data.stats.totalBalance);
+
+  // 清理（DELETE /org/info 不存在，用 prisma 按 id 级联删）
+  const { PrismaClient } = await import("file:////path/to/project/backend/node_modules/@prisma/client/index.js").catch(() => ({}));
+  if (PrismaClient) {
+    const p2 = new PrismaClient();
+    await p2.org.delete({ where: { id: aid } }).catch(() => {});
+    await p2.$disconnect();
+    ok("分析测试组织已清理（prisma 级联）", true);
+  } else {
+    ok("分析测试组织已清理", false, "prisma 不可用");
+  }
+}
+
 /* ============================ 7. 密码重置 ============================ */
 console.log("\n── 密码重置 /user/reset ──");
 {

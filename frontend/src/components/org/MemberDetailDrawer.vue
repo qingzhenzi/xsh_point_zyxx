@@ -7,6 +7,10 @@ import EChart from "../charts/EChart.vue";
 import DateRangeQuick from "../DateRangeQuick.vue";
 
 const props = defineProps<{ orgId: string; member: OrgUser | null }>();
+
+/* 下钻时只传 {id}，拿到 stats 后用完整 user 信息回填显示（遮蔽 props.member） */
+const resolved = ref<{ name?: string; description?: string | null; active?: boolean; createdAt?: string } | null>(null);
+const member = computed(() => ({ ...props.member, ...(resolved.value ?? {}) }) as OrgUser);
 const visible = defineModel<boolean>({ default: false });
 
 const loading = ref(false);
@@ -121,6 +125,7 @@ async function loadStats() {
   loading.value = true;
   try {
     const s = await orgApi.memberStats(props.member.id);
+    resolved.value = s.user;
     balance.value = s.balance;
     summary.value = s.summary;
     trend.value = s.trend;
@@ -263,6 +268,7 @@ watch(
   () => [visible.value, props.member?.id],
   ([v]) => {
     if (v && props.member) {
+      resolved.value = null;
       granularity.value = "day";
       logRange.value = null;
       logPage.value = 1;

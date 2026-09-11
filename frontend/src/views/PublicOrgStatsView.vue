@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import { Refresh } from "@element-plus/icons-vue";
@@ -17,11 +17,41 @@ const denied = ref(false);
 const data = ref<Stats | null>(null);
 const granularity = ref<"day" | "month">("day");
 
+/* ---------- 时间范围：默认昨天 ---------- */
+const quickMode = ref<"yesterday" | "today" | "all">("yesterday");
+const customRange = ref<[string, string] | null>(null);
+const rankMode = ref<"range" | "balance">("range");
+
+function dateStr(offset = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+const rangeParams = computed(() => {
+  if (customRange.value) return { startDate: customRange.value[0], endDate: customRange.value[1] };
+  if (quickMode.value === "yesterday") return { startDate: dateStr(-1), endDate: dateStr(-1) };
+  if (quickMode.value === "today") return { startDate: dateStr(0), endDate: dateStr(0) };
+  return {};
+});
+const rangeLabel = computed(() => {
+  if (customRange.value) {
+    const [s, e] = customRange.value;
+    return s === e ? s.slice(5) : `${s.slice(5)}~${e.slice(5)}`;
+  }
+  if (quickMode.value === "yesterday") return "昨日";
+  if (quickMode.value === "today") return "今日";
+  return "全部";
+});
+
+watch([quickMode, customRange], () => load());
+
 async function load() {
   loading.value = true;
   denied.value = false;
   try {
-    data.value = (await orgApi.publicStats(orgId)) as Stats;
+    data.value = (await orgApi.publicStats(orgId, rangeParams.value)) as Stats;
   } catch {
     denied.value = true;
     data.value = null;
@@ -29,6 +59,14 @@ async function load() {
     loading.value = false;
   }
 }
+
+const fmtSigned = (n: number) => (n > 0 ? `+${n}` : `${n}`);
+
+const sortedRank = computed(() => {
+  const list = [...(data.value?.memberRank ?? [])];
+  if (rankMode.value === "range") return list.sort((a, b) => b.rangeNet - a.rangeNet || b.balance - a.balance);
+  return list.sort((a, b) => (a.active === b.active ? b.balance - a.balance : a.active ? -1 : 1));
+});
 
 const aggregated = computed(() => {
   if (!data.value) return [];
@@ -131,13 +169,16 @@ const slotOption = computed(() => {
 
 const cards = computed(() => {
   const s = data.value?.stats;
-  if (!s) return [];
+  const r = data.value?.range;
+  if (!s || !r) return [];
+  const lb = rangeLabel.value;
   return [
     { label: "成员", value: s.memberTotal, sub: `启用 ${s.memberActive}`, cls: "" },
-    { label: "总余额", value: s.totalBalance, sub: "全体积分合计", cls: "" },
-    { label: "本月发放", value: `+${s.monthEarned}`, sub: `本月扣除 ${s.monthSpent}`, cls: "plus" },
+    { label: "累计余额", value: s.totalBalance, sub: "全体积分合计", cls: "" },
+    { label: `${lb}发放`, value: `+${r.earned}`, sub: `${lb}扣除 ${r.spent}`, cls: "plus" },
+    { label: `${lb}净变动`, value: fmtSigned(r.net), sub: `${lb}参与成员 ${r.memberCount}`, cls: r.net > 0 ? "plus" : r.net < 0 ? "minus" : "" },
+    { label: `${lb}流水`, value: r.logCount, sub: r.hasFilter ? `${r.startDate?.slice(5)} ~ ${r.endDate?.slice(5)}` : "全部时间", cls: "" },
     { label: "累计发放", value: `+${s.totalEarned}`, sub: `累计扣除 ${s.totalSpent}`, cls: "plus" },
-    { label: "流水总数", value: s.logCount, sub: "含归档流水", cls: "" },
   ];
 });
 
@@ -156,7 +197,14 @@ function openMemberLogs(row: Stats["memberRank"][number]) {
   currentMemberName.value = row.name;
   currentMemberActive.value = row.active;
   memberLogs.value = null;
-  logsRange.value = null;
+  // 继承页面当前筛选范围，便于对照
+  logsRange.value = customRange.value
+    ? [...customRange.value]
+    : quickMode.value === "yesterday"
+      ? [dateStr(-1), dateStr(-1)]
+      : quickMode.value === "today"
+        ? [dateStr(0), dateStr(0)]
+        : null;
   logsVisible.value = true;
   loadMemberLogs(1);
 }
@@ -209,7 +257,17 @@ onMounted(load);
         <el-button :icon="Refresh" circle @click="load" title="刷新" />
       </header>
 
-      <!-- 统计卡 -->
+      <!-- 时间范围筛选：默认昨天 -->
+      <div class="range-bar">
+        <el-radio-group v-model="quickMode" size="small">
+          <el-radio-button value="yesterday">昨天</el-radio-button>
+          <el-radio-button value="today">今天</el-radio-button>
+          <el-radio-button value="all">全部</el-radio-button>
+        </el-radio-group>
+        <DateRangeQuick v-model="customRange" width="250px" size="small" placeholder="自定义范围" />
+        <span class="range-hint">当前展示：{{ rangeLabel }}</span>
+      </div>
+
       <div class="cards">
         <div v-for="c in cards" :key="c.label" class="card">
           <span class="card-label">{{ c.label }}</span>
@@ -221,7 +279,7 @@ onMounted(load);
       <!-- 趋势 -->
       <section class="panel">
         <div class="panel-head">
-          <h2>积分走势</h2>
+          <h2>积分走势<span class="hint">全期累计，不随上方时间范围变化</span></h2>
           <el-radio-group v-model="granularity" size="small">
             <el-radio-button value="day">按日</el-radio-button>
             <el-radio-button value="month">按月</el-radio-button>
@@ -234,14 +292,14 @@ onMounted(load);
       <div class="grid-2">
         <!-- 模板分布 -->
         <section class="panel">
-          <div class="panel-head"><h2>模板分布（获得 / 扣除）</h2></div>
+          <div class="panel-head"><h2>模板分布（{{ rangeLabel }}）</h2></div>
           <EChart v-if="templateOption" :option="templateOption" height="240px" />
           <div v-else class="empty">暂无模板数据</div>
         </section>
 
         <!-- 时段分布 -->
         <section class="panel">
-          <div class="panel-head"><h2>时段分布（合计积分）</h2></div>
+          <div class="panel-head"><h2>时段分布（{{ rangeLabel }}）</h2></div>
           <EChart v-if="slotOption" :option="slotOption" height="240px" />
           <div v-else class="empty">暂无时段数据</div>
         </section>
@@ -249,10 +307,21 @@ onMounted(load);
 
       <!-- 成员积分榜 -->
       <section class="panel">
-        <div class="panel-head"><h2>成员积分榜（全员，余额前 500）</h2></div>
+        <div class="panel-head">
+          <h2>成员积分榜（{{ rangeLabel }}净分前 500）</h2>
+          <el-radio-group v-model="rankMode" size="small">
+            <el-radio-button value="range">{{ rangeLabel }}净分</el-radio-button>
+            <el-radio-button value="balance">累计余额</el-radio-button>
+          </el-radio-group>
+        </div>
+        <el-empty
+          v-if="data && !sortedRank.some((m) => m.rangeNet !== 0)"
+          :description="`${rangeLabel}没有流水记录，可切换为「累计余额」或调整时间范围`"
+          :image-size="70"
+        />
         <el-table
-          v-if="data?.memberRank.length"
-          :data="data.memberRank"
+          v-else-if="sortedRank.length"
+          :data="sortedRank"
           size="small"
           stripe
           :max-height="420"
@@ -272,6 +341,13 @@ onMounted(load);
           </el-table-column>
           <el-table-column prop="description" label="描述" min-width="140">
             <template #default="{ row }"><span class="muted">{{ row.description || "-" }}</span></template>
+          </el-table-column>
+          <el-table-column label="净分" width="110" align="right">
+            <template #default="{ row }">
+              <span class="balance" :class="row.rangeNet > 0 ? 'plus' : row.rangeNet < 0 ? 'minus' : 'muted'">
+                {{ row.rangeNet > 0 ? `+${row.rangeNet}` : row.rangeNet }}
+              </span>
+            </template>
           </el-table-column>
           <el-table-column label="余额" width="110" align="right">
             <template #default="{ row }">
@@ -407,9 +483,20 @@ onMounted(load);
   font-size: 13px;
   color: var(--app-text-muted);
 }
+.range-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.range-hint {
+  color: #909399;
+  font-size: 13px;
+}
 .cards {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 10px;
   margin-bottom: 16px;
 }
@@ -454,6 +541,12 @@ onMounted(load);
 .panel-head h2 {
   margin: 0;
   font-size: 15px;
+}
+.panel-head .hint {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #909399;
 }
 .grid-2 {
   display: grid;
