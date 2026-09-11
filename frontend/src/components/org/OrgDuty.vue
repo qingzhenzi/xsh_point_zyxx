@@ -467,6 +467,14 @@ onMounted(async () => {
   await loadMeta();
   load(1);
 });
+
+/* 供父组件在 tab 切换时刷新（重拉成员/模板/时段与列表） */
+defineExpose({
+  reload: async () => {
+    await loadMeta();
+    load(1);
+  },
+});
 </script>
 
 <style scoped>

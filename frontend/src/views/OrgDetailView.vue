@@ -46,6 +46,7 @@ function onTabChange() {
   templatesRef.value?.reload?.();
   worksRef.value?.reload?.();
   slotsRef.value?.reload?.();
+  dutyRef.value?.reload?.();
   groupsRef.value?.reload?.();
   archivedRef.value?.reload?.();
 }
