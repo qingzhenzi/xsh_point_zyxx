@@ -551,6 +551,7 @@ export const orgApi = {
       };
       trend: { date: string; delta: number; cumulative: number }[];
       templateStats: { id: string | null; name: string; earned: number; spent: number; count: number }[];
+      slotStats?: { id: string | null; name: string; earned: number; spent: number; count: number }[];
     }>({ method: "GET", url: `/org/manage/user/${id}/stats` }),
 
   listPointLogs: (

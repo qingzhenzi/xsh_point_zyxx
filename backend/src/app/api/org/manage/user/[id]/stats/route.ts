@@ -33,6 +33,7 @@ export async function GET(
         createdAt: true,
         note: true,
         pointTemplate: { select: { id: true, name: true, point: true } },
+        timeSlot: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: "asc" },
     });
@@ -74,6 +75,23 @@ export async function GET(
       tplMap.set(key, item);
     }
 
+    // 按时段聚合（全期 active，同模板构成口径）
+    const slotMap = new Map<string, { id: string | null; name: string; earned: number; spent: number; count: number }>();
+    for (const l of activeLogs) {
+      const key = l.timeSlot?.id ?? "__none__";
+      const item = slotMap.get(key) ?? {
+        id: l.timeSlot?.id ?? null,
+        name: l.timeSlot?.name ?? "未标记时段",
+        earned: 0,
+        spent: 0,
+        count: 0,
+      };
+      if (l.point > 0) item.earned += l.point;
+      else item.spent += l.point; // 负数
+      item.count++;
+      slotMap.set(key, item);
+    }
+
     return ok({
       user: {
         id: user.id,
@@ -97,6 +115,7 @@ export async function GET(
       },
       trend,
       templateStats: [...tplMap.values()].sort((a, b) => b.earned + -b.spent - (a.earned + -a.spent)),
+      slotStats: [...slotMap.values()].sort((a, b) => b.count - a.count),
     });
   } catch (e) {
     return handleError(e, "org/manage/user/[id]/stats");

@@ -155,6 +155,12 @@
             </div>
           </div>
 
+          <div class="page-card chart-card">
+            <div class="card-title">时段分布（净变动，全期）</div>
+            <EChart v-if="mslotOpt" :option="mslotOpt" height="220px" />
+            <el-empty v-else description="暂无时段数据（流水未标记时段或无流水）" :image-size="60" />
+          </div>
+
           <div class="page-card table-card">
             <div class="card-title">最近流水<span class="title-tag">计入中 · 最近 20 条</span></div>
             <el-table :data="recentLogs" v-loading="recentLoading" size="small" stripe max-height="420">
@@ -327,6 +333,7 @@ interface MemberStatsResult {
   summary: { logCount: number; activeCount: number; earned: number; spent: number; archiveCount: number; archiveTotal: number; activeDays: number };
   trend: { date: string; delta: number; cumulative: number }[];
   templateStats: { id: string | null; name: string; earned: number; spent: number; count: number }[];
+  slotStats: { id: string | null; name: string; earned: number; spent: number; count: number }[];
 }
 const ms = ref<MemberStatsResult | null>(null);
 const recentLogs = ref<unknown[]>([]);
@@ -471,6 +478,26 @@ const mtplOpt = computed(() => {
     series: [
       { name: "加分", type: "bar", stack: "t", barMaxWidth: 26, data: ts.map((t) => t.earned), itemStyle: { color: "#67c23a" } },
       { name: "扣分", type: "bar", stack: "t", barMaxWidth: 26, data: ts.map((t) => t.spent), itemStyle: { color: "#f56c6c" } },
+    ],
+  };
+});
+const mslotOpt = computed(() => {
+  const ss = ms.value?.slotStats;
+  if (!ss?.length) return null;
+  return {
+    tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, ...TIP },
+    grid: { left: 8, right: 12, top: 12, bottom: 6, containLabel: true },
+    xAxis: { type: "value", ...AX },
+    yAxis: { type: "category", data: ss.map((s) => s.name).reverse(), ...AX },
+    series: [
+      {
+        name: "净变动",
+        type: "bar",
+        barMaxWidth: 16,
+        data: ss.map((s) => s.earned + s.spent).reverse(),
+        itemStyle: { borderRadius: 3, color: (p: { value: number }) => (p.value >= 0 ? "#67c23a" : "#f56c6c") },
+        label: { show: true, position: "right", color: "#606266", formatter: (p: { value: number }) => fmtSigned(p.value) },
+      },
     ],
   };
 });

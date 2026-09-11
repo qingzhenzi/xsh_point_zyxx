@@ -371,6 +371,10 @@ let slotId = "";
   /* ---- 流水归档/恢复（归档 = 该笔不进入余额计算，需填写原因，余额 = SUM(active 流水)） ---- */
   const balOf = async () => (await ad("GET", `/org/manage/user/${testMemberId}/stats`)).json?.data?.balance;
   const bal0 = await balOf();
+  {
+    const st = (await ad("GET", `/org/manage/user/${testMemberId}/stats`)).json.data;
+    ok("成员统计含 slotStats（未标时段归入「未标记时段」）", Array.isArray(st.slotStats));
+  }
   // 取一条 active 流水归档
   const activeLog = logs.json?.data?.list?.find((l) => l.active);
   const noReason = await ad("PATCH", `/org/manage/point/log/${activeLog.id}`, { active: false });

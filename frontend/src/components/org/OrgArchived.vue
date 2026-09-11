@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { Refresh } from "@element-plus/icons-vue";
 import { orgApi, type OrgUser, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset } from "@/api";
@@ -7,13 +7,18 @@ import { orgApi, type OrgUser, type PointTemplate, type WorkTemplate, type TimeS
 const props = defineProps<{ orgId: string }>();
 
 const loading = ref(false);
-const members = ref<OrgUser[]>([]);
-const templates = ref<PointTemplate[]>([]);
-const works = ref<WorkTemplate[]>([]);
-const timeSlots = ref<TimeSlot[]>([]);
-const groups = ref<GroupPreset[]>([]);
+const PAGE_SIZE = 20;
 
-const total = computed(() => members.value.length + templates.value.length + works.value.length + timeSlots.value.length + groups.value.length);
+/* 各归档节：服务端分页 */
+function newSection<T>() {
+  return reactive({ list: [] as T[], total: 0, page: 1 });
+}
+const members = newSection<OrgUser>();
+const templates = newSection<PointTemplate>();
+const works = newSection<WorkTemplate>();
+const timeSlots = newSection<TimeSlot>();
+const groups = newSection<GroupPreset>();
+const total = computed(() => members.total + templates.total + works.total + timeSlots.total + groups.total);
 
 const memberTable = ref<TableInstance>();
 const selection = ref<OrgUser[]>([]);
@@ -21,21 +26,55 @@ function onSelectionChange(rows: OrgUser[]) {
   selection.value = rows;
 }
 
+const loaders = {
+  members: async (page: number) => {
+    const r = await orgApi.listUsers(props.orgId, { page, pageSize: PAGE_SIZE, active: false, sort: "name", order: "asc" });
+    Object.assign(members, { list: r.list, total: r.total, page });
+  },
+  templates: async (page: number) => {
+    const r = await orgApi.listTemplates(props.orgId, { page, pageSize: PAGE_SIZE, active: false });
+    Object.assign(templates, { list: r.list, total: r.total, page });
+  },
+  works: async (page: number) => {
+    const r = await orgApi.listWorks(props.orgId, { page, pageSize: PAGE_SIZE, active: false });
+    Object.assign(works, { list: r.list, total: r.total, page });
+  },
+  timeSlots: async (page: number) => {
+    const r = await orgApi.listTimeSlots(props.orgId, { page, pageSize: PAGE_SIZE, active: false });
+    Object.assign(timeSlots, { list: r.list, total: r.total, page });
+  },
+  groups: async (page: number) => {
+    const r = await orgApi.listGroups(props.orgId, { page, pageSize: PAGE_SIZE, active: false });
+    Object.assign(groups, { list: r.list, total: r.total, page });
+  },
+} as const;
+
+type Kind = keyof typeof loaders;
+
+async function loadSection(kind: Kind, page?: number) {
+  const target = { members, templates, works, timeSlots, groups }[kind];
+  const p = page ?? target.page;
+  try {
+    await loaders[kind](p);
+  } catch {
+    /* 保持原数据 */
+  }
+}
+
+/** 恢复后重载所在节：当前页取空且不在第一页时回退一页 */
+async function reloadAfterRestore(kind: Kind) {
+  const target = { members, templates, works, timeSlots, groups }[kind];
+  await loadSection(kind);
+  if (!target.list.length && target.page > 1) {
+    target.page -= 1;
+    await loadSection(kind);
+  }
+}
+
 async function loadAll() {
   loading.value = true;
   try {
-    const [m, t, w, s, g] = await Promise.all([
-      orgApi.listUsers(props.orgId, { pageSize: 200, active: false, sort: "name", order: "asc" }),
-      orgApi.listTemplates(props.orgId, { pageSize: 200, active: false }),
-      orgApi.listWorks(props.orgId, { pageSize: 200, active: false }),
-      orgApi.listTimeSlots(props.orgId, { pageSize: 200, active: false }),
-      orgApi.listGroups(props.orgId, { pageSize: 200, active: false }),
-    ]);
-    members.value = m.list;
-    templates.value = t.list;
-    works.value = w.list;
-    timeSlots.value = s.list;
-    groups.value = g.list;
+    await Promise.all((Object.keys(loaders) as Kind[]).map((k) => loadSection(k, 1)));
   } finally {
     loading.value = false;
   }
@@ -43,27 +82,27 @@ async function loadAll() {
 
 async function restoreMember(m: OrgUser) {
   await orgApi.updateUser(m.id, { active: true });
-  members.value = members.value.filter((x) => x.id !== m.id);
+  await reloadAfterRestore("members");
   ElMessage.success(`已恢复成员「${m.name}」`);
 }
 async function restoreTemplate(t: PointTemplate) {
   await orgApi.updateTemplate(t.id, { active: true });
-  templates.value = templates.value.filter((x) => x.id !== t.id);
+  await reloadAfterRestore("templates");
   ElMessage.success(`已恢复积分模板「${t.name}」`);
 }
 async function restoreWork(w: WorkTemplate) {
   await orgApi.updateWork(w.id, { active: true });
-  works.value = works.value.filter((x) => x.id !== w.id);
+  await reloadAfterRestore("works");
   ElMessage.success(`已恢复工作模板「${w.name}」`);
 }
 async function restoreTimeSlot(s: TimeSlot) {
   await orgApi.updateTimeSlot(s.id, { active: true });
-  timeSlots.value = timeSlots.value.filter((x) => x.id !== s.id);
+  await reloadAfterRestore("timeSlots");
   ElMessage.success(`已恢复时段「${s.name}」`);
 }
 async function restoreGroup(g: GroupPreset) {
   await orgApi.updateGroup(g.id, { active: true });
-  groups.value = groups.value.filter((x) => x.id !== g.id);
+  await reloadAfterRestore("groups");
   ElMessage.success(`已恢复组「${g.name}」`);
 }
 
@@ -118,12 +157,12 @@ defineExpose({ reload: loadAll });
     <!-- 归档成员 -->
     <div class="section">
       <div class="section-title">
-        成员（{{ members.length }}）
+        成员（{{ members.total }}）
         <el-button v-if="selection.length" size="small" type="success" plain @click="batchRestore">
           批量恢复（{{ selection.length }}）
         </el-button>
       </div>
-      <el-table v-if="members.length" :data="members" size="small" stripe ref="memberTable" @selection-change="onSelectionChange">
+      <el-table v-if="members.total" :data="members.list" size="small" stripe ref="memberTable" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="name" label="姓名" min-width="120" />
         <el-table-column prop="description" label="描述" min-width="140">
@@ -138,13 +177,24 @@ defineExpose({ reload: loadAll });
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="members.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="members.total"
+        :page-size="PAGE_SIZE"
+        :current-page="members.page"
+        @current-change="(p) => loadSection('members', p)"
+      />
       <p v-else class="empty">无归档成员</p>
     </div>
 
     <!-- 归档积分模板 -->
     <div class="section">
-      <div class="section-title">积分模板（{{ templates.length }}）</div>
-      <el-table v-if="templates.length" :data="templates" size="small" stripe>
+      <div class="section-title">积分模板（{{ templates.total }}）</div>
+      <el-table v-if="templates.total" :data="templates.list" size="small" stripe>
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column label="分值" width="90" align="right">
           <template #default="{ row }">
@@ -160,13 +210,24 @@ defineExpose({ reload: loadAll });
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="templates.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="templates.total"
+        :page-size="PAGE_SIZE"
+        :current-page="templates.page"
+        @current-change="(p) => loadSection('templates', p)"
+      />
       <p v-else class="empty">无归档积分模板</p>
     </div>
 
     <!-- 归档工作模板 -->
     <div class="section">
-      <div class="section-title">工作模板（{{ works.length }}）</div>
-      <el-table v-if="works.length" :data="works" size="small" stripe>
+      <div class="section-title">工作模板（{{ works.total }}）</div>
+      <el-table v-if="works.total" :data="works.list" size="small" stripe>
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column prop="description" label="描述" min-width="160">
           <template #default="{ row }"><span class="muted">{{ row.description || "-" }}</span></template>
@@ -177,13 +238,24 @@ defineExpose({ reload: loadAll });
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="works.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="works.total"
+        :page-size="PAGE_SIZE"
+        :current-page="works.page"
+        @current-change="(p) => loadSection('works', p)"
+      />
       <p v-else class="empty">无归档工作模板</p>
     </div>
 
     <!-- 归档时段 -->
     <div class="section">
-      <div class="section-title">时段（{{ timeSlots.length }}）</div>
-      <el-table v-if="timeSlots.length" :data="timeSlots" size="small" stripe>
+      <div class="section-title">时段（{{ timeSlots.total }}）</div>
+      <el-table v-if="timeSlots.total" :data="timeSlots.list" size="small" stripe>
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column label="时间" min-width="140">
           <template #default="{ row }"><span class="muted">{{ row.startTime }} - {{ row.endTime }}</span></template>
@@ -194,13 +266,24 @@ defineExpose({ reload: loadAll });
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="timeSlots.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="timeSlots.total"
+        :page-size="PAGE_SIZE"
+        :current-page="timeSlots.page"
+        @current-change="(p) => loadSection('timeSlots', p)"
+      />
       <p v-else class="empty">无归档时段</p>
     </div>
 
     <!-- 归档组 -->
     <div class="section">
-      <div class="section-title">组（{{ groups.length }}）</div>
-      <el-table v-if="groups.length" :data="groups" size="small" stripe>
+      <div class="section-title">组（{{ groups.total }}）</div>
+      <el-table v-if="groups.total" :data="groups.list" size="small" stripe>
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column prop="description" label="描述" min-width="160">
           <template #default="{ row }"><span class="muted">{{ row.description || "-" }}</span></template>
@@ -211,6 +294,17 @@ defineExpose({ reload: loadAll });
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="groups.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="groups.total"
+        :page-size="PAGE_SIZE"
+        :current-page="groups.page"
+        @current-change="(p) => loadSection('groups', p)"
+      />
       <p v-else class="empty">无归档组</p>
     </div>
   </div>
@@ -226,6 +320,10 @@ defineExpose({ reload: loadAll });
 .archived-count {
   font-size: 13px;
   color: var(--app-text-muted);
+}
+.pager {
+  margin-top: 10px;
+  justify-content: flex-end;
 }
 .section {
   margin-bottom: 18px;
