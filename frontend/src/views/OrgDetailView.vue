@@ -8,7 +8,6 @@ import { orgApi, type Org } from "@/api";
 import OrgMembers from "@/components/org/OrgMembers.vue";
 import OrgPointLogs from "@/components/org/OrgPointLogs.vue";
 import OrgAnalyze from "@/components/org/OrgAnalyze.vue";
-import OrgDuty from "@/components/org/OrgDuty.vue";
 import OrgTemplates from "@/components/org/OrgTemplates.vue";
 import OrgWorks from "@/components/org/OrgWorks.vue";
 import OrgGroups from "@/components/org/OrgGroups.vue";
@@ -32,7 +31,6 @@ const activeTab = ref("members");
 const membersRef = ref<InstanceType<typeof OrgMembers>>();
 const logsRef = ref<InstanceType<typeof OrgPointLogs>>();
 const analyzeRef = ref<InstanceType<typeof OrgAnalyze>>();
-const dutyRef = ref<InstanceType<typeof OrgDuty>>();
 const templatesRef = ref<InstanceType<typeof OrgTemplates>>();
 const worksRef = ref<InstanceType<typeof OrgWorks>>();
 const slotsRef = ref<InstanceType<typeof OrgTimeSlots>>();
@@ -46,7 +44,6 @@ function onTabChange() {
   templatesRef.value?.reload?.();
   worksRef.value?.reload?.();
   slotsRef.value?.reload?.();
-  dutyRef.value?.reload?.();
   groupsRef.value?.reload?.();
   archivedRef.value?.reload?.();
 }
@@ -229,7 +226,6 @@ onMounted(load);
             </el-tab-pane>
             <el-tab-pane name="logs" label="积分流水" lazy><OrgPointLogs ref="logsRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="analyze" label="流水分析" lazy><OrgAnalyze ref="analyzeRef" :org-id="orgId" /></el-tab-pane>
-            <el-tab-pane name="duty" label="值日" lazy><OrgDuty ref="dutyRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="templates" label="积分模板" lazy><OrgTemplates ref="templatesRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="works" label="工作模板" lazy><OrgWorks ref="worksRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="timeslots" label="时段配置" lazy><OrgTimeSlots ref="slotsRef" :org-id="orgId" /></el-tab-pane>

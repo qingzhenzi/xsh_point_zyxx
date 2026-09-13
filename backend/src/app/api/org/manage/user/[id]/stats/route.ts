@@ -92,15 +92,6 @@ export async function GET(
       slotMap.set(key, item);
     }
 
-    // 过期未完成的值日（记录在实际执行人名下，保留 plan id 可溯源）
-    const expiredPlans = await prisma.dutyPlan.findMany({
-      where: { orgId: user.orgId, status: "expired", actualUserId: id },
-      orderBy: { date: "desc" },
-      take: 20,
-      select: { id: true, date: true, note: true, timeSlot: { select: { name: true } } },
-    });
-    const expiredTotal = await prisma.dutyPlan.count({ where: { orgId: user.orgId, status: "expired", actualUserId: id } });
-
     return ok({
       user: {
         id: user.id,
@@ -125,10 +116,6 @@ export async function GET(
       trend,
       templateStats: [...tplMap.values()].sort((a, b) => b.earned + -b.spent - (a.earned + -a.spent)),
       slotStats: [...slotMap.values()].sort((a, b) => b.count - a.count),
-      dutyExpired: {
-        count: expiredTotal,
-        items: expiredPlans.map((p) => ({ id: p.id, date: p.date, timeSlotName: p.timeSlot?.name ?? null, note: p.note })),
-      },
     });
   } catch (e) {
     return handleError(e, "org/manage/user/[id]/stats");

@@ -40,16 +40,7 @@ const summaryCards = computed(() => [
     tip: "归档流水不计入余额与走势，可恢复",
     cls: "muted",
   },
-  {
-    label: "错过值日",
-    value: `${dutyExpired.value.count ?? 0} 次`,
-    tip: "过期未完成的值日（记录到实际执行人名下）",
-    cls: (dutyExpired.value.count ?? 0) > 0 ? "minus" : "muted",
-  },
 ]);
-
-const dutyExpired = ref<{ count: number; items: { id: string; date: string; timeSlotName: string | null; note: string | null }[] }>({ count: 0, items: [] });
-const showExpired = ref(false);
 
 /** 按粒度聚合趋势数据 */
 const aggregated = computed(() => {
@@ -139,8 +130,6 @@ async function loadStats() {
     summary.value = s.summary;
     trend.value = s.trend;
     templateStats.value = s.templateStats;
-    dutyExpired.value = s.dutyExpired ?? { count: 0, items: [] };
-    showExpired.value = false;
   } finally {
     loading.value = false;
   }
@@ -324,20 +313,6 @@ watch(logRange, () => {
           共 {{ summary.logCount ?? 0 }} 条流水，覆盖 {{ summary.activeDays ?? 0 }} 天
           <template v-if="summary.firstLogAt">；首次 {{ fmtDay(summary.firstLogAt) }}，最近 {{ fmtDay(summary.lastLogAt) }}</template>
         </p>
-
-        <!-- 错过值日 -->
-        <div v-if="dutyExpired.count > 0" class="expired-box">
-          <div class="section-title expired-title" @click="showExpired = !showExpired">
-            <span>错过值日 {{ dutyExpired.count }} 次</span>
-            <el-button link size="small">{{ showExpired ? "收起" : "展开" }}</el-button>
-          </div>
-          <div v-if="showExpired" class="expired-list">
-            <div v-for="p in dutyExpired.items" :key="p.id" class="expired-item">
-              <span class="expired-date">{{ p.date }}{{ p.timeSlotName ? " · " + p.timeSlotName : "" }}</span>
-              <span class="muted expired-id">{{ p.id }}</span>
-            </div>
-          </div>
-        </div>
 
         <!-- 趋势图 -->
         <div class="section-head">
@@ -579,41 +554,6 @@ watch(logRange, () => {
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--app-text-muted);
-}
-.expired-box {
-  margin-top: 10px;
-  border: 1px solid var(--el-color-danger-light-7);
-  background: var(--el-color-danger-light-9);
-  border-radius: 8px;
-  padding: 8px 10px;
-}
-.expired-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--el-color-danger);
-  cursor: pointer;
-}
-.expired-list {
-  margin-top: 6px;
-}
-.expired-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12px;
-  padding: 3px 0;
-  border-top: 1px dashed var(--el-color-danger-light-7);
-}
-.expired-item:first-child {
-  border-top: none;
-}
-.expired-date {
-  font-weight: 500;
-}
-.expired-id {
-  font-family: monospace;
-  font-size: 11px;
 }
 .stat-cards {
   display: grid;
