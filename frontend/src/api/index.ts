@@ -1060,7 +1060,37 @@ export interface TaskPayload {
 }
 
 // ===== 系统配置 =====
+/** 系统状态总览（仅 superadmin）：运行时资源/请求计数/登录计数/数据统计 */
+export interface SystemStatus {
+  runtime: {
+    uptimeSec: number;
+    startedAt: string;
+    nodeVersion: string;
+    platform: string;
+    cpuCount: number;
+    loadavg: number[];
+    memory: { rssMB: number; heapUsedMB: number; totalMB: number; freeMB: number };
+  };
+  requests: { total: number; ok: number; clientError: number; serverError: number };
+  logins: { success: number; failed: number };
+  stats: {
+    users: number;
+    activeUsers: number;
+    orgs: number;
+    activeOrgs: number;
+    orgUsers: number;
+    activeOrgUsers: number;
+    pointLogs: number;
+    activePointLogs: number;
+    schedules: number;
+    auditLogs: number;
+    loginAudit: number;
+  };
+}
+
 export const systemApi = {
+  /** 系统状态总览（仅 superadmin；DB 统计服务端 60s 缓存） */
+  getStatus: () => request<SystemStatus>({ method: "GET", url: "/system/status" }),
   /** 系统配置（SMTP、altcha 密钥等敏感项，仅 superadmin） */
   getConfig: () => request<Record<string, string>>({ method: "GET", url: "/system/config" }),
   setConfig: (key: string, value: string) =>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { OfficeBuilding, User, Bell, Plus, ArrowRight, ChatLineRound } from "@element-plus/icons-vue";
+import { OfficeBuilding, User, Bell, Plus, ArrowRight, ChatLineRound, Monitor, DataLine, Refresh } from "@element-plus/icons-vue";
 import { useAuthStore, ROLE_TEXT, type Role } from "@/stores/auth";
-import { orgApi, alertApi, type Org, type Alert } from "@/api";
+import { orgApi, alertApi, systemApi, type SystemStatus } from "@/api";
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -14,6 +14,35 @@ const memberCount = computed(() => orgs.value.reduce((sum, o) => sum + (o._count
 const alerts = ref<Alert[]>([]);
 const loading = ref(true);
 const alertsLoading = ref(true);
+
+/* ---------- 系统状态（仅超管；服务端 DB 统计 60s 缓存，30s 轮询无压力） ---------- */
+const sys = ref<SystemStatus | null>(null);
+const sysLoading = ref(false);
+let sysTimer: ReturnType<typeof setInterval> | null = null;
+
+async function loadSys() {
+  sysLoading.value = true;
+  try {
+    sys.value = await systemApi.getStatus();
+  } catch {
+    /* 面板失败不影响首页其余部分 */
+  } finally {
+    sysLoading.value = false;
+  }
+}
+
+/** 秒 → 「X天X小时X分」 */
+function fmtUptime(sec: number) {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d} 天 ${h} 小时 ${m} 分`;
+  if (h > 0) return `${h} 小时 ${m} 分`;
+  return `${m} 分钟`;
+}
+function fmtDateTime(d: string) {
+  return new Date(d).toLocaleString("zh-CN", { hour12: false });
+}
 
 const roleText = computed(() =>
   auth.user ? ROLE_TEXT[auth.user.prems as Role] ?? auth.user.prems : ""
@@ -33,6 +62,10 @@ function fmtDate(d: string) {
 }
 
 onMounted(async () => {
+  if (auth.isSuperadmin) {
+    loadSys();
+    sysTimer = setInterval(loadSys, 30_000);
+  }
   loading.value = true;
   try {
     const data = await orgApi.myOrgs({ page: 1, pageSize: 100 });
@@ -54,6 +87,60 @@ onMounted(async () => {
   } finally {
     alertsLoading.value = false;
   }
+});
+
+onUnmounted(() => {
+  if (sysTimer) clearInterval(sysTimer);
+});
+
+/** 四块概览面板（依赖 sys 数据，计算属性保证刷新后同步） */
+const sysPanels = computed(() => {
+  if (!sys.value) return [];
+  const { runtime, requests, logins, stats } = sys.value;
+  const mem = runtime.memory;
+  return [
+    {
+      title: "运行环境",
+      icon: Monitor,
+      items: [
+        { label: "Node 版本", value: runtime.nodeVersion },
+        { label: "平台 / CPU", value: `${runtime.platform} × ${runtime.cpuCount}` },
+        { label: "进程内存", value: `RSS ${mem.rssMB} MB · 堆 ${mem.heapUsedMB} MB` },
+        { label: "系统内存", value: `可用 ${mem.freeMB} / ${mem.totalMB} MB` },
+        { label: "负载（1/5/15分钟）", value: runtime.loadavg.join(" / ") },
+      ],
+    },
+    {
+      title: "请求统计（自启动）",
+      icon: DataLine,
+      items: [
+        { label: "总请求数", value: requests.total },
+        { label: "成功（<400）", value: requests.ok },
+        { label: "客户端错误（4xx）", value: requests.clientError },
+        { label: "服务端错误（5xx）", value: requests.serverError, danger: requests.serverError > 0 },
+      ],
+    },
+    {
+      title: "登录统计",
+      icon: User,
+      items: [
+        { label: "本次运行成功", value: logins.success },
+        { label: "本次运行失败", value: logins.failed, danger: logins.failed > 0 },
+        { label: "历史成功（审计累计）", value: stats.loginAudit },
+      ],
+    },
+    {
+      title: "数据统计",
+      icon: OfficeBuilding,
+      items: [
+        { label: "用户（活跃）", value: `${stats.users}（${stats.activeUsers}）` },
+        { label: "组织（活跃）", value: `${stats.orgs}（${stats.activeOrgs}）` },
+        { label: "成员（活跃）", value: `${stats.orgUsers}（${stats.activeOrgUsers}）` },
+        { label: "积分流水（有效）", value: `${stats.pointLogs}（${stats.activePointLogs}）` },
+        { label: "日程 / 审计日志", value: `${stats.schedules} / ${stats.auditLogs}` },
+      ],
+    },
+  ];
 });
 </script>
 
@@ -100,6 +187,35 @@ onMounted(async () => {
         </div>
       </el-col>
     </el-row>
+
+    <!-- 系统状态（仅超管） -->
+    <div v-if="auth.isSuperadmin" class="page-card" style="margin-top: 16px" v-loading="sysLoading">
+      <div class="section-header">
+        <h3 class="section-title"><el-icon style="vertical-align: -2px"><Monitor /></el-icon> 系统状态</h3>
+        <el-button link type="primary" :icon="Refresh" @click="loadSys">刷新</el-button>
+      </div>
+      <template v-if="sys">
+        <div class="sys-uptime">
+          <span class="sys-uptime-value">{{ fmtUptime(sys.runtime.uptimeSec) }}</span>
+          <span class="sys-uptime-label">运行时长 · 自 {{ fmtDateTime(sys.runtime.startedAt) }} 起</span>
+        </div>
+        <el-row :gutter="16">
+          <el-col :xs="24" :sm="12" :lg="6" v-for="panel in sysPanels" :key="panel.title" style="margin-bottom: 12px">
+            <div class="sys-panel">
+              <div class="sys-panel-title">
+                <el-icon><component :is="panel.icon" /></el-icon>
+                {{ panel.title }}
+              </div>
+              <div v-for="it in panel.items" :key="it.label" class="sys-item">
+                <span class="sys-label">{{ it.label }}</span>
+                <span class="sys-value" :class="it.danger ? 'sys-danger' : ''">{{ it.value }}</span>
+              </div>
+            </div>
+          </el-col>
+        </el-row>
+      </template>
+      <el-empty v-else description="暂无数据" :image-size="70" />
+    </div>
 
     <!-- 我的组织 -->
     <div class="page-card" style="margin-top: 16px" v-loading="loading">
@@ -162,6 +278,57 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 16px;
+}
+
+/* 系统状态面板（超管） */
+.sys-uptime {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.sys-uptime-value {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--el-color-primary);
+}
+.sys-uptime-label {
+  color: #909399;
+  font-size: 13px;
+}
+.sys-panel {
+  background: #f8f9fc;
+  border: 1px solid #eef0f5;
+  border-radius: 10px;
+  padding: 12px 14px;
+  height: 100%;
+}
+.sys-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #606266;
+  margin-bottom: 10px;
+}
+.sys-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 3px 0;
+  font-size: 12.5px;
+}
+.sys-label {
+  color: #909399;
+}
+.sys-value {
+  font-weight: 600;
+  color: #303133;
+  text-align: right;
+}
+.sys-danger {
+  color: var(--el-color-danger);
 }
 .section-title {
   margin: 0;

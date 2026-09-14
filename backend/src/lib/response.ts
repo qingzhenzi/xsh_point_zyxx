@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
+import { noteRequest } from "@/lib/metrics";
 
 /** 统一成功响应 */
 export function ok<T>(data: T, status = 200) {
+  noteRequest(status);
   return NextResponse.json({ ok: true, data }, { status });
 }
 
 /** 统一失败响应 */
 export function fail(message: string, status = 400, extra?: Record<string, unknown>) {
+  noteRequest(status);
   return NextResponse.json({ ok: false, error: message, ...extra }, { status });
 }
 

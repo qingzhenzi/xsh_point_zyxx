@@ -474,6 +474,13 @@ console.log("\n── 系统配置 /system ──");
   ok("admin 写 config → 403", byAdmin.status === 403);
   const byAdminGet = await ad("GET", "/system/config");
   ok("admin 读 config → 403", byAdminGet.status === 403);
+
+  // 系统状态总览（仅 superadmin）
+  const statusDenied = await ad("GET", "/system/status");
+  ok("admin 读 /system/status → 403", statusDenied.status === 403);
+  const status = await sa("GET", "/system/status");
+  ok("超管读 /system/status", status.json?.ok === true && status.json.data.runtime.uptimeSec >= 0 && status.json.data.requests.total > 0, JSON.stringify(status.json?.error));
+  ok("状态含运行环境/请求/登录/数据统计", typeof status.json?.data?.runtime?.nodeVersion === "string" && "success" in status.json.data.logins && status.json.data.stats.users >= 1 && "loginAudit" in status.json.data.stats, JSON.stringify(status.json?.data?.stats));
 }
 
 /* ============================ 6.5 流水分析 ============================ */
