@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { Plus, Refresh, View } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
-import { orgApi, type Schedule, type ScheduleChangeRequest, type ScheduleEvent, type TimeSlot } from "@/api";
+import { orgApi, type Schedule, type ScheduleChangeRequest, type ScheduleEvent, type ScheduleSlotInfo, type TimeSlot } from "@/api";
 import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 
 const props = defineProps<{ orgId: string }>();
@@ -81,6 +81,7 @@ const submitting = ref(false);
 const submitRow = ref<Schedule | null>(null);
 const submitForm = reactive({
   targetType: "done" as "done" | "failed",
+  scheduleSlotId: "",
   title: "",
   content: "",
   point: undefined as number | undefined,
@@ -99,9 +100,20 @@ const submitPointLocked = computed(
   () => !!submitActiveTpl.value && submitActiveTpl.value.minPoint == null && submitActiveTpl.value.maxPoint == null
 );
 
+/** 多时段日程 → 提交时需选择时段；单时段/无时段 → 自动绑定不显示 */
+const submitSlotChoices = computed(() => (submitRow.value?.slots ?? []).length > 1 ? (submitRow.value?.slots ?? []) : []);
+/** 已发过奖励/负奖励的时段（按主张类型提示，仍可选——审核端防重） */
+const slotIssuedText = (s: ScheduleSlotInfo) => {
+  const parts: string[] = [];
+  if (s.rewardIssuedAt) parts.push("奖励已发");
+  if (s.punishIssuedAt) parts.push("负奖励已发");
+  return parts.length ? `（${parts.join("、")}）` : "";
+};
+
 function openSubmit(row: Schedule) {
   submitRow.value = row;
   submitForm.targetType = "done";
+  submitForm.scheduleSlotId = "";
   submitForm.title = "";
   submitForm.content = "";
   submitForm.point = undefined;
@@ -122,6 +134,7 @@ function collectFiles(): File[] {
 
 async function submitRequest() {
   if (!submitRow.value) return;
+  if (submitSlotChoices.value.length && !submitForm.scheduleSlotId) return ElMessage.warning("该日程包含多个时段，请选择本次申请对应的时段");
   const files = collectFiles();
   submitting.value = true;
   try {
@@ -129,6 +142,7 @@ async function submitRequest() {
       submitRow.value.id,
       {
         targetType: submitForm.targetType,
+        ...(submitForm.scheduleSlotId && { scheduleSlotId: submitForm.scheduleSlotId }),
         title: submitForm.title || undefined,
         content: submitForm.content || undefined,
         ...(submitForm.point != null && { point: submitForm.point }),
@@ -218,8 +232,13 @@ onMounted(load);
             <div v-if="row.content" class="row-sub">{{ row.content }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="时段" width="130">
-          <template #default="{ row }"><span class="td-muted">{{ row.timeSlot?.name ?? "-" }}</span></template>
+        <el-table-column label="时段" min-width="140">
+          <template #default="{ row }">
+            <template v-if="(row.slots ?? []).length > 1">
+              <el-tag v-for="s in row.slots" :key="s.id" size="small" effect="plain" style="margin: 1px 4px 1px 0">{{ s.timeSlot?.name ?? s.timeSlotId }}</el-tag>
+            </template>
+            <span v-else class="td-muted">{{ row.timeSlot?.name ?? "-" }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="创建时间" width="165">
           <template #default="{ row }"><span class="td-muted">{{ fmtTime(row.createdAt) }}</span></template>
@@ -283,6 +302,17 @@ onMounted(load);
             <el-radio-button value="failed">未完成</el-radio-button>
           </el-radio-group>
         </el-form-item>
+        <el-form-item v-if="submitSlotChoices.length" label="时段" required>
+          <el-select v-model="submitForm.scheduleSlotId" placeholder="选择本次申请对应的时段" style="width: 100%">
+            <el-option
+              v-for="s in submitSlotChoices"
+              :key="s.id"
+              :label="`${s.timeSlot?.name ?? s.timeSlotId}${slotIssuedText(s)}`"
+              :value="s.id"
+            />
+          </el-select>
+          <div class="field-hint">每个时段的奖励/负奖励各限发放一次；已发过的时段再次申请将无法重复发放</div>
+        </el-form-item>
         <el-form-item label="标题">
           <el-input v-model="submitForm.title" maxlength="100" placeholder="一句话说明（选填）" />
         </el-form-item>
@@ -329,7 +359,19 @@ onMounted(load);
               <el-tag v-if="isExpired(detail)" size="small" type="danger" effect="light" style="margin-left: 6px">已过期</el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="内容"><span :class="detail.content ? '' : 'td-muted'">{{ detail.content || "（无）" }}</span></el-descriptions-item>
-            <el-descriptions-item label="时段">{{ detail.timeSlot ? slotLabel(detail.timeSlot as TimeSlot) : "-" }}</el-descriptions-item>
+            <el-descriptions-item label="时段">
+              <template v-if="(detail.slots ?? []).length > 1">
+                <el-tag
+                  v-for="s in detail.slots"
+                  :key="s.id"
+                  size="small"
+                  :type="s.rewardIssuedAt ? 'success' : s.punishIssuedAt ? 'danger' : 'info'"
+                  effect="plain"
+                  style="margin-right: 4px"
+                >{{ s.timeSlot?.name ?? s.timeSlotId }}{{ s.rewardIssuedAt ? " ✓奖" : "" }}{{ s.punishIssuedAt ? " ✗负" : "" }}</el-tag>
+              </template>
+              <template v-else>{{ detail.timeSlot ? slotLabel(detail.timeSlot as TimeSlot) : "-" }}</template>
+            </el-descriptions-item>
             <el-descriptions-item label="完成奖励">{{ detail.pointTemplate ? `${detail.pointTemplate.name}（${detail.pointTemplate.point}分）` : "-" }}</el-descriptions-item>
             <el-descriptions-item label="过期时间">{{ fmtTime(detail.expireTime) }}</el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ fmtTime(detail.createdAt) }}</el-descriptions-item>

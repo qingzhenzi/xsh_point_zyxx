@@ -41,6 +41,7 @@ export async function GET(req: Request) {
       prisma.schedule.findMany({
         where,
         include: {
+          slots: { orderBy: { createdAt: "asc" }, include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } },
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
           failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },

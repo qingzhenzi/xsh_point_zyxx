@@ -5,7 +5,7 @@ import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
-import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude } from "@/lib/task";
+import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude, mergeTaskSlotIds, dedupeTaskTargets } from "@/lib/task";
 
 /** 定时任务列表（active=false 查归档） */
 export async function GET(req: Request) {
@@ -72,6 +72,21 @@ export async function POST(req: Request) {
           },
           new Date()
         ),
+        ...(data.actionType === "schedule" && mergeTaskSlotIds(data).length && {
+          slots: { create: mergeTaskSlotIds(data).map((timeSlotId) => ({ timeSlotId })) },
+        }),
+        ...(dedupeTaskTargets(data).length && {
+          targets: {
+            create: dedupeTaskTargets(data).map((t) => ({
+              kind: t.kind,
+              orgMemberId: t.kind === "member" ? t.orgMemberId ?? null : null,
+              groupId: t.kind === "group" ? t.groupId ?? null : null,
+              workTemplateId: t.workTemplateId || null,
+              pointTemplateId: t.pointTemplateId || null,
+              failPointTemplateId: t.failPointTemplateId || null,
+            })),
+          },
+        }),
       },
       include: { ...taskInclude, _count: { select: { runs: true } } },
     });

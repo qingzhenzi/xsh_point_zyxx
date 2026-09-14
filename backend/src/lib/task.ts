@@ -20,14 +20,31 @@ export const taskSchema = z.object({
   onceAt: z.string().nullish(),
   /** schedule 创建日程 / point 发放积分 */
   actionType: z.enum(["schedule", "point"]),
-  /** user 指定成员 / group 指定组（展开）/ all 全体 active 成员 */
-  targetType: z.enum(["user", "group", "all"]),
+  /** 旧单目标（兼容）：user 指定成员 / group 指定组（展开）/ all 全体 active 成员；与 targets 二选一 */
+  targetType: z.enum(["user", "group", "all"]).nullish(),
   targetUserId: z.string().nullish(),
   targetGroupId: z.string().nullish(),
+  /** 多目标池：固定成员 + 动态组混合（组执行时展开）；kind=member 时 orgMemberId 必填，kind=group 时 groupId 必填 */
+  targets: z
+    .array(
+      z.object({
+        kind: z.enum(["member", "group"]),
+        orgMemberId: z.string().nullish(),
+        groupId: z.string().nullish(),
+        /** 逐目标模板覆盖（空 = 跟随任务全局） */
+        workTemplateId: z.string().nullish(),
+        pointTemplateId: z.string().nullish(),
+        failPointTemplateId: z.string().nullish(),
+      })
+    )
+    .nullish(),
   // ---- 建日程内容（actionType=schedule）----
   title: z.string().trim().max(100).nullish(),
   content: z.string().trim().max(2000).nullish(),
+  /** 主时段（兼容单时段；与 timeSlotIds 合并去重） */
   timeSlotId: z.string().nullish(),
+  /** 多时段：生成日程包含多个时段，每时段独立发奖励/负奖励各一次 */
+  timeSlotIds: z.array(z.string()).nullish(),
   workTemplateId: z.string().nullish(),
   pointTemplateId: z.string().nullish(),
   failPointTemplateId: z.string().nullish(),
@@ -52,34 +69,80 @@ export function validateTaskTriggerAction(data: TaskInput): string | null {
     if (data.dayOfMonth == null) return "请选择日期";
   }
   if (data.actionType === "schedule" && !data.title) return "请填写生成的日程标题";
-  if (data.actionType === "point" && !data.pointTemplateId) return "请选择积分模板";
-  if (data.targetType === "user" && !data.targetUserId) return "请选择目标成员";
-  if (data.targetType === "group" && !data.targetGroupId) return "请选择目标组";
+  if (data.actionType === "point") {
+    const hasOverride = !!data.targets?.some((t) => t.pointTemplateId);
+    if (!data.pointTemplateId && !hasOverride) return "请选择积分模板";
+  }
+  if (data.targets?.length) {
+    for (const t of data.targets) {
+      if (t.kind === "member" && !t.orgMemberId) return "多选池中存在未指定成员的目标";
+      if (t.kind === "group" && !t.groupId) return "多选池中存在未指定组的目标";
+    }
+  } else if (!data.targetType) {
+    return "请选择目标成员/组或全体";
+  } else {
+    if (data.targetType === "user" && !data.targetUserId) return "请选择目标成员";
+    if (data.targetType === "group" && !data.targetGroupId) return "请选择目标组";
+  }
   return null;
 }
 
 /** 校验任务目标与引用归属，返回错误文案或 null */
 export async function validateTaskRefs(orgId: string, data: TaskInput): Promise<string | null> {
-  if (data.targetType === "user" && data.targetUserId) {
-    const u = await prisma.orgMember.findFirst({ where: { id: data.targetUserId, orgId } });
-    if (!u) return "目标成员不存在";
-    if (!u.active) return "目标成员已归档";
+  if (data.targets?.length) {
+    const memberIds = data.targets.filter((t) => t.kind === "member" && t.orgMemberId).map((t) => t.orgMemberId!);
+    if (memberIds.length) {
+      const found = await prisma.orgMember.findMany({ where: { id: { in: memberIds }, orgId }, select: { id: true, active: true } });
+      if (found.length !== memberIds.length) return "目标成员不存在";
+      if (found.some((u) => !u.active)) return "目标成员已归档";
+    }
+    const groupIds = data.targets.filter((t) => t.kind === "group" && t.groupId).map((t) => t.groupId!);
+    if (groupIds.length) {
+      const found = await prisma.groupPreset.count({ where: { id: { in: groupIds }, orgId } });
+      if (found !== groupIds.length) return "目标组不存在";
+    }
+    // 逐目标模板覆盖校验
+    const workOv = [...new Set(data.targets.filter((t) => t.workTemplateId).map((t) => t.workTemplateId!))];
+    const pointOv = [...new Set(data.targets.flatMap((t) => [t.pointTemplateId, t.failPointTemplateId].filter(Boolean) as string[]))];
+    if (workOv.length) {
+      const cnt = await prisma.workTemplate.count({ where: { id: { in: workOv }, orgId } });
+      if (cnt !== workOv.length) return "覆盖工作模板不存在";
+    }
+    if (pointOv.length) {
+      const cnt = await prisma.pointTemplate.count({ where: { id: { in: pointOv }, orgId } });
+      if (cnt !== pointOv.length) return "覆盖积分模板不存在";
+    }
+  } else {
+    if (data.targetType === "user" && data.targetUserId) {
+      const u = await prisma.orgMember.findFirst({ where: { id: data.targetUserId, orgId } });
+      if (!u) return "目标成员不存在";
+      if (!u.active) return "目标成员已归档";
+    }
+    if (data.targetType === "group" && data.targetGroupId) {
+      const g = await prisma.groupPreset.findFirst({ where: { id: data.targetGroupId, orgId } });
+      if (!g) return "目标组不存在";
+    }
   }
-  if (data.targetType === "group" && data.targetGroupId) {
-    const g = await prisma.groupPreset.findFirst({ where: { id: data.targetGroupId, orgId } });
-    if (!g) return "目标组不存在";
+  // 多时段校验（含单个 timeSlotId 兼容）
+  const slotIds = [...new Set([...(data.timeSlotIds ?? []), ...(data.timeSlotId ? [data.timeSlotId] : [])].filter(Boolean))];
+  if (slotIds.length) {
+    const slots = await prisma.timeSlot.findMany({ where: { id: { in: slotIds }, orgId } });
+    if (slots.length !== slotIds.length) return "时段不存在";
+    if (slots.some((s) => !s.active)) return "所选时段已归档";
   }
   return validateScheduleRefs(orgId, {
-    timeSlotId: data.timeSlotId,
     workTemplateId: data.workTemplateId,
     pointTemplateId: data.pointTemplateId,
     failPointTemplateId: data.failPointTemplateId,
   });
 }
 
-/** 由校验后的输入组装落库字段（触发无关字段置空） */
+/** 由校验后的输入组装落库字段（触发无关字段置空）；多目标池时 targetType 存聚合值（user/group/mixed）供列表展示 */
 export function buildTaskData(data: TaskInput, orgId: string) {
   const onceAt = data.triggerType === "once" && data.onceAt ? new Date(data.onceAt) : null;
+  const useTargets = !!data.targets?.length;
+  const hasMember = useTargets && data.targets!.some((t) => t.kind === "member");
+  const hasGroup = useTargets && data.targets!.some((t) => t.kind === "group");
   return {
     orgId,
     name: data.name,
@@ -90,12 +153,16 @@ export function buildTaskData(data: TaskInput, orgId: string) {
     month: data.triggerType === "yearly" ? data.month ?? null : null,
     onceAt,
     actionType: data.actionType,
-    targetType: data.targetType,
-    targetUserId: data.targetType === "user" ? data.targetUserId ?? null : null,
-    targetGroupId: data.targetType === "group" ? data.targetGroupId ?? null : null,
+    targetType: useTargets ? (hasMember && hasGroup ? "mixed" : hasGroup ? "group" : "user") : data.targetType ?? "user",
+    targetUserId: useTargets ? null : data.targetType === "user" ? data.targetUserId ?? null : null,
+    targetGroupId: useTargets ? null : data.targetType === "group" ? data.targetGroupId ?? null : null,
     title: data.actionType === "schedule" ? data.title ?? null : null,
     content: data.actionType === "schedule" ? data.content ?? null : null,
-    timeSlotId: data.actionType === "schedule" ? data.timeSlotId ?? null : null,
+    // 主时段 = 多时段合并去重后的第一个（兼容旧展示字段）
+    timeSlotId:
+      data.actionType === "schedule"
+        ? ([...new Set([...(data.timeSlotIds ?? []), ...(data.timeSlotId ? [data.timeSlotId] : [])].filter(Boolean))][0] ?? null)
+        : null,
     workTemplateId: data.actionType === "schedule" ? data.workTemplateId ?? null : null,
     pointTemplateId: data.pointTemplateId ?? null,
     failPointTemplateId: data.actionType === "schedule" ? data.failPointTemplateId ?? null : null,
@@ -107,8 +174,33 @@ export function buildTaskData(data: TaskInput, orgId: string) {
 export const taskInclude = {
   targetUser: { select: { id: true, name: true } },
   targetGroup: { select: { id: true, name: true } },
+  targets: {
+    orderBy: { createdAt: "asc" as const },
+    include: {
+      orgMember: { select: { id: true, name: true, active: true } },
+      group: { select: { id: true, name: true } },
+    },
+  },
   timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+  slots: { orderBy: { createdAt: "asc" as const }, include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } },
   workTemplate: { select: { id: true, name: true } },
   pointTemplate: { select: { id: true, name: true, point: true } },
   failPointTemplate: { select: { id: true, name: true, point: true } },
 };
+
+/** 任务时段去重合并（主时段 = 第一个） */
+export function mergeTaskSlotIds(data: TaskInput): string[] {
+  return [...new Set([...(data.timeSlotIds ?? []), ...(data.timeSlotId ? [data.timeSlotId] : [])].filter(Boolean))];
+}
+
+/** 多目标池去重（同 kind 同 id 只保留首个） */
+export function dedupeTaskTargets(data: TaskInput) {
+  const seen = new Set<string>();
+  return (data.targets ?? []).filter((t) => {
+    const key = `${t.kind}:${t.kind === "member" ? t.orgMemberId : t.groupId}`;
+    if (!t.orgMemberId && !t.groupId) return false;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

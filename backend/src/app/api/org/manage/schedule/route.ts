@@ -5,7 +5,7 @@ import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
-import { createSchedulesWithEvents, resolveTargetOrgMemberIds, validateScheduleRefs, attachOpenRequestState } from "@/lib/schedule";
+import { createSchedulesWithEvents, resolveTargetOrgMemberIds, validateScheduleRefs, validateScheduleSlots, attachOpenRequestState } from "@/lib/schedule";
 
 /**
  * 日程列表（管理端，分页）
@@ -36,7 +36,8 @@ export async function GET(req: Request) {
       ...(status && status !== "all" ? { status } : {}),
       ...(expiredOnly ? { status: "pending" as const, expireTime: { lte: new Date() } } : {}),
       ...(orgMemberId ? { orgMemberId } : {}),
-      ...(timeSlotId ? { timeSlotId } : {}),
+      // 单时段（旧数据）与多时段（slots 子表）都纳入筛选
+      ...(timeSlotId ? { OR: [{ timeSlotId }, { slots: { some: { timeSlotId } } }] } : {}),
       ...(q ? { OR: [{ title: { contains: q } }, { content: { contains: q } }] } : {}),
     };
     const { page, pageSize, skip, take } = getPagination(searchParams);
@@ -47,6 +48,7 @@ export async function GET(req: Request) {
         include: {
           orgMember: { select: { id: true, name: true, active: true } },
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+          slots: { orderBy: { createdAt: "asc" }, include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } },
           pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
           failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
           _count: { select: { changeRequests: { where: { status: "open", active: true } } } },
@@ -67,10 +69,26 @@ const createSchema = z.object({
   orgId: z.string().min(1),
   title: z.string().trim().min(1, "请输入日程标题").max(100),
   content: z.string().trim().max(2000).nullish(),
+  /** 主时段（兼容单时段客户端；与 timeSlotIds 合并去重） */
   timeSlotId: z.string().nullish(),
+  /** 多时段：一条日程可含多个时段，每时段独立发奖励/负奖励各一次 */
+  timeSlotIds: z.array(z.string()).nullish(),
   /** 目标成员与组二选一；组会展开为组内 active 成员每人一条 */
   orgMemberId: z.string().nullish(),
+  /** 多选池：批量目标成员（优先于 orgMemberId/groupId；前端组展开后逐成员提交） */
+  orgMemberIds: z.array(z.string()).nullish(),
   groupId: z.string().nullish(),
+  /** 逐成员模板覆盖（key = orgMemberId；空 = 跟随全局） */
+  memberOverrides: z
+    .record(
+      z.string(),
+      z.object({
+        workTemplateId: z.string().nullish(),
+        pointTemplateId: z.string().nullish(),
+        failPointTemplateId: z.string().nullish(),
+      })
+    )
+    .nullish(),
   workTemplateId: z.string().nullish(),
   pointTemplateId: z.string().nullish(),
   failPointTemplateId: z.string().nullish(),
@@ -86,14 +104,42 @@ export async function POST(req: Request) {
     const parsed = createSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, title, content, timeSlotId, orgMemberId, groupId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime } = parsed.data;
+    const { orgId, title, content, timeSlotId, timeSlotIds, orgMemberId, orgMemberIds, groupId, memberOverrides, workTemplateId, pointTemplateId, failPointTemplateId, expireTime } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, ["org.schedule.submit", "org.schedule.manage"]);
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
-    if (!orgMemberId && !groupId) return fail("请选择目标成员或组", 400);
-    if (orgMemberId && groupId) return fail("目标成员与组只能二选一", 400);
+    if (!orgMemberId && !groupId && !orgMemberIds?.length) return fail("请选择目标成员或组", 400);
 
-    const refError = await validateScheduleRefs(orgId, { timeSlotId, workTemplateId, pointTemplateId, failPointTemplateId });
+    // 多时段合并去重（主时段 = 第一个）；同时兼容单个 timeSlotId
+    const slotCheck = await validateScheduleSlots(orgId, [...(timeSlotIds ?? []), ...(timeSlotId ? [timeSlotId] : [])]);
+    if (slotCheck.error) return fail(slotCheck.error, 400);
+    const mainTimeSlotId = slotCheck.mainTimeSlotId;
+
+    const refError = await validateScheduleRefs(orgId, { workTemplateId, pointTemplateId, failPointTemplateId });
     if (refError) return fail(refError, 400);
+
+    // 逐成员模板覆盖：模板归属校验 + 归一化（空串→null）
+    const overrides: Record<string, { workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null }> = {};
+    if (memberOverrides) {
+      const tplIds = [...new Set(Object.values(memberOverrides).flatMap((o) => [o.workTemplateId, o.pointTemplateId, o.failPointTemplateId].filter(Boolean) as string[]))];
+      if (tplIds.length) {
+        const workIds = [...new Set(Object.values(memberOverrides).map((o) => o.workTemplateId).filter(Boolean) as string[])];
+        const [works, pts] = await Promise.all([
+          prisma.workTemplate.count({ where: { id: { in: workIds }, orgId } }),
+          prisma.pointTemplate.count({ where: { id: { in: tplIds }, orgId } }),
+        ]);
+        if (works !== workIds.length) return fail("覆盖工作模板不存在", 400);
+        if (pts !== tplIds.length) return fail("覆盖积分模板不存在", 400);
+      }
+      for (const [k, v] of Object.entries(memberOverrides)) {
+        if (v.workTemplateId || v.pointTemplateId || v.failPointTemplateId) {
+          overrides[k] = {
+            workTemplateId: v.workTemplateId || null,
+            pointTemplateId: v.pointTemplateId || null,
+            failPointTemplateId: v.failPointTemplateId || null,
+          };
+        }
+      }
+    }
 
     let expire: Date | null = null;
     if (expireTime) {
@@ -101,22 +147,29 @@ export async function POST(req: Request) {
       if (isNaN(expire.getTime())) return fail("过期时间格式无效", 400);
     }
 
-    let orgMemberIds: string[];
-    if (orgMemberId) {
+    let targetIds: string[];
+    if (orgMemberIds?.length) {
+      // 多选池：批量校验成员归属与启用状态
+      const found = await prisma.orgMember.findMany({ where: { id: { in: [...new Set(orgMemberIds)] }, orgId }, select: { id: true, active: true } });
+      if (found.length !== new Set(orgMemberIds).size) return fail("部分目标成员不存在", 404);
+      if (found.some((u) => !u.active)) return fail("部分目标成员已归档", 400);
+      targetIds = found.map((u) => u.id);
+    } else if (orgMemberId) {
       const u = await prisma.orgMember.findFirst({ where: { id: orgMemberId, orgId } });
       if (!u) return fail("目标成员不存在", 404);
       if (!u.active) return fail("目标成员已归档", 400);
-      orgMemberIds = [u.id];
+      targetIds = [u.id];
     } else {
-      orgMemberIds = await resolveTargetOrgMemberIds(orgId, "group", null, groupId);
-      if (!orgMemberIds.length) return fail("该组暂无启用中的成员", 400);
+      targetIds = await resolveTargetOrgMemberIds(orgId, "group", null, groupId);
+      if (!targetIds.length) return fail("该组暂无启用中的成员", 400);
     }
 
     const ids = await prisma.$transaction((tx) =>
       createSchedulesWithEvents(tx, {
         orgId,
-        orgMemberIds,
-        content: { title: title.trim(), content, timeSlotId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime: expire },
+        orgMemberIds: targetIds,
+        content: { title: title.trim(), content, timeSlotIds: slotCheck.uniqueIds, workTemplateId, pointTemplateId, failPointTemplateId, expireTime: expire },
+        memberOverrides: overrides,
         eventType: "create",
         operatorUserId: auth.user.id,
         operatorName: auth.user.name,
@@ -127,6 +180,7 @@ export async function POST(req: Request) {
       include: {
         orgMember: { select: { id: true, name: true, active: true } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+        slots: { orderBy: { createdAt: "asc" }, include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } },
         pointTemplate: { select: { id: true, name: true, point: true } },
         failPointTemplate: { select: { id: true, name: true, point: true } },
       },

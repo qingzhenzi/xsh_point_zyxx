@@ -127,6 +127,7 @@ model OrgMember {
   groupMembers GroupMember[]
   schedules     Schedule[]
   scheduledTasks ScheduledTask[] @relation("taskTargetUser")
+  taskTargets   ScheduledTaskTarget[]
 
   @@unique([orgId, userId])
   @@map("org_member")
@@ -182,6 +183,7 @@ model GroupPreset {
   org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
   groupMembers GroupMember[]
   scheduledTasks ScheduledTask[]
+  taskTargets    ScheduledTaskTarget[]
 
   @@map("group_preset")
 }
@@ -305,6 +307,8 @@ model TimeSlot {
   pointLogs PointLog[]
   schedules      Schedule[]
   scheduledTasks ScheduledTask[]
+  scheduleSlots  ScheduleSlot[]
+  taskSlots      ScheduledTaskSlot[]
 
   @@map("time_slot")
 }
@@ -342,11 +346,69 @@ model Schedule {
   failPointTemplate   PointTemplate? @relation("scheduleFailPointTemplate", fields: [failPointTemplateId], references: [id], onDelete: SetNull)
 
   events         ScheduleEvent[]
+  slots          ScheduleSlot[]
   changeRequests ScheduleChangeRequest[]
 
   @@index([orgId, status])
   @@index([orgMemberId])
   @@map("schedule")
+}
+
+// ===== 日程时段（一条日程可含多个时段；每时段独立发奖励/负奖励各一次） =====
+model ScheduleSlot {
+  id             String    @id @default(cuid())
+  orgId          String    @map("org_id")
+  scheduleId     String    @map("schedule_id")
+  timeSlotId     String    @map("time_slot_id")
+  /// 该时段已发放奖励分的时间（每时段一次；空 = 未发）
+  rewardIssuedAt DateTime? @map("reward_issued_at")
+  /// 该时段已发放负奖励分的时间（每时段一次；空 = 未发）
+  punishIssuedAt DateTime? @map("punish_issued_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  schedule Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  timeSlot TimeSlot @relation(fields: [timeSlotId], references: [id], onDelete: Cascade)
+  requestEvents ScheduleChangeEvent[]
+
+  @@unique([scheduleId, timeSlotId])
+  @@map("schedule_slot")
+}
+
+// ===== 任务时段（定时任务可配置多个时段，生成日程时展开为日程时段） =====
+model ScheduledTaskSlot {
+  id         String   @id @default(cuid())
+  taskId     String   @map("task_id")
+  timeSlotId String   @map("time_slot_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  task     ScheduledTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  timeSlot TimeSlot      @relation(fields: [timeSlotId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, timeSlotId])
+  @@map("scheduled_task_slot")
+}
+
+// ===== 任务目标（定时任务可多选成员 + 组混合；组为动态节点，执行时展开组内 active 成员） =====
+model ScheduledTaskTarget {
+  id          String  @id @default(cuid())
+  taskId      String  @map("task_id")
+  /// "member" 固定成员 / "group" 动态组（执行时展开）
+  kind        String
+  orgMemberId String? @map("org_member_id")
+  groupId     String? @map("group_id")
+  /// 逐目标模板覆盖（空 = 跟随任务全局配置）
+  workTemplateId      String? @map("work_template_id")
+  pointTemplateId     String? @map("point_template_id")
+  failPointTemplateId String? @map("fail_point_template_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  task      ScheduledTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  orgMember OrgMember?    @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
+  group     GroupPreset?  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@map("scheduled_task_target")
 }
 
 // ===== 日程事件表（变更快照：创建为基础 pending 事件，之后每次修改/状态变更追加一条） =====
@@ -371,6 +433,8 @@ model ScheduleEvent {
   statusNote          String?   @map("status_note")
   /// 展示快照（成员/时段/模板名，审计不受后续改名影响）
   snapshot            Json?
+  /// 时段快照（多时段日程；[{timeSlotId,name}]，写入时快照）
+  slots               Json?
   /// 操作人（定时任务生成时为空，operatorName = "系统"）
   operatorUserId      String?   @map("operator_user_id")
   operatorName        String?
@@ -408,6 +472,8 @@ model ScheduleChangeEvent {
   id              String   @id @default(cuid())
   orgId           String   @map("org_id")
   requestId       String   @map("request_id")
+  /// 申请针对的日程时段（多时段日程提交时选择；空 = 不指定时段）
+  scheduleSlotId   String?  @map("schedule_slot_id")
   /// 申请人主张（put_active）：done 完成 / failed 失败
   putActive       String   @map("put_active")
   /// 审核结论（get_active）：done 通过 / failed 驳回（保持开放）/ close 关闭；空 = 待审核
@@ -431,6 +497,7 @@ model ScheduleChangeEvent {
   updatedAt       DateTime @updatedAt @map("updated_at")
 
   request     ScheduleChangeRequest           @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  scheduleSlot ScheduleSlot?                   @relation(fields: [scheduleSlotId], references: [id], onDelete: SetNull)
   attachments ScheduleChangeEventAttachment[]
 
   @@index([requestId])
@@ -502,6 +569,8 @@ model ScheduledTask {
   failPointTemplate   PointTemplate? @relation("taskFailPointTemplate", fields: [failPointTemplateId], references: [id], onDelete: SetNull)
 
   runs ScheduledTaskRun[]
+  slots ScheduledTaskSlot[]
+  targets ScheduledTaskTarget[]
 
   @@index([nextRunAt])
   @@index([orgId])

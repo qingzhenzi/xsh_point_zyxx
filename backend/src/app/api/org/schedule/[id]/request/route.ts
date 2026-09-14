@@ -10,6 +10,8 @@ import { assertOrgActive } from "@/lib/org";
 const submitSchema = z.object({
   /** 申请人主张：done 完成 / failed 失败 */
   targetType: z.enum(["done", "failed"]),
+  /** 申请针对的日程时段（多时段日程必选；每时段奖励/负奖励各限一次） */
+  scheduleSlotId: z.string().optional(),
   /** 状态说明（展示标题） */
   title: z.string().trim().max(100).optional(),
   content: z.string().trim().max(2000).optional(),
@@ -54,6 +56,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       include: {
         pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
         failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
+        slots: { orderBy: { createdAt: "asc" } },
       },
     });
     if (!schedule) return fail("日程不存在", 404);
@@ -83,6 +86,24 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       }
     }
 
+    // 多时段：必须指定时段，且每时段奖励/负奖励各限一次
+    const slot = parsed.data.scheduleSlotId
+      ? schedule.slots.find((s) => s.id === parsed.data.scheduleSlotId)
+      : null;
+    if (parsed.data.scheduleSlotId && !slot) return fail("所选时段不属于该日程", 400);
+    if (!parsed.data.scheduleSlotId && schedule.slots.length > 1) {
+      return fail("该日程包含多个时段，请选择要申请的时段", 400);
+    }
+    const targetSlot = slot ?? schedule.slots[0] ?? null;
+    if (targetSlot) {
+      if (targetType === "done" && targetSlot.rewardIssuedAt) {
+        return fail("该时段已发放过奖励分，不可重复申请", 400);
+      }
+      if (targetType === "failed" && targetSlot.punishIssuedAt) {
+        return fail("该时段已发放过负奖励分，不可重复申请", 400);
+      }
+    }
+
     // 受理中的申请：存在则追加事件；但有未审核提交时拒绝（避免重复提交刷屏）
     const openRequest = await prisma.scheduleChangeRequest.findFirst({
       where: { scheduleId: id, status: "open", active: true },
@@ -106,6 +127,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           orgId: schedule.orgId,
           requestId: req0.id,
           putActive: targetType,
+          ...(targetSlot && { scheduleSlotId: targetSlot.id }),
           title: title ?? null,
           content: content ?? null,
           point: point ?? null,
@@ -151,7 +173,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       action: "submit",
       targetType: "日程申请",
       targetId: request.id,
-      detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, point: parsed.data.point ?? null, attachments: attachments.length }),
+      detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, scheduleSlotId: parsed.data.scheduleSlotId ?? null, point: parsed.data.point ?? null, attachments: attachments.length }),
     });
     const full = await prisma.scheduleChangeRequest.findUnique({
       where: { id: request.id },

@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
-import { createSchedulesWithEvents, issueTemplatePoints, resolveTargetOrgMemberIds } from "./schedule";
+import { createSchedulesWithEvents, issueTemplatePoints, resolveTaskTargets } from "./schedule";
 import { recordAudit, SYSTEM_OPERATOR } from "./audit";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
@@ -99,6 +99,10 @@ async function executeTask(
     id: string; orgId: string; name: string; actionType: string; targetType: string;
     targetUserId?: string | null; targetGroupId?: string | null;
     title?: string | null; content?: string | null; timeSlotId?: string | null;
+    /** 任务多时段（子表，创建日程时展开） */
+    slotIds?: string[];
+    /** 任务多目标池（子表行，kind: member|group + 逐目标模板覆盖） */
+    targets?: unknown;
     workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null;
     expireHours?: number | null;
   },
@@ -107,7 +111,13 @@ async function executeTask(
   operator?: { id?: string | null; name?: string | null } | null
 ): Promise<{ result: "success" | "error"; detail: Record<string, unknown> }> {
   try {
-    const orgMemberIds = await resolveTargetOrgMemberIds(task.orgId, task.targetType, task.targetUserId, task.targetGroupId);
+    // 多目标池（成员+动态组混合）→ 成员列表 + 逐成员模板覆盖；空则回落旧单目标字段
+    const { orgMemberIds, overrides } = await resolveTaskTargets(task.orgId, {
+      targetType: task.targetType,
+      targetUserId: task.targetUserId,
+      targetGroupId: task.targetGroupId,
+      targets: task.targets as Parameters<typeof resolveTaskTargets>[1]["targets"],
+    });
     if (!orgMemberIds.length) return { result: "error", detail: { error: "目标成员为空（成员/组不存在或均已归档）" } };
 
     if (task.actionType === "schedule") {
@@ -121,12 +131,13 @@ async function executeTask(
           content: {
             title: task.title!,
             content: task.content,
-            timeSlotId: task.timeSlotId,
+            timeSlotIds: task.slotIds?.length ? task.slotIds : task.timeSlotId ? [task.timeSlotId] : [],
             workTemplateId: task.workTemplateId,
             pointTemplateId: task.pointTemplateId,
             failPointTemplateId: task.failPointTemplateId,
             expireTime,
           },
+          memberOverrides: overrides,
           eventType: "task",
           operatorName: "系统",
         })
@@ -135,16 +146,23 @@ async function executeTask(
     }
 
     // actionType === "point"：逐人发放（单人失败不影响其他人，失败明细写入记录）
-    if (!task.pointTemplateId) return { result: "error", detail: { error: "任务缺少积分模板" } };
+    if (!task.pointTemplateId && !Object.values(overrides).some((o) => o.pointTemplateId)) {
+      return { result: "error", detail: { error: "任务缺少积分模板" } };
+    }
     let issued = 0;
     const errors: string[] = [];
     for (const orgMemberId of orgMemberIds) {
+      const tplId = overrides[orgMemberId]?.pointTemplateId || task.pointTemplateId!;
+      if (!tplId) {
+        errors.push("该成员未配置积分模板（全局未配置且无覆盖）");
+        continue;
+      }
       try {
         await prisma.$transaction((tx) =>
           issueTemplatePoints(tx, {
             orgId: task.orgId,
             orgMemberId,
-            templateId: task.pointTemplateId!,
+            templateId: tplId,
             note: `定时任务：${task.name}`,
             operator: operator ?? { id: null, name: "系统" },
           })
@@ -173,6 +191,7 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
     where: { active: true, nextRunAt: { not: null, lte: now } },
     orderBy: { nextRunAt: "asc" },
     take: limit,
+    include: { slots: { select: { timeSlotId: true } }, targets: true },
   });
   if (due.length) console.log(`[scheduler] 到期任务 ${due.length} 个`);
   let ran = 0;
@@ -185,7 +204,7 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
     });
     if (!claimed.count) continue; // 已被其他实例认领
     ran++;
-    const { result, detail } = await executeTask(task, scheduledAt);
+    const { result, detail } = await executeTask({ ...task, slotIds: task.slots.map((s) => s.timeSlotId) }, scheduledAt);
     const run = await prisma.scheduledTaskRun.create({
       data: {
         orgId: task.orgId,
@@ -213,10 +232,13 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
 
 /** 手动立即执行一次（管理端测试/重试用），执行后滚动下一次触发时间 */
 export async function runTaskNow(taskId: string, operator?: { id?: string | null; name?: string | null } | null) {
-  const task = await prisma.scheduledTask.findUnique({ where: { id: taskId } });
+  const task = await prisma.scheduledTask.findUnique({
+    where: { id: taskId },
+    include: { slots: { select: { timeSlotId: true } }, targets: true },
+  });
   if (!task) throw new Error("任务不存在");
   const now = new Date();
-  const { result, detail } = await executeTask(task, now, operator);
+  const { result, detail } = await executeTask({ ...task, slotIds: task.slots.map((s) => s.timeSlotId) }, now, operator);
   const next = computeNextRun(task, new Date(now.getTime() + 1000));
   const [run] = await prisma.$transaction([
     prisma.scheduledTaskRun.create({

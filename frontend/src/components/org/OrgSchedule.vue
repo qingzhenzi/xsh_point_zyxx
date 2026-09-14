@@ -4,6 +4,7 @@ import { Plus, Refresh, View } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { orgApi, type GroupPreset, type PointTemplate, type Schedule, type ScheduleChangeRequest, type ScheduleEvent, type TimeSlot, type WorkTemplate } from "@/api";
 import MemberSelect from "./MemberSelect.vue";
+import MemberPoolSelect, { type PoolItem } from "./MemberPoolSelect.vue";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -159,13 +160,11 @@ function slotLabel(s: TimeSlot) {
 /* ---------- 创建日程 ---------- */
 const createVisible = ref(false);
 const creating = ref(false);
+const createPool = ref<PoolItem[]>([]);
 const createForm = reactive({
   title: "",
   content: "",
-  targetType: "user" as "user" | "group",
-  orgMemberId: "",
-  groupId: "",
-  timeSlotId: "",
+  timeSlotIds: [] as string[],
   workTemplateId: "",
   pointTemplateId: "",
   failPointTemplateId: "",
@@ -173,26 +172,40 @@ const createForm = reactive({
 });
 
 function openCreate() {
+  createPool.value = [];
   Object.assign(createForm, {
-    title: "", content: "", targetType: "user", orgMemberId: "", groupId: "",
-    timeSlotId: "", workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "",
+    title: "", content: "",
+    timeSlotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "",
   });
   createVisible.value = true;
 }
 
 async function submitCreate() {
   if (!createForm.title.trim()) return ElMessage.warning("请填写日程标题");
-  if (createForm.targetType === "user" && !createForm.orgMemberId) return ElMessage.warning("请选择目标成员");
-  if (createForm.targetType === "group" && !createForm.groupId) return ElMessage.warning("请选择目标组");
+  const memberIds = [...new Set(createPool.value.filter((p) => p.kind === "member" && p.orgMemberId).map((p) => p.orgMemberId!))];
+  const groupItems = createPool.value.filter((p) => p.kind === "group" && p.groupId);
+  if (!memberIds.length && !groupItems.length) return ElMessage.warning("请选择目标成员或组");
+  // 逐成员模板覆盖（仅手工添加/展开成员可配；覆盖过的成员提交覆盖字段）
+  const memberOverrides: Record<string, { workTemplateId?: string; pointTemplateId?: string; failPointTemplateId?: string }> = {};
+  for (const p of createPool.value) {
+    if (p.kind === "member" && p.orgMemberId && p.overrides && (p.overrides.workTemplateId || p.overrides.pointTemplateId || p.overrides.failPointTemplateId)) {
+      memberOverrides[p.orgMemberId] = {
+        workTemplateId: p.overrides.workTemplateId || undefined,
+        pointTemplateId: p.overrides.pointTemplateId || undefined,
+        failPointTemplateId: p.overrides.failPointTemplateId || undefined,
+      };
+    }
+  }
   creating.value = true;
   try {
     const res = await orgApi.schedule.create({
       orgId: props.orgId,
       title: createForm.title.trim(),
       content: createForm.content || null,
-      timeSlotId: createForm.timeSlotId || null,
-      orgMemberId: createForm.targetType === "user" ? createForm.orgMemberId : null,
-      groupId: createForm.targetType === "group" ? createForm.groupId : null,
+      timeSlotIds: createForm.timeSlotIds.length ? createForm.timeSlotIds : null,
+      ...(memberIds.length ? { orgMemberIds: memberIds } : {}),
+      ...(!memberIds.length && groupItems.length ? { groupId: groupItems[0].groupId! } : {}),
+      ...(Object.keys(memberOverrides).length ? { memberOverrides } : {}),
       workTemplateId: createForm.workTemplateId || null,
       pointTemplateId: createForm.pointTemplateId || null,
       failPointTemplateId: createForm.failPointTemplateId || null,
@@ -213,7 +226,7 @@ const editVisible = ref(false);
 const editing = ref(false);
 const editRow = ref<Schedule | null>(null);
 const editForm = reactive({
-  title: "", content: "", orgMemberId: "", timeSlotId: "",
+  title: "", content: "", orgMemberId: "", timeSlotIds: [] as string[],
   workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "",
 });
 
@@ -223,7 +236,7 @@ function openEdit(row: Schedule) {
     title: row.title,
     content: row.content ?? "",
     orgMemberId: row.orgMemberId ?? "",
-    timeSlotId: row.timeSlotId ?? "",
+    timeSlotIds: (row.slots ?? []).map((s) => s.timeSlotId),
     workTemplateId: row.workTemplateId ?? "",
     pointTemplateId: row.pointTemplateId ?? "",
     failPointTemplateId: row.failPointTemplateId ?? "",
@@ -241,7 +254,7 @@ async function submitEdit() {
       title: editForm.title.trim(),
       content: editForm.content || null,
       orgMemberId: editForm.orgMemberId || null,
-      timeSlotId: editForm.timeSlotId || null,
+      timeSlotIds: editForm.timeSlotIds,
       workTemplateId: editForm.workTemplateId || null,
       pointTemplateId: editForm.pointTemplateId || null,
       failPointTemplateId: editForm.failPointTemplateId || null,
@@ -481,9 +494,12 @@ onMounted(async () => {
       <el-table-column label="成员" width="120">
         <template #default="{ row }">{{ row.orgUser?.name ?? "-" }}</template>
       </el-table-column>
-      <el-table-column label="时段" width="130">
+      <el-table-column label="时段" min-width="150">
         <template #default="{ row }">
-          <span class="td-muted">{{ row.timeSlot?.name ?? "-" }}</span>
+          <template v-if="(row.slots ?? []).length > 1">
+            <el-tag v-for="s in row.slots" :key="s.id" size="small" effect="plain" style="margin: 1px 4px 1px 0">{{ s.timeSlot?.name ?? s.timeSlotId }}</el-tag>
+          </template>
+          <span v-else class="td-muted">{{ row.timeSlot?.name ?? "-" }}</span>
         </template>
       </el-table-column>
       <el-table-column label="完成奖励" width="140">
@@ -552,21 +568,28 @@ onMounted(async () => {
           <el-input v-model="createForm.content" type="textarea" :rows="3" maxlength="2000" placeholder="具体内容/要求（选填）" />
         </el-form-item>
         <el-form-item label="目标" required>
-          <el-radio-group v-model="createForm.targetType">
-            <el-radio-button value="user">指定成员</el-radio-button>
-            <el-radio-button value="group">按组展开</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="createForm.targetType === 'user'" label="成员" required>
-          <MemberSelect :org-id="orgId" width="100%" placeholder="输入姓名搜索成员" v-model="createForm.orgMemberId" />
-        </el-form-item>
-        <el-form-item v-else label="组" required>
-          <el-select v-model="createForm.groupId" filterable placeholder="选择组（组内启用成员每人一条）" style="width: 100%">
-            <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" />
-          </el-select>
+          <div style="width: 100%">
+            <MemberPoolSelect
+              v-model="createPool"
+              :org-id="orgId"
+              mode="expand"
+              placeholder="搜索成员或组加入名单（组会展开成员；每人一条日程）"
+              :works="works"
+              :templates="templates"
+            />
+            <div class="field-hint" style="margin-top: 4px">选组 → 组内成员全部加入；点 tag 上的齿轮可为该成员单独指定模板</div>
+          </div>
         </el-form-item>
         <el-form-item label="时段">
-          <el-select v-model="createForm.timeSlotId" clearable filterable placeholder="标记时段（选填）" style="width: 100%">
+          <el-select
+            v-model="createForm.timeSlotIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="时段（可选多个；每个时段独立发奖励/负奖励一次）"
+            style="width: 100%"
+          >
             <el-option v-for="s in timeSlots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
           </el-select>
         </el-form-item>
@@ -617,7 +640,15 @@ onMounted(async () => {
           <MemberSelect :org-id="orgId" width="100%" v-model="editForm.orgMemberId" />
         </el-form-item>
         <el-form-item label="时段">
-          <el-select v-model="editForm.timeSlotId" clearable filterable style="width: 100%">
+          <el-select
+            v-model="editForm.timeSlotIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="时段（可选多个；每个时段独立发奖励/负奖励一次）"
+            style="width: 100%"
+          >
             <el-option v-for="s in timeSlots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
           </el-select>
         </el-form-item>
@@ -699,7 +730,12 @@ onMounted(async () => {
               <el-tag v-if="isExpired(detail)" size="small" type="danger" effect="light" style="margin-left: 6px">已过期</el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="内容"><span :class="detail.content ? '' : 'td-muted'">{{ detail.content || "（无）" }}</span></el-descriptions-item>
-            <el-descriptions-item label="时段">{{ detail.timeSlot ? slotLabel(detail.timeSlot as TimeSlot) : "-" }}</el-descriptions-item>
+            <el-descriptions-item label="时段">
+              <template v-if="(detail.slots ?? []).length > 1">
+                <el-tag v-for="s in detail.slots" :key="s.id" size="small" effect="plain" style="margin-right: 4px">{{ s.timeSlot?.name ?? s.timeSlotId }}</el-tag>
+              </template>
+              <template v-else>{{ detail.timeSlot ? slotLabel(detail.timeSlot as TimeSlot) : "-" }}</template>
+            </el-descriptions-item>
             <el-descriptions-item label="完成奖励">{{ detail.pointTemplate ? `${detail.pointTemplate.name}（${detail.pointTemplate.point}分）` : "-" }}</el-descriptions-item>
             <el-descriptions-item label="失败触发">{{ detail.failPointTemplate ? `${detail.failPointTemplate.name}（${detail.failPointTemplate.point}分）` : "-" }}</el-descriptions-item>
             <el-descriptions-item label="过期时间">{{ fmtTime(detail.expireTime) }}</el-descriptions-item>
@@ -763,6 +799,7 @@ onMounted(async () => {
                   {{ ev.getActive === null ? "待审核" : ev.getActive === "done" ? "已通过" : ev.getActive === "failed" ? "已驳回" : "已关闭" }}
                 </el-tag>
                 <span>主张「{{ ev.putActive === "done" ? "完成" : "失败" }}」</span>
+                <el-tag v-if="ev.scheduleSlot" size="small" effect="outline" style="margin-left: 4px">时段：{{ ev.scheduleSlot.timeSlot?.name ?? ev.scheduleSlot.timeSlotId }}</el-tag>
                 <span v-if="ev.point != null && ev.submitterUserId !== ev.reviewerUserId" class="td-muted">期望 {{ ev.point }} 分</span>
                 <span v-if="ev.issuedPoint != null" class="td-muted">
                   {{ ev.submitterUserId === ev.reviewerUserId ? "发放" : "实发" }} {{ ev.issuedPoint }} 分

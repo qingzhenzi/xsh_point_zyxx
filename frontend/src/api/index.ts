@@ -189,6 +189,7 @@ export interface GroupMember {
   workTemplateId: string;
   createdAt: string;
   updatedAt: string;
+  orgMember?: { id: string; name: string };
   orgUser?: { id: string; name: string };
   workTemplate?: { id: string; name: string };
 }
@@ -287,6 +288,15 @@ export interface ExecPointResult {
 // ===== 日程系统 =====
 
 /** 日程总表（状态靠申请流或管理者推进） */
+/** 日程时段信息（每时段独立发奖励/负奖励各一次） */
+export interface ScheduleSlotInfo {
+  id: string;
+  timeSlotId: string;
+  rewardIssuedAt: string | null;
+  punishIssuedAt: string | null;
+  timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null };
+}
+
 export interface Schedule {
   id: string;
   orgId: string;
@@ -305,6 +315,8 @@ export interface Schedule {
   updatedAt: string;
   orgUser?: { id: string; name: string; active: boolean } | null;
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
+  /** 日程多时段（每时段独立发奖励/负奖励各一次） */
+  slots?: ScheduleSlotInfo[];
   workTemplate?: { id: string; name: string } | null;
   pointTemplate?: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null } | null;
   failPointTemplate?: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null } | null;
@@ -332,6 +344,8 @@ export interface ScheduleEvent {
   expireTime: string | null;
   status: string;
   statusNote: string | null;
+  /** 时段快照（多时段日程事件） */
+  slots?: { timeSlotId: string; name: string; range: string | null }[] | null;
   snapshot: {
     memberName?: string | null;
     timeSlotName?: string | null;
@@ -361,6 +375,9 @@ export interface ScheduleChangeEvent {
   id: string;
   orgId: string;
   requestId: string;
+  /** 申请针对的日程时段（多时段日程提交时选择） */
+  scheduleSlotId?: string | null;
+  scheduleSlot?: { id: string; timeSlotId: string; timeSlot: { id: string; name: string } } | null;
   /** 申请人主张 */
   putActive: "done" | "failed";
   /** 审核结论：done 通过 / failed 驳回 / close 关闭；null 待审核 */
@@ -431,7 +448,21 @@ export interface ScheduledTask {
   createdAt: string;
   targetUser?: { id: string; name: string } | null;
   targetGroup?: { id: string; name: string } | null;
+  /** 多目标池（成员+动态组混合；组执行时展开；旧任务为空） */
+  targets?: {
+    id: string;
+    kind: "member" | "group";
+    orgMemberId?: string | null;
+    groupId?: string | null;
+    workTemplateId?: string | null;
+    pointTemplateId?: string | null;
+    failPointTemplateId?: string | null;
+    orgMember?: { id: string; name: string; active: boolean } | null;
+    group?: { id: string; name: string } | null;
+  }[];
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
+  /** 任务多时段（生成日程时展开） */
+  slots?: { id: string; timeSlotId: string; timeSlot: { id: string; name: string; startTime: string | null; endTime: string | null } }[];
   workTemplate?: { id: string; name: string } | null;
   pointTemplate?: { id: string; name: string; point: number } | null;
   failPointTemplate?: { id: string; name: string; point: number } | null;
@@ -930,8 +961,15 @@ export const orgApi = {
       orgId: string;
       title: string;
       content?: string | null;
+      /** 主时段（兼容；与 timeSlotIds 合并去重） */
       timeSlotId?: string | null;
+      /** 多时段：一条日程可含多个时段，每时段独立发奖励/负奖励各一次 */
+      timeSlotIds?: string[];
       orgMemberId?: string | null;
+      /** 多选池：批量目标成员（组已在前端展开） */
+      orgMemberIds?: string[];
+      /** 逐成员模板覆盖（key = orgMemberId） */
+      memberOverrides?: Record<string, { workTemplateId?: string; pointTemplateId?: string; failPointTemplateId?: string }>;
       groupId?: string | null;
       workTemplateId?: string | null;
       pointTemplateId?: string | null;
@@ -953,6 +991,8 @@ export const orgApi = {
         title?: string;
         content?: string | null;
         timeSlotId?: string | null;
+        /** 多时段重建（undefined = 不变；[] = 清空全部时段） */
+        timeSlotIds?: string[];
         orgMemberId?: string | null;
         workTemplateId?: string | null;
         pointTemplateId?: string | null;
@@ -1057,7 +1097,7 @@ export const orgApi = {
     /** 提交完成/失败申请（带附件时走 multipart） */
     submit: (
       id: string,
-      data: { targetType: "done" | "failed"; title?: string; content?: string; point?: number },
+      data: { targetType: "done" | "failed"; scheduleSlotId?: string; title?: string; content?: string; point?: number },
       files?: File[]
     ) => {
       if (!files?.length) {
@@ -1085,6 +1125,16 @@ export const orgApi = {
 };
 
 /** 定时任务创建/编辑载荷 */
+export interface TaskTargetInput {
+  kind: "member" | "group";
+  orgMemberId?: string | null;
+  groupId?: string | null;
+  /** 逐目标模板覆盖（空 = 跟随任务全局） */
+  workTemplateId?: string | null;
+  pointTemplateId?: string | null;
+  failPointTemplateId?: string | null;
+}
+
 export interface TaskPayload {
   name: string;
   triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly";
@@ -1094,12 +1144,17 @@ export interface TaskPayload {
   month?: number | null;
   onceAt?: string | null;
   actionType: "schedule" | "point";
-  targetType: "user" | "group" | "all";
+  /** 旧单目标（兼容）；多选池提交 targets 时可省略 */
+  targetType?: "user" | "group" | "all";
   targetUserId?: string | null;
   targetGroupId?: string | null;
+  /** 多目标池：固定成员 + 动态组混合（组执行时展开） */
+  targets?: TaskTargetInput[];
   title?: string | null;
   content?: string | null;
   timeSlotId?: string | null;
+  /** 多时段：生成日程包含多个时段，每时段独立发奖励/负奖励各一次 */
+  timeSlotIds?: string[];
   workTemplateId?: string | null;
   pointTemplateId?: string | null;
   failPointTemplateId?: string | null;

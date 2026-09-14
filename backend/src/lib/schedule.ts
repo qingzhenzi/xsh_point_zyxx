@@ -4,16 +4,33 @@ import { BizError } from "./response";
 
 type Client = Prisma.TransactionClient | PrismaClient;
 
-/** 日程内容（创建/修改/快照共用） */
+/** 日程内容（创建/修改/快照共用）；timeSlotIds = 多时段（主时段取第一个，同步写入 timeSlotId） */
 export interface ScheduleContent {
   title: string;
   content?: string | null;
   timeSlotId?: string | null;
+  timeSlotIds?: string[];
   orgMemberId?: string | null;
   workTemplateId?: string | null;
   pointTemplateId?: string | null;
   failPointTemplateId?: string | null;
   expireTime?: Date | null;
+}
+
+/**
+ * 校验日程多时段归属与状态（不属于该组织/已归档则返回错误文案，否则返回 null）。
+ * 去重后返回主时段 id（第一个）。
+ */
+export async function validateScheduleSlots(
+  orgId: string,
+  timeSlotIds: string[] | undefined | null
+): Promise<{ error: string | null; mainTimeSlotId: string | null; uniqueIds: string[] }> {
+  const ids = [...new Set((timeSlotIds ?? []).filter(Boolean))];
+  if (!ids.length) return { error: null, mainTimeSlotId: null, uniqueIds: [] };
+  const slots = await prisma.timeSlot.findMany({ where: { id: { in: ids }, orgId } });
+  if (slots.length !== ids.length) return { error: "时段不存在", mainTimeSlotId: null, uniqueIds: ids };
+  if (slots.some((s) => !s.active)) return { error: "所选时段已归档", mainTimeSlotId: null, uniqueIds: ids };
+  return { error: null, mainTimeSlotId: ids[0], uniqueIds: ids };
 }
 
 /** 解析任务/创建目标为组织成员 id 列表（user 单人 / group 组内 active 成员 / all 全体 active 成员） */
@@ -41,6 +58,65 @@ export async function resolveTargetOrgMemberIds(
     return all.map((u) => u.id);
   }
   return [];
+}
+
+/** 任务目标行（含逐目标模板覆盖） */
+export interface TaskTargetItem {
+  kind: "member" | "group";
+  orgMemberId?: string | null;
+  groupId?: string | null;
+  workTemplateId?: string | null;
+  pointTemplateId?: string | null;
+  failPointTemplateId?: string | null;
+}
+
+/**
+ * 解析任务目标为成员列表（多目标池：固定成员 + 动态组展开，去重保序）。
+ * targets 为空时回落旧单目标字段（targetType/user/group/all 兼容历史任务）。
+ */
+export async function resolveTaskTargets(
+  orgId: string,
+  task: {
+    targetType?: string | null;
+    targetUserId?: string | null;
+    targetGroupId?: string | null;
+    targets?: TaskTargetItem[];
+  }
+): Promise<{ orgMemberIds: string[]; overrides: Record<string, { workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null }> }> {
+  if (task.targets?.length) {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const overrides: Record<string, { workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null }> = {};
+    for (const t of task.targets) {
+      if (t.kind === "member" && t.orgMemberId) {
+        const u = await prisma.orgMember.findFirst({ where: { id: t.orgMemberId, orgId, active: true }, select: { id: true } });
+        if (u && !seen.has(u.id)) {
+          seen.add(u.id);
+          ids.push(u.id);
+          if (t.workTemplateId || t.pointTemplateId || t.failPointTemplateId) {
+            overrides[u.id] = {
+              workTemplateId: t.workTemplateId || null,
+              pointTemplateId: t.pointTemplateId || null,
+              failPointTemplateId: t.failPointTemplateId || null,
+            };
+          }
+        }
+      } else if (t.kind === "group" && t.groupId) {
+        const members = await prisma.groupMember.findMany({
+          where: { groupId: t.groupId, orgId, orgMember: { active: true } },
+          select: { orgMemberId: true },
+        });
+        for (const m of members) {
+          if (!seen.has(m.orgMemberId)) {
+            seen.add(m.orgMemberId);
+            ids.push(m.orgMemberId);
+          }
+        }
+      }
+    }
+    return { orgMemberIds: ids, overrides };
+  }
+  return { orgMemberIds: await resolveTargetOrgMemberIds(orgId, task.targetType ?? "", task.targetUserId, task.targetGroupId), overrides: {} };
 }
 
 /**
@@ -121,9 +197,31 @@ export async function buildScheduleSnapshot(
   };
 }
 
+/** 收集日程多时段名称快照（供事件 slots 字段展示，不受后续改名影响） */
+export async function buildSlotsSnapshot(
+  client: Client,
+  timeSlotIds: string[]
+): Promise<{ timeSlotId: string; name: string; range: string | null }[]> {
+  if (!timeSlotIds.length) return [];
+  const slots = await client.timeSlot.findMany({
+    where: { id: { in: timeSlotIds } },
+    select: { id: true, name: true, startTime: true, endTime: true },
+  });
+  const byId = new Map(slots.map((s) => [s.id, s]));
+  return timeSlotIds
+    .map((id) => byId.get(id))
+    .filter((s): s is NonNullable<typeof s> => !!s)
+    .map((s) => ({
+      timeSlotId: s.id,
+      name: s.name,
+      range: s.startTime && s.endTime ? `${s.startTime}~${s.endTime}` : null,
+    }));
+}
+
 /**
  * 为一批成员创建日程 + 基础 pending 事件（应在事务内调用）。
  * 目标成员已提前解析（组/全体展开由调用方完成）。
+ * memberOverrides：逐成员模板覆盖（空 = 跟随全局 content 配置）。
  */
 export async function createSchedulesWithEvents(
   client: Client,
@@ -131,29 +229,41 @@ export async function createSchedulesWithEvents(
     orgId: string;
     orgMemberIds: string[];
     content: ScheduleContent;
+    /** 逐成员模板覆盖（多选池中个别成员独立配置奖励/工作模板） */
+    memberOverrides?: Record<string, { workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null }>;
     /** create 手动创建 / task 定时任务生成 */
     eventType?: "create" | "task";
     operatorUserId?: string | null;
     operatorName?: string | null;
   }
 ): Promise<string[]> {
+  // 多时段：合并单个/多选并去重，主时段 = 第一个（兼容旧展示字段 timeSlotId）
+  const slotIds = [...new Set([...(args.content.timeSlotIds ?? []), ...(args.content.timeSlotId ? [args.content.timeSlotId] : [])].filter(Boolean))];
+  const slotsSnapshot = await buildSlotsSnapshot(client, slotIds);
   const created: string[] = [];
   for (const orgMemberId of args.orgMemberIds) {
+    const ov = args.memberOverrides?.[orgMemberId] ?? {};
+    const effWork = ov.workTemplateId ?? args.content.workTemplateId ?? null;
+    const effPoint = ov.pointTemplateId ?? args.content.pointTemplateId ?? null;
+    const effFail = ov.failPointTemplateId ?? args.content.failPointTemplateId ?? null;
     const schedule = await client.schedule.create({
       data: {
         orgId: args.orgId,
         title: args.content.title,
         content: args.content.content ?? null,
-        timeSlotId: args.content.timeSlotId ?? null,
+        timeSlotId: slotIds[0] ?? null,
         orgMemberId,
-        workTemplateId: args.content.workTemplateId ?? null,
-        pointTemplateId: args.content.pointTemplateId ?? null,
-        failPointTemplateId: args.content.failPointTemplateId ?? null,
+        workTemplateId: effWork,
+        pointTemplateId: effPoint,
+        failPointTemplateId: effFail,
         expireTime: args.content.expireTime ?? null,
         status: "pending",
+        ...(slotIds.length && {
+          slots: { create: slotIds.map((timeSlotId) => ({ orgId: args.orgId, timeSlotId })) },
+        }),
       },
     });
-    const snapshot = await buildScheduleSnapshot(client, { ...args.content, orgMemberId });
+    const snapshot = await buildScheduleSnapshot(client, { ...args.content, timeSlotId: slotIds[0] ?? null, orgMemberId, workTemplateId: effWork, pointTemplateId: effPoint, failPointTemplateId: effFail });
     await client.scheduleEvent.create({
       data: {
         orgId: args.orgId,
@@ -161,14 +271,15 @@ export async function createSchedulesWithEvents(
         type: args.eventType ?? "create",
         title: args.content.title,
         content: args.content.content ?? null,
-        timeSlotId: args.content.timeSlotId ?? null,
+        timeSlotId: slotIds[0] ?? null,
         orgMemberId,
-        workTemplateId: args.content.workTemplateId ?? null,
-        pointTemplateId: args.content.pointTemplateId ?? null,
-        failPointTemplateId: args.content.failPointTemplateId ?? null,
+        workTemplateId: effWork,
+        pointTemplateId: effPoint,
+        failPointTemplateId: effFail,
         expireTime: args.content.expireTime ?? null,
         status: "pending",
         snapshot: snapshot as unknown as Prisma.InputJsonValue,
+        ...(slotsSnapshot.length && { slots: slotsSnapshot as unknown as Prisma.InputJsonValue }),
         operatorUserId: args.operatorUserId ?? null,
         operatorName: args.operatorName ?? null,
       },
@@ -295,4 +406,31 @@ export async function attachOpenRequestState<T extends { id: string; status: str
     openAwaiting: awaitingIds.has(r.id),
     openRejected: rejectedIds.has(r.id),
   }));
+}
+
+/**
+ * 日程时段发分防重检查：每个时段最多一次奖励 + 一次负奖励。
+ * kind=done → 奖励；failed → 负奖励。已在事务内调用（依赖行锁/串行）。
+ */
+export async function assertSlotIssueable(
+  slot: { rewardIssuedAt: Date | null; punishIssuedAt: Date | null },
+  kind: "done" | "failed"
+): Promise<void> {
+  if (kind === "done" && slot.rewardIssuedAt) throw new BizError("该时段已发放过奖励分，不可重复发放");
+  if (kind === "failed" && slot.punishIssuedAt) throw new BizError("该时段已发放过负奖励分，不可重复发放");
+}
+
+/**
+ * 全部时段已有结论（奖励或负奖励任一已发）→ 日程整体置 done。
+ * 无时段日程不适用（由调用方保持原逻辑）。
+ */
+export async function maybeCompleteSchedule(client: Client, scheduleId: string): Promise<boolean> {
+  const slots = await client.scheduleSlot.findMany({ where: { scheduleId } });
+  if (!slots.length) return false;
+  const allConcluded = slots.every((s) => s.rewardIssuedAt || s.punishIssuedAt);
+  if (allConcluded) {
+    await client.schedule.update({ where: { id: scheduleId }, data: { status: "done" } });
+    return true;
+  }
+  return false;
 }

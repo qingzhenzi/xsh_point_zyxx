@@ -33,11 +33,15 @@ export async function GET(req: Request) {
               id: true, title: true, status: true, content: true, expireTime: true,
               orgMember: { select: { id: true, name: true } },
               timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+              slots: { orderBy: { createdAt: "asc" as const }, include: { timeSlot: { select: { id: true, name: true } } } },
             },
           },
           events: {
             orderBy: { createdAt: "asc" },
-            include: { attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } } },
+            include: {
+              attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } },
+              scheduleSlot: { include: { timeSlot: { select: { id: true, name: true } } } },
+            },
           },
         },
         orderBy: { createdAt: "desc" },

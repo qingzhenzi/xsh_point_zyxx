@@ -659,6 +659,15 @@ console.log("\n── 日程系统 ──");
   const other = await us("GET", `/org/manage/schedule?orgId=${sid}`);
   ok("成员访问管理列表 → 403", other.status === 403);
 
+  // 多选池：批量成员 + 逐成员覆盖（放在权限断言后，避免多出的日程干扰 total===1 断言）
+  const poolRes = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "多选池", orgMemberIds: [jia.id, yi.id], pointTemplateId: reward.id, memberOverrides: { [yi.id]: { pointTemplateId: punish.id } } });
+  ok("多选池批量创建（2 成员 → 2 条）", poolRes.json?.ok === true && poolRes.json.data.created === 2, JSON.stringify(poolRes.json?.error));
+  const poolYi = poolRes.json?.data?.list?.find((x) => x.orgMember?.id === yi.id);
+  const poolJia = poolRes.json?.data?.list?.find((x) => x.orgMember?.id === jia.id);
+  ok("逐成员覆盖模板生效", poolYi?.pointTemplate?.id === punish.id && poolJia?.pointTemplate?.id === reward.id, JSON.stringify({ yi: poolYi?.pointTemplate, jia: poolJia?.pointTemplate }));
+  const poolBad = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "坏覆盖", orgMemberIds: [yi.id], memberOverrides: { [yi.id]: { pointTemplateId: "nonexistent" } } });
+  ok("日程覆盖模板不存在 → 400", poolBad.status === 400);
+
   // ---- 编辑 ----
   const edited = await ad("PATCH", `/org/manage/schedule/${sch2.id}`, { title: "组任务V2", content: "改内容" });
   ok("编辑日程", edited.json?.ok === true && edited.json.data.title === "组任务V2");
@@ -825,6 +834,91 @@ console.log("\n── 日程系统 ──");
   // 权限
   const taskByUser = await us("POST", `/org/manage/task/${t2.json.data.id}/run`);
   ok("成员手动执行任务 → 403", taskByUser.status === 403);
+
+  // ---- 多时段日程：每时段独立发奖励/负奖励各一次 ----
+  const slot2 = (await ad("POST", "/org/manage/timeslot", { orgId: sid, name: "下午", startTime: "14:00", endTime: "18:00" })).json.data;
+  const ms = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "多时段任务", timeSlotIds: [slot.id, slot2.id], orgMemberId: yi.id, pointTemplateId: reward.id, failPointTemplateId: punish.id });
+  ok("创建多时段日程（slots=2，主时段=第一个）", ms.json?.ok === true && ms.json.data.list[0].slots?.length === 2 && ms.json.data.list[0].timeSlotId === slot.id, JSON.stringify(ms.json?.error));
+  const msSch = ms.json.data.list[0];
+  const msDup = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "重复时段", timeSlotIds: [slot.id, slot.id], orgMemberId: yi.id });
+  ok("重复时段自动去重（slots=1）", msDup.json?.ok === true && msDup.json.data.list[0].slots?.length === 1, JSON.stringify(msDup.json?.error));
+  const msNoSlot = await us("POST", `/org/schedule/${msSch.id}/request`, { targetType: "done" });
+  ok("多时段日程提交不带时段 → 400", msNoSlot.status === 400);
+  const msDetail = (await us("GET", `/org/schedule/${msSch.id}`)).json.data;
+  const slotA = msDetail.slots.find((s) => s.timeSlotId === slot.id);
+  const slotB = msDetail.slots.find((s) => s.timeSlotId === slot2.id);
+  ok("成员详情含时段与发放状态", !!slotA && !!slotB && slotA.rewardIssuedAt === null && slotA.punishIssuedAt === null);
+  const msBal0 = await balOf();
+  const msReq1 = await us("POST", `/org/schedule/${msSch.id}/request`, { targetType: "done", scheduleSlotId: slotA.id });
+  ok("提交时段A完成申请", msReq1.json?.ok === true, msReq1.json?.error);
+  const msRev1 = await ad("POST", `/org/manage/schedule/request/${msReq1.json.data.id}/review`, { result: "done" });
+  ok("审核时段A → 发奖5分", msRev1.json?.ok === true && msRev1.json.data.issuedPoint === 5, JSON.stringify(msRev1.json?.error));
+  const msAfter1 = (await ad("GET", `/org/manage/schedule/${msSch.id}`)).json.data;
+  ok("时段A发放后日程仍 pending", msAfter1.status === "pending");
+  ok("时段A rewardIssuedAt 已标记", (msAfter1.slots ?? []).find((s) => s.timeSlotId === slot.id)?.rewardIssuedAt != null);
+  ok("余额 +5", (await balOf()) === msBal0 + 5);
+  const msReq1b = await us("POST", `/org/schedule/${msSch.id}/request`, { targetType: "done", scheduleSlotId: slotA.id });
+  ok("时段A重复奖励提交 → 400（友好预检）", msReq1b.status === 400);
+  const msReq2 = await us("POST", `/org/schedule/${msSch.id}/request`, { targetType: "failed", scheduleSlotId: slotA.id });
+  ok("时段A负奖励未发，失败申请可提交", msReq2.json?.ok === true, msReq2.json?.error);
+  const msRev2 = await ad("POST", `/org/manage/schedule/request/${msReq2.json.data.id}/review`, { result: "done" });
+  ok("审核时段A失败 → 发负3分", msRev2.json?.ok === true && msRev2.json.data.issuedPoint === -3, JSON.stringify(msRev2.json?.error));
+  const msReq3 = await us("POST", `/org/schedule/${msSch.id}/request`, { targetType: "done", scheduleSlotId: slotB.id });
+  const msRev3 = await ad("POST", `/org/manage/schedule/request/${msReq3.json.data.id}/review`, { result: "done" });
+  const msAfter3 = (await ad("GET", `/org/manage/schedule/${msSch.id}`)).json.data;
+  ok("时段B通过 → 全部时段有结论 → 日程自动 done", msRev3.json?.ok === true && msAfter3.status === "done", JSON.stringify(msRev3.json?.error));
+  ok("时段列表发放标记（A奖+A负+B奖）", (msAfter3.slots ?? []).filter((s) => s.rewardIssuedAt).length === 2 && (msAfter3.slots ?? []).find((s) => s.timeSlotId === slot.id)?.punishIssuedAt != null);
+  const msReq4 = await us("POST", `/org/schedule/${msSch.id}/request`, { targetType: "done", scheduleSlotId: slotB.id });
+  ok("日程 done 后提交 → 400", msReq4.status === 400);
+  // 多时段筛选：timeSlotId=下午 能筛出该日程
+  const msFiltered = await ad("GET", `/org/manage/schedule?orgId=${sid}&timeSlotId=${slot2.id}&pageSize=50`);
+  ok("时段筛选命中多时段日程", msFiltered.json?.data?.list?.some((x) => x.id === msSch.id) === true);
+  // 多时段任务：生成日程带 2 时段
+  const mt = await ad("POST", "/org/manage/task", { orgId: sid, name: "多时段任务", triggerType: "daily", runTime: "09:00", actionType: "schedule", targetType: "user", targetUserId: yi.id, title: "多时段生成", timeSlotIds: [slot.id, slot2.id], pointTemplateId: reward.id });
+  ok("创建多时段任务（slots=2）", mt.json?.ok === true && mt.json.data.slots?.length === 2, JSON.stringify(mt.json?.error));
+  const mtRun = await ad("POST", `/org/manage/task/${mt.json.data.id}/run`);
+  ok("执行多时段任务成功", mtRun.json?.ok === true && mtRun.json.data.run.result === "success" && mtRun.json.data.run.detail.created === 1, JSON.stringify(mtRun.json?.data?.run?.detail));
+  const mtList = await ad("GET", `/org/manage/schedule?orgId=${sid}&q=多时段生成&pageSize=10`);
+  const mtSch = mtList.json?.data?.list?.find((x) => x.title === "多时段生成");
+  ok("任务生成的日程含 2 时段", mtSch && (mtSch.slots ?? []).length === 2, JSON.stringify(mtList.json?.error));
+
+  // 多目标池任务：成员 + 动态组混合（组执行时展开；组加人后自动纳入）
+  const pt1 = await ad("POST", "/org/manage/task", { orgId: sid, name: "池任务", triggerType: "daily", runTime: "09:00", actionType: "schedule", targets: [{ kind: "member", orgMemberId: yi.id }, { kind: "group", groupId: grp.id }], title: "池任务日程", pointTemplateId: reward.id });
+  ok("创建多目标池任务（targets=2, mixed）", pt1.json?.ok === true && pt1.json.data.targets?.length === 2 && pt1.json.data.targetType === "mixed", JSON.stringify(pt1.json?.error));
+  const ptRun1 = await ad("POST", `/org/manage/task/${pt1.json.data.id}/run`);
+  ok("执行（组内仅乙，去重后 1 条）", ptRun1.json?.ok === true && ptRun1.json.data.run.result === "success" && ptRun1.json.data.run.detail.created === 1, JSON.stringify(ptRun1.json?.data?.run?.detail));
+  const grpAddJia = await ad("POST", `/org/manage/group/${grp.id}/member`, { orgMemberId: jia.id, workTemplateId: work.id });
+  ok("组加入甲（组员 2 人）", grpAddJia.json?.ok === true, grpAddJia.json?.error);
+  const ptRun2 = await ad("POST", `/org/manage/task/${pt1.json.data.id}/run`);
+  ok("组加人后再执行 → 动态展开 2 条（乙去重）", ptRun2.json?.ok === true && ptRun2.json.data.run.detail.created === 2, JSON.stringify(ptRun2.json?.data?.run?.detail));
+  // 逐目标覆盖：乙单独覆盖为负分模板（全局不配）
+  const ptBal = await balOf();
+  const pt2 = await ad("POST", "/org/manage/task", { orgId: sid, name: "覆盖发分任务", triggerType: "daily", runTime: "09:00", actionType: "point", targets: [{ kind: "member", orgMemberId: yi.id, pointTemplateId: punish.id }] });
+  ok("point 任务无全局模板但有覆盖 → 创建成功", pt2.json?.ok === true, JSON.stringify(pt2.json?.error));
+  const pt2Run = await ad("POST", `/org/manage/task/${pt2.json.data.id}/run`);
+  ok("覆盖模板发分（乙 -3）", pt2Run.json?.ok === true && pt2Run.json.data.run.detail.issued === 1 && (await balOf()) === ptBal - 3, JSON.stringify(pt2Run.json?.data?.run?.detail));
+  // targets 校验
+  const ptBad1 = await ad("POST", "/org/manage/task", { orgId: sid, name: "坏目标", triggerType: "daily", runTime: "09:00", actionType: "schedule", targets: [{ kind: "member" }], title: "x" });
+  ok("targets 缺 orgMemberId → 400", ptBad1.status === 400);
+  const ptBad2 = await ad("POST", "/org/manage/task", { orgId: sid, name: "坏覆盖", triggerType: "daily", runTime: "09:00", actionType: "schedule", targets: [{ kind: "member", orgMemberId: yi.id, pointTemplateId: "nonexistent" }], title: "x" });
+  ok("targets 覆盖模板不存在 → 400", ptBad2.status === 400);
+  const ptPatch = await ad("PATCH", `/org/manage/task/${pt1.json.data.id}`, { name: "池任务", triggerType: "daily", runTime: "09:00", actionType: "schedule", targets: [{ kind: "member", orgMemberId: jia.id }], title: "池任务日程", pointTemplateId: reward.id });
+  ok("PATCH 重建 targets（→1 个）", ptPatch.json?.ok === true && ptPatch.json.data.targets?.length === 1 && ptPatch.json.data.targets[0].orgMemberId === jia.id, JSON.stringify(ptPatch.json?.error));
+  // 兼容回归：不带目标字段的 PATCH 不破坏原目标
+  const ptRename = await ad("PATCH", `/org/manage/task/${pt1.json.data.id}`, { name: "池任务改名", triggerType: "daily", runTime: "09:00", actionType: "schedule", title: "池任务日程", pointTemplateId: reward.id });
+  ok("PATCH 改名（无目标字段）→ 目标保持", ptRename.json?.ok === true && ptRename.json.data.targets?.length === 1 && ptRename.json.data.targets[0].orgMemberId === jia.id, JSON.stringify(ptRename.json?.error));
+  const tRename = await ad("PATCH", `/org/manage/task/${t1.json.data.id}`, { name: "每日任务改名", triggerType: "daily", runTime: "09:00", actionType: "point", targetType: "user", targetUserId: yi.id, pointTemplateId: reward.id });
+  ok("旧字段任务 PATCH → 目标不变", tRename.json?.ok === true && tRename.json.data.targetType === "user" && tRename.json.data.targetUserId === yi.id, JSON.stringify(tRename.json?.error));
+
+  // 单时段日程回归：行为不变（提交不带时段、审核后直接置 done）
+  const ss = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "单时段回归", timeSlotIds: [slot.id], orgMemberId: yi.id, pointTemplateId: reward.id });
+  const ssSch = ss.json.data.list[0];
+  const ssBal = await balOf();
+  const ssReq = await us("POST", `/org/schedule/${ssSch.id}/request`, { targetType: "done" });
+  ok("单时段日程提交（不选时段）", ssReq.json?.ok === true, ssReq.json?.error);
+  const ssRev = await ad("POST", `/org/manage/schedule/request/${ssReq.json.data.id}/review`, { result: "done" });
+  const ssAfter = (await ad("GET", `/org/manage/schedule/${ssSch.id}`)).json.data;
+  ok("单时段审核 → 直接置 done + 发奖", ssRev.json?.ok === true && ssAfter.status === "done" && (await balOf()) === ssBal + 5, JSON.stringify(ssRev.json?.error));
 
   // 归档页接口（管理端归档视图）
   const reqArchView = await ad("GET", `/org/manage/schedule/request?orgId=${sid}&active=false&status=all`);

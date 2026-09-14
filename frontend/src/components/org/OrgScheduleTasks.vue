@@ -3,7 +3,7 @@ import { onMounted, reactive, ref } from "vue";
 import { CaretRight, Document, Plus, Refresh } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { orgApi, type GroupPreset, type PointTemplate, type ScheduledTask, type ScheduledTaskRun, type TimeSlot, type WorkTemplate } from "@/api";
-import MemberSelect from "./MemberSelect.vue";
+import MemberPoolSelect, { type PoolItem } from "./MemberPoolSelect.vue";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -60,6 +60,14 @@ function actionText(t: ScheduledTask) {
 }
 
 function targetText(t: ScheduledTask) {
+  if (t.targets?.length) {
+    const members = t.targets.filter((x) => x.kind === "member");
+    const groups2 = t.targets.filter((x) => x.kind === "group");
+    const parts: string[] = [];
+    if (members.length) parts.push(members.length > 3 ? `${members.length} 名成员` : members.map((x) => x.orgMember?.name ?? "成员").join("、"));
+    if (groups2.length) parts.push(`组：${groups2.map((x) => x.group?.name ?? "-").join("、")}（动态）`);
+    return parts.join(" + ");
+  }
   if (t.targetType === "user") return t.targetUser?.name ?? "指定成员";
   if (t.targetType === "group") return `组：${t.targetGroup?.name ?? "-"}`;
   return "全体成员";
@@ -101,30 +109,46 @@ const form = reactive({
   month: 1,
   onceAt: "",
   actionType: "schedule" as "schedule" | "point",
-  targetType: "user" as "user" | "group" | "all",
-  targetUserId: "",
-  targetGroupId: "",
+  targetAll: false,
   title: "",
   content: "",
-  timeSlotId: "",
+  timeSlotIds: [] as string[],
   workTemplateId: "",
   pointTemplateId: "",
   failPointTemplateId: "",
   expireHours: undefined as number | undefined,
 });
+const targetPool = ref<PoolItem[]>([]);
 
 function openCreate() {
   editingId.value = null;
+  targetPool.value = [];
   Object.assign(form, {
     name: "", triggerType: "daily", runTime: "09:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "",
-    actionType: "schedule", targetType: "user", targetUserId: "", targetGroupId: "",
-    title: "", content: "", timeSlotId: "", workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined,
+    actionType: "schedule", targetAll: false,
+    title: "", content: "", timeSlotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined,
   });
   dialogVisible.value = true;
 }
 
 function openEdit(row: ScheduledTask) {
   editingId.value = row.id;
+  // 多目标池回填；旧任务（无 targets）回落到单目标字段展示
+  if (row.targets?.length) {
+    targetPool.value = row.targets.map((t) =>
+      t.kind === "member"
+        ? { key: `member:${t.orgMemberId}`, kind: "member" as const, orgMemberId: t.orgMemberId!, name: t.orgMember?.name ?? t.orgMemberId!, overrides: t.workTemplateId || t.pointTemplateId || t.failPointTemplateId ? { workTemplateId: t.workTemplateId ?? undefined, pointTemplateId: t.pointTemplateId ?? undefined, failPointTemplateId: t.failPointTemplateId ?? undefined } : undefined }
+        : { key: `group:${t.groupId}`, kind: "group" as const, groupId: t.groupId!, name: t.group?.name ?? t.groupId! }
+    );
+  } else {
+    // 旧单目标任务回填：user → 成员节点；group → 组动态节点（语义等价，保存后迁移为 targets）；all → 勾选全体
+    targetPool.value =
+      row.targetType === "user" && row.targetUserId
+        ? [{ key: `member:${row.targetUserId}`, kind: "member", orgMemberId: row.targetUserId, name: row.targetUser?.name ?? row.targetUserId }]
+        : row.targetType === "group" && row.targetGroupId
+          ? [{ key: `group:${row.targetGroupId}`, kind: "group", groupId: row.targetGroupId, name: row.targetGroup?.name ?? row.targetGroupId }]
+          : [];
+  }
   Object.assign(form, {
     name: row.name,
     triggerType: row.triggerType,
@@ -134,12 +158,10 @@ function openEdit(row: ScheduledTask) {
     month: row.month ?? 1,
     onceAt: toLocalInput(row.onceAt),
     actionType: row.actionType,
-    targetType: row.targetType,
-    targetUserId: row.targetUserId ?? "",
-    targetGroupId: row.targetGroupId ?? "",
+    targetAll: !row.targets?.length && row.targetType === "all",
     title: row.title ?? "",
     content: row.content ?? "",
-    timeSlotId: row.timeSlotId ?? "",
+    timeSlotIds: (row.slots ?? []).map((s) => s.timeSlotId),
     workTemplateId: row.workTemplateId ?? "",
     pointTemplateId: row.pointTemplateId ?? "",
     failPointTemplateId: row.failPointTemplateId ?? "",
@@ -159,12 +181,19 @@ function buildPayload() {
     month: form.triggerType === "yearly" ? form.month : null,
     onceAt: form.triggerType === "once" && form.onceAt ? new Date(form.onceAt).toISOString() : null,
     actionType: form.actionType,
-    targetType: form.targetType,
-    targetUserId: form.targetType === "user" ? form.targetUserId || null : null,
-    targetGroupId: form.targetType === "group" ? form.targetGroupId || null : null,
+    ...(form.targetAll
+      ? { targetType: "all" as const }
+      : { targets: targetPool.value.map((p) => ({
+          kind: p.kind,
+          orgMemberId: p.kind === "member" ? p.orgMemberId ?? null : null,
+          groupId: p.kind === "group" ? p.groupId ?? null : null,
+          workTemplateId: p.overrides?.workTemplateId || null,
+          pointTemplateId: p.overrides?.pointTemplateId || null,
+          failPointTemplateId: p.overrides?.failPointTemplateId || null,
+        })) }),
     title: form.actionType === "schedule" ? form.title || null : null,
     content: form.actionType === "schedule" ? form.content || null : null,
-    timeSlotId: form.actionType === "schedule" ? form.timeSlotId || null : null,
+    timeSlotIds: form.actionType === "schedule" ? form.timeSlotIds : null,
     workTemplateId: form.actionType === "schedule" ? form.workTemplateId || null : null,
     pointTemplateId: form.pointTemplateId || null,
     failPointTemplateId: form.actionType === "schedule" ? form.failPointTemplateId || null : null,
@@ -177,8 +206,7 @@ function validateForm(): string | null {
   if (form.triggerType === "once" && !form.onceAt) return "请选择触发时间";
   if (form.actionType === "schedule" && !form.title.trim()) return "请填写生成的日程标题";
   if (form.actionType === "point" && !form.pointTemplateId) return "请选择积分模板";
-  if (form.targetType === "user" && !form.targetUserId) return "请选择目标成员";
-  if (form.targetType === "group" && !form.targetGroupId) return "请选择目标组";
+  if (!form.targetAll && !targetPool.value.length) return "请选择目标成员/组或勾选全体成员";
   return null;
 }
 
@@ -440,19 +468,20 @@ onMounted(async () => {
           </el-radio-group>
         </el-form-item>
         <el-form-item label="目标" required>
-          <el-radio-group v-model="form.targetType">
-            <el-radio-button value="user">指定成员</el-radio-button>
-            <el-radio-button value="group">指定组</el-radio-button>
-            <el-radio-button value="all">全体成员</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="form.targetType === 'user'" label="成员" required>
-          <MemberSelect :org-id="orgId" width="100%" v-model="form.targetUserId" />
-        </el-form-item>
-        <el-form-item v-if="form.targetType === 'group'" label="组" required>
-          <el-select v-model="form.targetGroupId" filterable style="width: 100%">
-            <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" />
-          </el-select>
+          <div style="width: 100%">
+            <el-checkbox v-model="form.targetAll">全体成员（执行时取当时启用的成员）</el-checkbox>
+            <MemberPoolSelect
+              v-if="!form.targetAll"
+              v-model="targetPool"
+              :org-id="orgId"
+              mode="dynamic"
+              placeholder="搜索成员或组加入名单（组在执行时动态展开）"
+              :works="works"
+              :templates="templates"
+              style="margin-top: 6px"
+            />
+            <div v-if="!form.targetAll" class="field-hint" style="margin-top: 4px">选成员/组混选；点 tag 上的齿轮可为该成员单独指定模板（留空跟随全局）</div>
+          </div>
         </el-form-item>
 
         <template v-if="form.actionType === 'schedule'">
@@ -464,7 +493,15 @@ onMounted(async () => {
             <el-input v-model="form.content" type="textarea" :rows="2" maxlength="2000" />
           </el-form-item>
           <el-form-item label="时段">
-            <el-select v-model="form.timeSlotId" clearable filterable style="width: 100%">
+            <el-select
+              v-model="form.timeSlotIds"
+              multiple
+              filterable
+              collapse-tags
+              collapse-tags-tooltip
+              placeholder="时段（可选多个；每个时段独立发奖励/负奖励一次）"
+              style="width: 100%"
+            >
               <el-option v-for="s in timeSlots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
             </el-select>
           </el-form-item>

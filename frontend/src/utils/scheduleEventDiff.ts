@@ -27,10 +27,12 @@ function stateOf(ev: ScheduleEvent): Record<string, string> {
       ? `${s.timeSlotName}（${s.timeSlotRange}）`
       : s.timeSlotName
     : EMPTY;
+  // 多时段：事件上的时段快照列表；老事件回落主时段
+  const slots = (ev.slots ?? []).map((x) => x.name).join("、") || timeSlot;
   return {
     title: ev.title || EMPTY,
     memberName: s.memberName || EMPTY,
-    timeSlot,
+    timeSlot: slots,
     expireTime: ev.expireTime ? fmtExpire(ev.expireTime) : EMPTY,
     workTemplateName: s.workTemplateName || EMPTY,
     pointTemplate: s.pointTemplateName ? tplLabel(s.pointTemplateName, s.pointTemplatePoint) : EMPTY,

@@ -19,6 +19,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const full = await prisma.schedule.findUnique({
       where: { id },
       include: {
+        slots: { orderBy: { createdAt: "asc" }, include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
         workTemplate: { select: { id: true, name: true } },
         pointTemplate: { select: { id: true, name: true, point: true } },
@@ -31,7 +32,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
             events: {
               where: { active: true },
               orderBy: { createdAt: "asc" },
-              include: { attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } } },
+              include: { attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } }, scheduleSlot: { include: { timeSlot: { select: { id: true, name: true } } } } },
             },
           },
         },
