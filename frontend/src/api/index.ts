@@ -543,6 +543,9 @@ export const orgApi = {
   /** 我相关的组织（我是 owner 或成员） */
   myOrgs: (params?: { page?: number; pageSize?: number }) =>
     request<Paged<Org>>({ method: "GET", url: "/org/info", params }),
+  /** 全部组织（仅 superadmin；关键词/状态筛选，分页） */
+  allOrgs: (params?: { keyword?: string; active?: "1" | "0"; page?: number; pageSize?: number }) =>
+    request<Paged<Org>>({ method: "GET", url: "/org/all", params }),
   /** 组织详情（owner / superadmin / 组织成员可见，含统计） */
   detail: (id: string) => request<Org>({ method: "GET", url: "/org/info", params: { id } }),
   create: (name: string, description?: string) =>

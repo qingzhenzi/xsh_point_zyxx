@@ -180,6 +180,16 @@ let testOrgId = "";
 
   const list = await us("GET", "/org/info");
   ok("GET 我的组织（user 只见所属）", list.json?.ok === true);
+
+  // 超管：全部组织（发现 + 进入管理）
+  const allDenied = await ad("GET", "/org/all");
+  ok("admin 读 /org/all → 403", allDenied.status === 403);
+  const all = await sa("GET", "/org/all?pageSize=100");
+  ok("超管读 /org/all 含分页/owner/计数", all.json?.ok === true && all.json.data.total >= 34 && typeof all.json.data.list[0]?.owner?.name === "string" && "orgUsers" in (all.json.data.list[0]?._count ?? {}), JSON.stringify(all.json?.error));
+  const filtered = await sa("GET", `/org/all?keyword=${encodeURIComponent(`__测试组织_${stamp}__`)}&pageSize=50`);
+  ok("关键词过滤命中本轮测试组织", filtered.json?.data?.total === 1 && filtered.json.data.list[0]?.name === `__测试组织_${stamp}__`, JSON.stringify(filtered.json?.error));
+  const detailBypass = await sa("GET", `/org/info?id=${filtered.json?.data?.list?.[0]?.id}`);
+  ok("超管直读非本人组织详情（旁路）", detailBypass.json?.ok === true && detailBypass.json.data.ownerUserId !== "", JSON.stringify(detailBypass.json?.error));
 }
 
 /* ---- 组织公告 ---- */
