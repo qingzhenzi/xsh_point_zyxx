@@ -23,7 +23,18 @@ function swVersion(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [vue(), swVersion()],
+  plugins: [
+    vue({
+      template: {
+        compilerOptions: {
+          // altcha 验证码是原生 Web Component：<altcha-widget> 不能交给 Vue 解析，
+          // 否则会被识别为与自身同名的递归组件 → mount 无限递归 → 白屏栈溢出
+          isCustomElement: (tag) => tag === "altcha-widget",
+        },
+      },
+    }),
+    swVersion(),
+  ],
   resolve: {
     alias: {
       // 与桌面端共享同一份核心源码（api/stores/utils 及其内部 @/ 引用一并解析过去）
@@ -35,6 +46,12 @@ export default defineConfig({
   server: {
     port: 5174,
     // 监听 0.0.0.0：同一局域网内手机可通过 http://<电脑IP>:5174 访问
+    host: true,
+    proxy: { "/api": "http://localhost:3000" },
+  },
+  // preview 同样需要 LAN 监听 + API 代理（手机真机验证生产构建）
+  preview: {
+    port: 4174,
     host: true,
     proxy: { "/api": "http://localhost:3000" },
   },
