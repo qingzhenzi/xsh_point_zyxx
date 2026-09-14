@@ -9,7 +9,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const schema = z.object({
   orgId: z.string().min(1),
-  orgUserId: z.string().min(1),
+  orgMemberId: z.string().min(1),
   action: z.literal("add"), // 仅发放/扣除；流水归档走 PATCH /point/log/[id]
   point: z.number().int(), // 可正可负，0 拒绝
   note: z.string().optional(),
@@ -51,7 +51,7 @@ export async function POST(req: Request) {
     const parsed = schema.safeParse(parsedBody);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, orgUserId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
+    const { orgId, orgMemberId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.point.exec");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
@@ -72,13 +72,13 @@ export async function POST(req: Request) {
       slot = { name: found.name, startTime: found.startTime, endTime: found.endTime };
     }
 
-    const orgUser = await prisma.orgUser.findFirst({ where: { id: orgUserId, orgId } });
-    if (!orgUser) return fail("组织用户不存在", 404);
-    if (!orgUser.active) return fail("成员已归档，无法操作积分", 400);
+    const orgMember = await prisma.orgMember.findFirst({ where: { id: orgMemberId, orgId } });
+    if (!orgMember) return fail("组织用户不存在", 404);
+    if (!orgMember.active) return fail("成员已归档，无法操作积分", 400);
 
     // 快照：成员当时的组及组内工作（含已归档组，记录历史事实）
     const groupMembers = await prisma.groupMember.findMany({
-      where: { orgUserId },
+      where: { orgMemberId },
       include: {
         groupPreset: { select: { name: true } },
         workTemplate: { select: { name: true } },
@@ -87,19 +87,19 @@ export async function POST(req: Request) {
 
     const result = await prisma.$transaction(async (tx) => {
       // 当前余额
-      const current = await tx.point.findUnique({ where: { orgUserId } });
+      const current = await tx.point.findUnique({ where: { orgMemberId } });
       const balance = current?.point ?? 0;
 
       const delta = point!;
       // 更新余额
       await tx.point.upsert({
-        where: { orgUserId },
-        create: { orgId, orgUserId, point: delta },
+        where: { orgMemberId },
+        create: { orgId, orgMemberId, point: delta },
         update: { point: { increment: delta } },
       });
       // 当时状态快照（详情页优先展示快照，旧流水回退实时关联）
       const snapshot = {
-        memberName: orgUser.name,
+        memberName: orgMember.name,
         groups: groupMembers.map((gm) => ({ name: gm.groupPreset.name, work: gm.workTemplate?.name ?? null })),
         ...(tpl && { templateName: tpl.name, templatePoint: tpl.point }),
         ...(slot && {
@@ -114,7 +114,7 @@ export async function POST(req: Request) {
       const log = await tx.pointLog.create({
         data: {
           orgId,
-          orgUserId,
+          orgMemberId,
           point: delta,
           note,
           active: true,
@@ -161,8 +161,8 @@ export async function POST(req: Request) {
       scope: "point",
       action: "exec",
       targetType: "积分发放",
-      targetId: orgUserId,
-      targetLabel: orgUser.name,
+      targetId: orgMemberId,
+      targetLabel: orgMember.name,
       detail: briefDetail({ point, note, balanceAfter: result.balance, template: tpl?.name, timeSlotId }),
     });
 

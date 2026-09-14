@@ -5,12 +5,12 @@ import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
-import { createSchedulesWithEvents, resolveTargetOrgUserIds, validateScheduleRefs, attachOpenRequestState } from "@/lib/schedule";
+import { createSchedulesWithEvents, resolveTargetOrgMemberIds, validateScheduleRefs, attachOpenRequestState } from "@/lib/schedule";
 
 /**
  * 日程列表（管理端，分页）
  * 查询：orgId 必填；status=pending|done|failed|error（缺省全部）；
- *       expired=1 仅未处理且已过期；orgUserId/timeSlotId 过滤；q 标题/内容模糊；
+ *       expired=1 仅未处理且已过期；orgMemberId/timeSlotId 过滤；q 标题/内容模糊；
  *       active=false 查归档
  */
 export async function GET(req: Request) {
@@ -25,7 +25,7 @@ export async function GET(req: Request) {
 
     const status = searchParams.get("status") || undefined;
     const expiredOnly = searchParams.get("expired") === "1";
-    const orgUserId = searchParams.get("orgUserId") || undefined;
+    const orgMemberId = searchParams.get("orgMemberId") || undefined;
     const timeSlotId = searchParams.get("timeSlotId") || undefined;
     const q = searchParams.get("q")?.trim() || undefined;
     const archivedOnly = searchParams.get("active") === "false";
@@ -35,7 +35,7 @@ export async function GET(req: Request) {
       ...(archivedOnly ? { active: false } : { active: true }),
       ...(status && status !== "all" ? { status } : {}),
       ...(expiredOnly ? { status: "pending" as const, expireTime: { lte: new Date() } } : {}),
-      ...(orgUserId ? { orgUserId } : {}),
+      ...(orgMemberId ? { orgMemberId } : {}),
       ...(timeSlotId ? { timeSlotId } : {}),
       ...(q ? { OR: [{ title: { contains: q } }, { content: { contains: q } }] } : {}),
     };
@@ -45,7 +45,7 @@ export async function GET(req: Request) {
       prisma.schedule.findMany({
         where,
         include: {
-          orgUser: { select: { id: true, name: true, active: true } },
+          orgMember: { select: { id: true, name: true, active: true } },
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
           failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
@@ -69,7 +69,7 @@ const createSchema = z.object({
   content: z.string().trim().max(2000).nullish(),
   timeSlotId: z.string().nullish(),
   /** 目标成员与组二选一；组会展开为组内 active 成员每人一条 */
-  orgUserId: z.string().nullish(),
+  orgMemberId: z.string().nullish(),
   groupId: z.string().nullish(),
   workTemplateId: z.string().nullish(),
   pointTemplateId: z.string().nullish(),
@@ -86,11 +86,11 @@ export async function POST(req: Request) {
     const parsed = createSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, title, content, timeSlotId, orgUserId, groupId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime } = parsed.data;
-    const wr = await canWriteOrg(auth.user, orgId, "org.schedule.manage");
+    const { orgId, title, content, timeSlotId, orgMemberId, groupId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime } = parsed.data;
+    const wr = await canWriteOrg(auth.user, orgId, ["org.schedule.submit", "org.schedule.manage"]);
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
-    if (!orgUserId && !groupId) return fail("请选择目标成员或组", 400);
-    if (orgUserId && groupId) return fail("目标成员与组只能二选一", 400);
+    if (!orgMemberId && !groupId) return fail("请选择目标成员或组", 400);
+    if (orgMemberId && groupId) return fail("目标成员与组只能二选一", 400);
 
     const refError = await validateScheduleRefs(orgId, { timeSlotId, workTemplateId, pointTemplateId, failPointTemplateId });
     if (refError) return fail(refError, 400);
@@ -101,21 +101,21 @@ export async function POST(req: Request) {
       if (isNaN(expire.getTime())) return fail("过期时间格式无效", 400);
     }
 
-    let orgUserIds: string[];
-    if (orgUserId) {
-      const u = await prisma.orgUser.findFirst({ where: { id: orgUserId, orgId } });
+    let orgMemberIds: string[];
+    if (orgMemberId) {
+      const u = await prisma.orgMember.findFirst({ where: { id: orgMemberId, orgId } });
       if (!u) return fail("目标成员不存在", 404);
       if (!u.active) return fail("目标成员已归档", 400);
-      orgUserIds = [u.id];
+      orgMemberIds = [u.id];
     } else {
-      orgUserIds = await resolveTargetOrgUserIds(orgId, "group", null, groupId);
-      if (!orgUserIds.length) return fail("该组暂无启用中的成员", 400);
+      orgMemberIds = await resolveTargetOrgMemberIds(orgId, "group", null, groupId);
+      if (!orgMemberIds.length) return fail("该组暂无启用中的成员", 400);
     }
 
     const ids = await prisma.$transaction((tx) =>
       createSchedulesWithEvents(tx, {
         orgId,
-        orgUserIds,
+        orgMemberIds,
         content: { title: title.trim(), content, timeSlotId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime: expire },
         eventType: "create",
         operatorUserId: auth.user.id,
@@ -125,7 +125,7 @@ export async function POST(req: Request) {
     const list = await prisma.schedule.findMany({
       where: { id: { in: ids } },
       include: {
-        orgUser: { select: { id: true, name: true, active: true } },
+        orgMember: { select: { id: true, name: true, active: true } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
         pointTemplate: { select: { id: true, name: true, point: true } },
         failPointTemplate: { select: { id: true, name: true, point: true } },
@@ -139,7 +139,7 @@ export async function POST(req: Request) {
       targetType: "日程",
       targetId: ids[0] ?? "",
       targetLabel: title.trim(),
-      detail: briefDetail({ created: ids.length, target: orgUserId ? "user" : "group", orgUserId, groupId, title: title.trim(), expireTime: expire?.toISOString() ?? null }),
+      detail: briefDetail({ created: ids.length, target: orgMemberId ? "user" : "group", orgMemberId, groupId, title: title.trim(), expireTime: expire?.toISOString() ?? null }),
     });
     return ok({ created: ids.length, list }, 201);
   } catch (e) {

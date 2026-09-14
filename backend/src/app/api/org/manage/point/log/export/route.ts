@@ -23,7 +23,7 @@ export async function GET(req: Request) {
     const logs = await prisma.pointLog.findMany({
       where,
       include: {
-        orgUser: { select: { name: true } },
+        orgMember: { select: { name: true } },
         pointTemplate: { select: { name: true, point: true } },
         timeSlot: { select: { name: true, startTime: true, endTime: true } },
       },
@@ -36,7 +36,7 @@ export async function GET(req: Request) {
 
     const rows = logs.map((l) => [
       new Date(l.createdAt).toLocaleString("zh-CN", { hour12: false }),
-      l.orgUser?.name ?? "",
+      l.orgMember?.name ?? "",
       l.point,
       l.note ?? "",
       l.active ? "流水" : "归档",

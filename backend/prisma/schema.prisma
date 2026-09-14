@@ -66,7 +66,8 @@ model User {
   updatedAt    DateTime @updatedAt @map("updated_at")
 
   ownedOrgs Org[]
-  orgUsers  OrgUser[]
+  orgMembers  OrgMember[]
+  orgUsers    OrgUser[]
 
   @@map("user")
 }
@@ -84,7 +85,8 @@ model Org {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   owner        User          @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
-  orgUsers     OrgUser[]
+  orgMembers     OrgMember[]
+  orgUsers       OrgUser[]
   workTemplates WorkTemplate[]
   groupPresets GroupPreset[]
   groupMembers GroupMember[]
@@ -101,8 +103,8 @@ model Org {
   @@map("org")
 }
 
-// ===== 组织用户（user_id 可空，无绑定仅组织内成员） =====
-model OrgUser {
+// ===== 组织成员（被记分/参与日程的人；user_id 可空，无绑定仅组织内成员；无管理权限概念） =====
+model OrgMember {
   id          String   @id @default(cuid())
   userId      String?  @map("user_id")
   orgId       String   @map("org_id")
@@ -114,8 +116,6 @@ model OrgUser {
   phone       String?
   /// 邮箱（选填；仅编辑页展示）
   email       String?
-  /// 组织级 RBAC 权限（JSON 数组，键见 lib/permissions.ts；owner/superadmin 忽略此表全有）
-  permissions String?
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
@@ -127,6 +127,24 @@ model OrgUser {
   groupMembers GroupMember[]
   schedules     Schedule[]
   scheduledTasks ScheduledTask[] @relation("taskTargetUser")
+
+  @@unique([orgId, userId])
+  @@map("org_member")
+}
+
+// ===== 组织用户（邀请系统用户加入，持有组织级 RBAC 管理权限；不参与记分） =====
+model OrgUser {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  orgId       String   @map("org_id")
+  /// 组织级 RBAC 权限（JSON 数组，键见 lib/permissions.ts；owner/superadmin 忽略此表全有）
+  permissions String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  org  Org  @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([orgId, userId])
   @@map("org_user")
@@ -172,18 +190,18 @@ model GroupPreset {
 model GroupMember {
   id             String   @id @default(cuid())
   orgId          String   @map("org_id")
-  orgUserId      String   @map("org_user_id")
+  orgMemberId      String   @map("org_member_id")
   groupId        String   @map("group_id")
   workTemplateId String   @map("work_template_id")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
   org          Org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  orgUser      OrgUser      @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  orgMember      OrgMember      @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
   groupPreset  GroupPreset  @relation(fields: [groupId], references: [id], onDelete: Cascade)
   workTemplate WorkTemplate @relation(fields: [workTemplateId], references: [id], onDelete: Cascade)
 
-  @@unique([orgUserId, groupId, workTemplateId])
+  @@unique([orgMemberId, groupId, workTemplateId])
   @@map("group_member")
 }
 
@@ -216,13 +234,13 @@ model PointTemplate {
 model Point {
   id        String   @id @default(cuid())
   orgId     String   @map("org_id")
-  orgUserId String   @unique @map("org_user_id")
+  orgMemberId String   @unique @map("org_member_id")
   point     Int      @default(0)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   org     Org     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  orgUser OrgUser @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  orgMember OrgMember @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
 
   @@map("point")
 }
@@ -231,7 +249,7 @@ model Point {
 model PointLog {
   id        String   @id @default(cuid())
   orgId     String   @map("org_id")
-  orgUserId String   @map("org_user_id")
+  orgMemberId String   @map("org_member_id")
   point     Int
   note      String?
   active    Boolean  @default(true)
@@ -245,7 +263,7 @@ model PointLog {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   org     Org     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  orgUser OrgUser @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  orgMember OrgMember @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
   pointTemplate PointTemplate? @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
   timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
   attachments   PointLogAttachment[]
@@ -305,7 +323,7 @@ model Schedule {
   /// 目标时段（标记/展示用，可空）
   timeSlotId          String?   @map("time_slot_id")
   /// 目标成员（组编排已展开为每人一条）
-  orgUserId           String?   @map("org_user_id")
+  orgMemberId           String?   @map("org_member_id")
   workTemplateId      String?   @map("work_template_id")
   /// 完成时发放的积分模板
   pointTemplateId     String?   @map("point_template_id")
@@ -318,7 +336,7 @@ model Schedule {
 
   org          Org            @relation(fields: [orgId], references: [id], onDelete: Cascade)
   timeSlot     TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
-  orgUser      OrgUser?       @relation(fields: [orgUserId], references: [id], onDelete: Cascade)
+  orgMember      OrgMember?       @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
   workTemplate WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
   pointTemplate       PointTemplate? @relation("schedulePointTemplate", fields: [pointTemplateId], references: [id], onDelete: SetNull)
   failPointTemplate   PointTemplate? @relation("scheduleFailPointTemplate", fields: [failPointTemplateId], references: [id], onDelete: SetNull)
@@ -327,7 +345,7 @@ model Schedule {
   changeRequests ScheduleChangeRequest[]
 
   @@index([orgId, status])
-  @@index([orgUserId])
+  @@index([orgMemberId])
   @@map("schedule")
 }
 
@@ -342,7 +360,7 @@ model ScheduleEvent {
   title               String
   content             String?
   timeSlotId          String?   @map("time_slot_id")
-  orgUserId           String?   @map("org_user_id")
+  orgMemberId           String?   @map("org_member_id")
   workTemplateId      String?   @map("work_template_id")
   pointTemplateId     String?   @map("point_template_id")
   failPointTemplateId String?   @map("fail_point_template_id")
@@ -476,7 +494,7 @@ model ScheduledTask {
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
   org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  targetUser   OrgUser?      @relation("taskTargetUser", fields: [targetUserId], references: [id], onDelete: Cascade)
+  targetUser   OrgMember?      @relation("taskTargetUser", fields: [targetUserId], references: [id], onDelete: Cascade)
   targetGroup  GroupPreset?  @relation(fields: [targetGroupId], references: [id], onDelete: Cascade)
   timeSlot     TimeSlot?     @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
   workTemplate WorkTemplate? @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
@@ -518,7 +536,7 @@ model ScheduledTaskRun {
 model AuditLog {
   id             String   @id @default(cuid())
   orgId          String?  @map("org_id")
-  scope          String // org|orgUser|point|pointLog|pointTemplate|pointAttachment|work|timeSlot|group|groupMember|schedule|scheduleRequest|task|alert|user|systemCfg
+  scope          String // org|orgMember|point|pointLog|pointTemplate|pointAttachment|work|timeSlot|group|groupMember|schedule|scheduleRequest|task|alert|user|systemCfg
   action         String // create|update|archive|restore|delete|exec|review|submit|run|system-run|password-reset
   targetType     String   @map("target_type")
   targetId       String   @map("target_id")

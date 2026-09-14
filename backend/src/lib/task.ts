@@ -61,7 +61,7 @@ export function validateTaskTriggerAction(data: TaskInput): string | null {
 /** 校验任务目标与引用归属，返回错误文案或 null */
 export async function validateTaskRefs(orgId: string, data: TaskInput): Promise<string | null> {
   if (data.targetType === "user" && data.targetUserId) {
-    const u = await prisma.orgUser.findFirst({ where: { id: data.targetUserId, orgId } });
+    const u = await prisma.orgMember.findFirst({ where: { id: data.targetUserId, orgId } });
     if (!u) return "目标成员不存在";
     if (!u.active) return "目标成员已归档";
   }

@@ -24,7 +24,7 @@ const groupRules = { name: [{ required: true, message: "请输入组名", trigge
 /* 加成员 */
 const memberDialog = ref(false);
 const memberGroupId = ref("");
-const memberForm = reactive({ orgUserId: "", workTemplateId: "" });
+const memberForm = reactive({ orgMemberId: "", workTemplateId: "" });
 
 /* ---------- 组员编辑 / 迁移 ---------- */
 const editDialog = ref(false);
@@ -233,18 +233,18 @@ async function batchRemoveGroups() {
 
 function openAddMember(groupId: string) {
   memberGroupId.value = groupId;
-  memberForm.orgUserId = "";
+  memberForm.orgMemberId = "";
   memberForm.workTemplateId = "";
   memberDialog.value = true;
 }
 
 async function addMember() {
-  if (!memberForm.orgUserId || !memberForm.workTemplateId) {
+  if (!memberForm.orgMemberId || !memberForm.workTemplateId) {
     ElMessage.warning("请选择成员和工作模板");
     return;
   }
   try {
-    await orgApi.addGroupMember(memberGroupId.value, memberForm.orgUserId, memberForm.workTemplateId);
+    await orgApi.addGroupMember(memberGroupId.value, memberForm.orgMemberId, memberForm.workTemplateId);
     ElMessage.success("添加成功");
     memberDialog.value = false;
     load();
@@ -362,7 +362,7 @@ defineExpose({ reload: load });
     <el-dialog v-model="memberDialog" title="添加组成员" width="440px">
       <el-form label-position="top" @submit.prevent="addMember">
         <el-form-item label="成员" required>
-          <MemberSelect v-model="memberForm.orgUserId" :org-id="props.orgId" />
+          <MemberSelect v-model="memberForm.orgMemberId" :org-id="props.orgId" />
         </el-form-item>
         <el-form-item label="工作模板" required>
           <el-select v-model="memberForm.workTemplateId" placeholder="选择该成员在本组承担的工作" filterable style="width: 100%">

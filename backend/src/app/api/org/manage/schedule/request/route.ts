@@ -31,7 +31,7 @@ export async function GET(req: Request) {
           schedule: {
             select: {
               id: true, title: true, status: true, content: true, expireTime: true,
-              orgUser: { select: { id: true, name: true } },
+              orgMember: { select: { id: true, name: true } },
               timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
             },
           },

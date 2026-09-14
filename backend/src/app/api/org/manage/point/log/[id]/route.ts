@@ -18,7 +18,7 @@ export async function GET(
     const log = await prisma.pointLog.findUnique({
       where: { id },
       include: {
-        orgUser: { select: { id: true, name: true } },
+        orgMember: { select: { id: true, name: true } },
         pointTemplate: { select: { id: true, name: true, point: true } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
         attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } },
@@ -69,7 +69,7 @@ export async function PATCH(
 
     if (log.active === active) {
       // 幂等
-      const balance = (await prisma.point.findUnique({ where: { orgUserId: log.orgUserId } }))?.point ?? 0;
+      const balance = (await prisma.point.findUnique({ where: { orgMemberId: log.orgMemberId } }))?.point ?? 0;
       return ok({ log, balance });
     }
 
@@ -78,7 +78,7 @@ export async function PATCH(
         where: { id },
         data: { active, ...(active ? { archiveReason: null } : { archiveReason: archiveReason! }) },
         include: {
-          orgUser: { select: { id: true, name: true } },
+          orgMember: { select: { id: true, name: true } },
           pointTemplate: { select: { id: true, name: true, point: true } },
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } },
@@ -87,12 +87,12 @@ export async function PATCH(
       // 重算余额 = SUM(active 流水)（自动修复历史不一致）
       const sum = await tx.pointLog.aggregate({
         _sum: { point: true },
-        where: { orgUserId: log.orgUserId, active: true },
+        where: { orgMemberId: log.orgMemberId, active: true },
       });
       const balance = sum._sum.point ?? 0;
       await tx.point.upsert({
-        where: { orgUserId: log.orgUserId },
-        create: { orgId: log.orgId, orgUserId: log.orgUserId, point: balance },
+        where: { orgMemberId: log.orgMemberId },
+        create: { orgId: log.orgId, orgMemberId: log.orgMemberId, point: balance },
         update: { point: balance },
       });
       return { log: updated, balance };
@@ -105,7 +105,7 @@ export async function PATCH(
       action: active ? "restore" : "archive",
       targetType: "积分流水",
       targetId: result.log.id,
-      detail: briefDetail({ point: result.log.point, memberName: result.log.orgUser?.name, archiveReason, balanceAfter: result.balance }),
+      detail: briefDetail({ point: result.log.point, memberName: result.log.orgMember?.name, archiveReason, balanceAfter: result.balance }),
     });
 
     return ok(result);

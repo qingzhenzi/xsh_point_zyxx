@@ -9,7 +9,7 @@ export interface ScheduleContent {
   title: string;
   content?: string | null;
   timeSlotId?: string | null;
-  orgUserId?: string | null;
+  orgMemberId?: string | null;
   workTemplateId?: string | null;
   pointTemplateId?: string | null;
   failPointTemplateId?: string | null;
@@ -17,7 +17,7 @@ export interface ScheduleContent {
 }
 
 /** 解析任务/创建目标为组织成员 id 列表（user 单人 / group 组内 active 成员 / all 全体 active 成员） */
-export async function resolveTargetOrgUserIds(
+export async function resolveTargetOrgMemberIds(
   orgId: string,
   targetType: string,
   targetUserId?: string | null,
@@ -25,19 +25,19 @@ export async function resolveTargetOrgUserIds(
 ): Promise<string[]> {
   if (targetType === "user") {
     if (!targetUserId) return [];
-    const u = await prisma.orgUser.findFirst({ where: { id: targetUserId, orgId }, select: { id: true } });
+    const u = await prisma.orgMember.findFirst({ where: { id: targetUserId, orgId }, select: { id: true } });
     return u ? [u.id] : [];
   }
   if (targetType === "group") {
     if (!targetGroupId) return [];
     const members = await prisma.groupMember.findMany({
-      where: { groupId: targetGroupId, orgId, orgUser: { active: true } },
-      select: { orgUserId: true },
+      where: { groupId: targetGroupId, orgId, orgMember: { active: true } },
+      select: { orgMemberId: true },
     });
-    return [...new Set(members.map((m) => m.orgUserId))];
+    return [...new Set(members.map((m) => m.orgMemberId))];
   }
   if (targetType === "all") {
-    const all = await prisma.orgUser.findMany({ where: { orgId, active: true }, select: { id: true } });
+    const all = await prisma.orgMember.findMany({ where: { orgId, active: true }, select: { id: true } });
     return all.map((u) => u.id);
   }
   return [];
@@ -85,7 +85,7 @@ export async function validateScheduleRefs(
 export async function buildScheduleSnapshot(
   client: Client,
   data: {
-    orgUserId?: string | null;
+    orgMemberId?: string | null;
     timeSlotId?: string | null;
     workTemplateId?: string | null;
     pointTemplateId?: string | null;
@@ -93,8 +93,8 @@ export async function buildScheduleSnapshot(
   }
 ) {
   const [user, slot, work, tpl, failTpl] = await Promise.all([
-    data.orgUserId
-      ? client.orgUser.findFirst({ where: { id: data.orgUserId }, select: { name: true } })
+    data.orgMemberId
+      ? client.orgMember.findFirst({ where: { id: data.orgMemberId }, select: { name: true } })
       : Promise.resolve(null),
     data.timeSlotId
       ? client.timeSlot.findFirst({ where: { id: data.timeSlotId }, select: { name: true, startTime: true, endTime: true } })
@@ -129,7 +129,7 @@ export async function createSchedulesWithEvents(
   client: Client,
   args: {
     orgId: string;
-    orgUserIds: string[];
+    orgMemberIds: string[];
     content: ScheduleContent;
     /** create 手动创建 / task 定时任务生成 */
     eventType?: "create" | "task";
@@ -138,14 +138,14 @@ export async function createSchedulesWithEvents(
   }
 ): Promise<string[]> {
   const created: string[] = [];
-  for (const orgUserId of args.orgUserIds) {
+  for (const orgMemberId of args.orgMemberIds) {
     const schedule = await client.schedule.create({
       data: {
         orgId: args.orgId,
         title: args.content.title,
         content: args.content.content ?? null,
         timeSlotId: args.content.timeSlotId ?? null,
-        orgUserId,
+        orgMemberId,
         workTemplateId: args.content.workTemplateId ?? null,
         pointTemplateId: args.content.pointTemplateId ?? null,
         failPointTemplateId: args.content.failPointTemplateId ?? null,
@@ -153,7 +153,7 @@ export async function createSchedulesWithEvents(
         status: "pending",
       },
     });
-    const snapshot = await buildScheduleSnapshot(client, { ...args.content, orgUserId });
+    const snapshot = await buildScheduleSnapshot(client, { ...args.content, orgMemberId });
     await client.scheduleEvent.create({
       data: {
         orgId: args.orgId,
@@ -162,7 +162,7 @@ export async function createSchedulesWithEvents(
         title: args.content.title,
         content: args.content.content ?? null,
         timeSlotId: args.content.timeSlotId ?? null,
-        orgUserId,
+        orgMemberId,
         workTemplateId: args.content.workTemplateId ?? null,
         pointTemplateId: args.content.pointTemplateId ?? null,
         failPointTemplateId: args.content.failPointTemplateId ?? null,
@@ -188,7 +188,7 @@ export async function issueTemplatePoints(
   client: Client,
   args: {
     orgId: string;
-    orgUserId: string;
+    orgMemberId: string;
     templateId: string;
     amountOverride?: number | null;
     note?: string | null;
@@ -212,24 +212,24 @@ export async function issueTemplatePoints(
     if (tpl.maxPoint != null && delta > tpl.maxPoint) throw new BizError(`分值 ${delta} 超过模板上限 ${tpl.maxPoint}`);
   }
 
-  const orgUser = await client.orgUser.findFirst({ where: { id: args.orgUserId, orgId: args.orgId } });
-  if (!orgUser) throw new BizError("组织成员不存在");
-  if (!orgUser.active) throw new BizError("成员已归档，无法发放积分");
+  const orgMember = await client.orgMember.findFirst({ where: { id: args.orgMemberId, orgId: args.orgId } });
+  if (!orgMember) throw new BizError("组织成员不存在");
+  if (!orgMember.active) throw new BizError("成员已归档，无法发放积分");
 
   // 快照：成员当时的组及组内工作（含已归档组，记录历史事实）
   const groupMembers = await client.groupMember.findMany({
-    where: { orgUserId: args.orgUserId },
+    where: { orgMemberId: args.orgMemberId },
     include: { groupPreset: { select: { name: true } }, workTemplate: { select: { name: true } } },
   });
   const slot = args.timeSlotId
     ? await client.timeSlot.findFirst({ where: { id: args.timeSlotId }, select: { name: true, startTime: true, endTime: true } })
     : null;
 
-  const current = await client.point.findUnique({ where: { orgUserId: args.orgUserId } });
+  const current = await client.point.findUnique({ where: { orgMemberId: args.orgMemberId } });
   const balance = current?.point ?? 0;
 
   const snapshot = {
-    memberName: orgUser.name,
+    memberName: orgMember.name,
     groups: groupMembers.map((gm) => ({ name: gm.groupPreset.name, work: gm.workTemplate?.name ?? null })),
     templateName: tpl.name,
     templatePoint: tpl.point,
@@ -244,7 +244,7 @@ export async function issueTemplatePoints(
   const log = await client.pointLog.create({
     data: {
       orgId: args.orgId,
-      orgUserId: args.orgUserId,
+      orgMemberId: args.orgMemberId,
       point: delta,
       note: args.note ?? null,
       active: true,
@@ -254,8 +254,8 @@ export async function issueTemplatePoints(
     },
   });
   await client.point.upsert({
-    where: { orgUserId: args.orgUserId },
-    create: { orgId: args.orgId, orgUserId: args.orgUserId, point: delta },
+    where: { orgMemberId: args.orgMemberId },
+    create: { orgId: args.orgId, orgMemberId: args.orgMemberId, point: delta },
     update: { point: { increment: delta } },
   });
   return { point: delta, logId: log.id };

@@ -19,13 +19,13 @@ export async function getManageableOrg(user: User, orgId: string) {
 
 /**
  * 管理端写操作守卫：权限 + 归档拦截。
- * 全有：superadmin、组织 owner；绑定账号的活跃成员需拥有 perm 权限（组织级 RBAC）。
+ * 全有：superadmin、组织 owner；活跃组织用户（邀请加入、持 RBAC 权限）需拥有 perm 权限。
  * GET/读操作请用 canReadOrg（归档组织仍可查看，但不可操作）。
  */
 export async function canWriteOrg(
   user: User,
   orgId: string,
-  perm: string
+  perm: string | string[]
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   const org = await prisma.org.findUnique({ where: { id: orgId } });
   if (!org) return { ok: false, status: 404, error: "组织不存在" };
@@ -33,11 +33,12 @@ export async function canWriteOrg(
     if (!org.active) return { ok: false, status: 400, error: "组织已归档，不可操作" };
     return { ok: true };
   }
+  const perms = Array.isArray(perm) ? perm : [perm];
   const mine = await prisma.orgUser.findFirst({
     where: { orgId, userId: user.id, active: true },
-    select: { id: true, permissions: true },
+    select: { permissions: true },
   });
-  if (!mine || !permsAllow(mine.permissions, perm)) {
+  if (!mine || !perms.some((p) => permsAllow(mine.permissions, p))) {
     return { ok: false, status: 403, error: "无权操作该组织" };
   }
   if (!org.active) return { ok: false, status: 400, error: "组织已归档，不可操作" };
@@ -45,7 +46,7 @@ export async function canWriteOrg(
 }
 
 /**
- * 读守卫：superadmin / owner 全有；活跃绑定成员拥有 perms 中任一权限即可。
+ * 读守卫：superadmin / owner 全有；活跃组织用户拥有 perms 中任一权限即可。
  * 用于管理端 GET 接口（归档组织也可读）。
  */
 export async function canReadOrg(user: User, orgId: string, perms: string[]): Promise<boolean> {

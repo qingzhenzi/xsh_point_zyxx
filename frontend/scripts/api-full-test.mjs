@@ -186,7 +186,7 @@ let testOrgId = "";
   const allDenied = await ad("GET", "/org/all");
   ok("admin 读 /org/all → 403", allDenied.status === 403);
   const all = await sa("GET", "/org/all?pageSize=100");
-  ok("超管读 /org/all 含分页/owner/计数", all.json?.ok === true && all.json.data.total >= 34 && typeof all.json.data.list[0]?.owner?.name === "string" && "orgUsers" in (all.json.data.list[0]?._count ?? {}), JSON.stringify(all.json?.error));
+  ok("超管读 /org/all 含分页/owner/计数", all.json?.ok === true && all.json.data.total >= 1 && typeof all.json.data.list[0]?.owner?.name === "string" && "orgMembers" in (all.json.data.list[0]?._count ?? {}), JSON.stringify(all.json?.error));
   const filtered = await sa("GET", `/org/all?keyword=${encodeURIComponent(`__测试组织_${stamp}__`)}&pageSize=50`);
   ok("关键词过滤命中本轮测试组织", filtered.json?.data?.total === 1 && filtered.json.data.list[0]?.name === `__测试组织_${stamp}__`, JSON.stringify(filtered.json?.error));
   const detailBypass = await sa("GET", `/org/info?id=${filtered.json?.data?.list?.[0]?.id}`);
@@ -199,7 +199,7 @@ let testOrgId = "";
     // 预置：成员（绑 us 会话）+ 时段 + 日程 → 用于成员侧拦截验证
     const m = (await ad("POST", "/org/manage/user", { orgId: aid, name: "乙", userId: (await us("GET", "/user/info")).json.data.id })).json.data;
     const slot = (await ad("POST", "/org/manage/timeslot", { orgId: aid, name: "上午", startTime: "09:00", endTime: "12:00" })).json.data;
-    const sched = await ad("POST", "/org/manage/schedule", { orgId: aid, title: "归档前日程", timeSlotId: slot.id, orgUserId: m.id });
+    const sched = await ad("POST", "/org/manage/schedule", { orgId: aid, title: "归档前日程", timeSlotId: slot.id, orgMemberId: m.id });
     ok("归档前可建日程", sched.json?.ok === true, JSON.stringify(sched.json?.error));
     const schedId = sched.json?.data?.list?.[0]?.id;
 
@@ -210,7 +210,7 @@ let testOrgId = "";
 
     const addMember = await ad("POST", "/org/manage/user", { orgId: aid, name: "新人" });
     ok("归档组织添加成员 → 400 已归档", addMember.status === 400 && (addMember.json?.error || "").includes("已归档"), JSON.stringify(addMember.json));
-    const exec = await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m.id, point: 1, content: "x", action: "add" });
+    const exec = await ad("POST", "/org/manage/point/exec", { orgId: aid, orgMemberId: m.id, point: 1, content: "x", action: "add" });
     ok("归档组织发分 → 400 已归档", exec.status === 400 && (exec.json?.error || "").includes("已归档"), JSON.stringify(exec.json));
     const apply = await us("POST", `/org/schedule/${schedId}/request`, { targetType: "done", content: "完成了" });
     ok("归档组织成员申请 → 400 已归档", apply.status === 400 && (apply.json?.error || "").includes("已归档"), JSON.stringify(apply.json));
@@ -322,7 +322,7 @@ let groupMemberId = "";
   groupId = created.json?.data?.id;
 
   const added = await ad("POST", `/org/manage/group/${groupId}/member`, {
-    orgUserId: testMemberId, workTemplateId: workId,
+    orgMemberId: testMemberId, workTemplateId: workId,
   });
   ok("POST 添加组员（关联工作）", added.json?.ok === true, added.json?.error);
   groupMemberId = added.json?.data?.id;
@@ -391,28 +391,28 @@ let slotId = "";
   ok("user 访问时段管理 → 403", byUserSlot.status === 403);
 
   const add = await ad("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 8, note: "测试加分",
+    orgId: testOrgId, orgMemberId: testMemberId, action: "add", point: 8, note: "测试加分",
     pointTemplateId: tplId, timeSlotId: slotId,
   });
   ok("exec add（带模板+时段）", add.json?.ok === true && add.json.data.balance === 8);
 
   const add2 = await ad("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "add", point: -3,
+    orgId: testOrgId, orgMemberId: testMemberId, action: "add", point: -3,
   });
   ok("exec add（负数扣分）", add2.json?.ok === true && add2.json.data.balance === 5);
 
   const noPoint = await ad("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "add",
+    orgId: testOrgId, orgMemberId: testMemberId, action: "add",
   });
   ok("add 缺 point → 400", noPoint.status === 400);
 
   const zeroPoint = await ad("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 0,
+    orgId: testOrgId, orgMemberId: testMemberId, action: "add", point: 0,
   });
   ok("add point=0 → 400", zeroPoint.status === 400);
 
   const badAction = await ad("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "archive",
+    orgId: testOrgId, orgMemberId: testMemberId, action: "archive",
   });
   ok("exec action=archive 已移除 → 400", badAction.status === 400);
 
@@ -473,7 +473,7 @@ let slotId = "";
   ok("归档不存在流水 → 404", noLog.status === 404);
 
   const byUser = await us("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 1,
+    orgId: testOrgId, orgMemberId: testMemberId, action: "add", point: 1,
   });
   ok("user 发积分 → 403", byUser.status === 403);
 }
@@ -492,7 +492,7 @@ console.log("\n── 成员归档/恢复 ──");
   ok("归档成员甲", a1.json?.ok === true && a1.json.data.active === false);
   // 归档成员不能发分
   const blocked = await ad("POST", "/org/manage/point/exec", {
-    orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 1,
+    orgId: testOrgId, orgMemberId: testMemberId, action: "add", point: 1,
   });
   ok("归档成员发分 → 400", blocked.status === 400, blocked.json?.error);
   // 列表默认不显示归档成员，active=all 可见
@@ -552,10 +552,10 @@ console.log("\n── 流水分析 /org/manage/point/analyze ──");
   const tA = (await ad("POST", "/org/manage/point/template", { orgId: aid, name: "模板A", point: 5 })).json.data;
   const tB = (await ad("POST", "/org/manage/point/template", { orgId: aid, name: "模板B", point: -2 })).json.data;
   const slot = (await ad("POST", "/org/manage/timeslot", { orgId: aid, name: "上午", startTime: "09:00", endTime: "12:00" })).json.data;
-  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m1.id, action: "add", point: 5, pointTemplateId: tA.id, timeSlotId: slot.id });
-  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m1.id, action: "add", point: -2, pointTemplateId: tB.id });
-  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m1.id, action: "add", point: -2, pointTemplateId: tB.id });
-  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m2.id, action: "add", point: 5, pointTemplateId: tA.id });
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgMemberId: m1.id, action: "add", point: 5, pointTemplateId: tA.id, timeSlotId: slot.id });
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgMemberId: m1.id, action: "add", point: -2, pointTemplateId: tB.id });
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgMemberId: m1.id, action: "add", point: -2, pointTemplateId: tB.id });
+  await ad("POST", "/org/manage/point/exec", { orgId: aid, orgMemberId: m2.id, action: "add", point: 5, pointTemplateId: tA.id });
 
   const an = await ad("GET", `/org/manage/point/analyze?orgId=${aid}&type=active`);
   const d = an.json?.data;
@@ -587,8 +587,8 @@ console.log("\n── 流水分析 /org/manage/point/analyze ──");
   ok("direction=plus 仅统计加分", anPlus.summary.minus === 0 && anPlus.summary.plus === 10);
 
   // templateId 筛选（列表接口，供透视单元格下钻）
-  const byTpl = await ad("GET", `/org/manage/point/log?orgId=${aid}&orgUserId=${m1.id}&templateId=${tB.id}&type=active`);
-  const byTplAll = await ad("GET", `/org/manage/point/log?orgId=${aid}&orgUserId=${m1.id}&templateId=${tB.id}`);
+  const byTpl = await ad("GET", `/org/manage/point/log?orgId=${aid}&orgMemberId=${m1.id}&templateId=${tB.id}&type=active`);
+  const byTplAll = await ad("GET", `/org/manage/point/log?orgId=${aid}&orgMemberId=${m1.id}&templateId=${tB.id}`);
   ok(
     "templateId 筛选流水（active=1 / 含归档=2）",
     byTpl.json?.ok === true && byTpl.json.data.total === 1 && byTplAll.json?.data?.total === 2
@@ -638,7 +638,7 @@ console.log("\n── 日程系统 ──");
   const punish = (await ad("POST", "/org/manage/point/template", { orgId: sid, name: "失败罚", point: -3 })).json.data;
   const grp = (await ad("POST", "/org/manage/group", { orgId: sid, name: "值班组" })).json.data;
   const work = (await ad("POST", "/org/manage/work", { orgId: sid, name: "默认工作" })).json.data;
-  const grpAdd = await ad("POST", `/org/manage/group/${grp.id}/member`, { orgUserId: yi.id, workTemplateId: work.id });
+  const grpAdd = await ad("POST", `/org/manage/group/${grp.id}/member`, { orgMemberId: yi.id, workTemplateId: work.id });
   ok("添加组员", grpAdd.json?.ok === true, grpAdd.json?.error);
 
   const balOf = async () => (await ad("GET", `/org/manage/user/${yi.id}/stats`)).json?.data?.balance;
@@ -646,7 +646,7 @@ console.log("\n── 日程系统 ──");
   // ---- 创建 ----
   const noTarget = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "无目标" });
   ok("创建不选成员/组 → 400", noTarget.status === 400);
-  const s1 = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "打扫卫生", content: "三楼", timeSlotId: slot.id, orgUserId: jia.id, pointTemplateId: reward.id, failPointTemplateId: punish.id });
+  const s1 = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "打扫卫生", content: "三楼", timeSlotId: slot.id, orgMemberId: jia.id, pointTemplateId: reward.id, failPointTemplateId: punish.id });
   ok("创建单人日程", s1.json?.ok === true && s1.json.data.created === 1 && s1.json.data.list[0].status === "pending", s1.json?.error);
   const s2 = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "组任务", groupId: grp.id, pointTemplateId: reward.id });
   ok("按组展开（组内 1 人 → 1 条）", s2.json?.ok === true && s2.json.data.created === 1, s2.json?.error);
@@ -719,7 +719,7 @@ console.log("\n── 日程系统 ──");
   ok("重复审核 → 400", reReview.status === 400);
 
   // 覆盖分越界（50 > max 10）→ 审核整体回滚；期望分越界 → 提交即拒
-  const s3 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "越界测试", orgUserId: yi.id, pointTemplateId: reward.id, failPointTemplateId: punish.id })).json.data.list[0];
+  const s3 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "越界测试", orgMemberId: yi.id, pointTemplateId: reward.id, failPointTemplateId: punish.id })).json.data.list[0];
   const badClaim = await us("POST", `/org/schedule/${s3.id}/request`, { targetType: "done", point: 50 });
   ok("期望分超模板范围 → 提交即 400", badClaim.status === 400, badClaim.json?.error);
   await us("POST", `/org/schedule/${s3.id}/request`, { targetType: "done", point: 8 });
@@ -741,7 +741,7 @@ console.log("\n── 日程系统 ──");
   ok("余额 -3", (await balOf()) === bal1 - 3);
 
   // ---- 直审（自提自批） ----
-  const s4 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "直审测试", orgUserId: yi.id, pointTemplateId: reward.id })).json.data.list[0];
+  const s4 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "直审测试", orgMemberId: yi.id, pointTemplateId: reward.id })).json.data.list[0];
   const bal2 = await balOf();
   const direct = await ad("POST", `/org/manage/schedule/${s4.id}/review`, { targetType: "done", content: "管理确认" });
   ok("管理者直审完成", direct.json?.ok === true && direct.json.data.schedule.status === "done" && direct.json.data.issuedPoint === 5, direct.json?.error);
@@ -749,7 +749,7 @@ console.log("\n── 日程系统 ──");
   ok("直审发分 +5", (await balOf()) === bal2 + 5);
 
   // ---- 直审顺带关闭成员申请（去审核 → 直接标记） ----
-  const s6 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "直审带申请", orgUserId: yi.id, pointTemplateId: reward.id })).json.data.list[0];
+  const s6 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "直审带申请", orgMemberId: yi.id, pointTemplateId: reward.id })).json.data.list[0];
   await us("POST", `/org/schedule/${s6.id}/request`, { targetType: "done", point: 3 });
   const direct2 = await ad("POST", `/org/manage/schedule/${s6.id}/review`, { targetType: "done", point: 3 });
   ok("直审回写并关闭成员申请", direct2.json?.ok === true && direct2.json.data.closedRequests === 1 && direct2.json.data.issuedPoint === 3, JSON.stringify(direct2.json));
@@ -757,7 +757,7 @@ console.log("\n── 日程系统 ──");
   const req6 = d6.changeRequests.find((r) => r.status === "closed");
 
   // ---- 固定分模板（失败罚 -3，无 min/max）校验 ----
-  const s7 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "固定分校验", orgUserId: yi.id, pointTemplateId: reward.id, failPointTemplateId: punish.id })).json.data.list[0];
+  const s7 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "固定分校验", orgMemberId: yi.id, pointTemplateId: reward.id, failPointTemplateId: punish.id })).json.data.list[0];
   const badFixedClaim = await us("POST", `/org/schedule/${s7.id}/request`, { targetType: "failed", point: -100 });
   ok("固定分模板期望分≠模板值 → 提交即 400", badFixedClaim.status === 400, badFixedClaim.json?.error);
   const balF = await balOf();
@@ -770,7 +770,7 @@ console.log("\n── 日程系统 ──");
 
   // ---- 过期（仅展示，不改状态） ----
   const pastIso = new Date(Date.now() - 3600e3).toISOString();
-  const s5 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "已过期日程", orgUserId: yi.id, expireTime: pastIso })).json.data.list[0];
+  const s5 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "已过期日程", orgMemberId: yi.id, expireTime: pastIso })).json.data.list[0];
   const expiredList = (await ad("GET", `/org/manage/schedule?orgId=${sid}&expired=1`)).json.data;
   ok("expired=1 筛出过期日程", expiredList.list.some((x) => x.id === s5.id));
   ok("过期不改状态（仍 pending）", expiredList.list.find((x) => x.id === s5.id)?.status === "pending");
@@ -873,7 +873,7 @@ console.log("\n── 审计日志 /audit ──");
   const rows = list1.json.data.list;
 
   // 成员创建：对象 + 操作人姓名 + 操作人 ID
-  const memberCreate = rows.find((r) => r.scope === "orgUser" && r.action === "create" && r.targetLabel === "__成员甲__");
+  const memberCreate = rows.find((r) => r.scope === "orgMember" && r.action === "create" && r.targetLabel === "__成员甲__");
   ok("成员创建审计（操作人+ID）", !!memberCreate && memberCreate.operatorUserId === me.id && memberCreate.operatorName === me.name, JSON.stringify(memberCreate));
   ok("审计含时间戳", !!memberCreate && !isNaN(Date.parse(memberCreate.createdAt)));
 
@@ -902,11 +902,11 @@ console.log("\n── 审计日志 /audit ──");
   // 模板归档审计
   ok("积分模板归档审计", rows.some((r) => r.scope === "pointTemplate" && r.action === "archive"));
   // 成员归档/恢复
-  ok("成员归档+恢复审计", rows.some((r) => r.scope === "orgUser" && r.action === "archive") && rows.some((r) => r.scope === "orgUser" && r.action === "restore"));
+  ok("成员归档+恢复审计", rows.some((r) => r.scope === "orgMember" && r.action === "archive") && rows.some((r) => r.scope === "orgMember" && r.action === "restore"));
 
   // scope 筛选
-  const onlyUser = await ad("GET", `/audit?orgId=${testOrgId}&scope=orgUser&pageSize=100`);
-  ok("scope 筛选生效", onlyUser.json?.data?.list?.every((r) => r.scope === "orgUser") === true);
+  const onlyUser = await ad("GET", `/audit?orgId=${testOrgId}&scope=orgMember&pageSize=100`);
+  ok("scope 筛选生效", onlyUser.json?.data?.list?.every((r) => r.scope === "orgMember") === true);
   // operatorType 筛选（机械校验）+ 系统操作不绑定主体
   const sysRows = await ad("GET", `/audit?orgId=${testOrgId}&operatorType=system`);
   ok("operatorType=system 筛选生效", sysRows.json?.data?.list?.every((r) => r.operatorType === "system") === true);
@@ -916,7 +916,7 @@ console.log("\n── 审计日志 /audit ──");
   ok("关键词搜对象名", (q.json?.data?.total ?? 0) >= 1);
 
   // 新发一笔积分 → 流水快照含操作人 + 审计行
-  const exec2 = await ad("POST", "/org/manage/point/exec", { orgId: testOrgId, orgUserId: testMemberId, action: "add", point: 1, note: "审计快照验证" });
+  const exec2 = await ad("POST", "/org/manage/point/exec", { orgId: testOrgId, orgMemberId: testMemberId, action: "add", point: 1, note: "审计快照验证" });
   ok("审计验证发分", exec2.json?.ok === true, exec2.json?.error);
   const snap2 = exec2.json?.data?.log?.snapshot;
   ok("流水快照含操作人（姓名+ID）", snap2?.operator?.id === me.id && snap2?.operator?.name === me.name, JSON.stringify(snap2));
@@ -924,7 +924,7 @@ console.log("\n── 审计日志 /audit ──");
   ok("积分发放审计行", auditExec.list.some((r) => r.targetId === testMemberId));
 
   // 直审审计（主组织新建最小日程并直审）
-  const schedAudit = await ad("POST", "/org/manage/schedule", { orgId: testOrgId, title: "__审计直审__", orgUserId: testMemberId, pointTemplateId: tplId });
+  const schedAudit = await ad("POST", "/org/manage/schedule", { orgId: testOrgId, title: "__审计直审__", orgMemberId: testMemberId, pointTemplateId: tplId });
   const schedRow = schedAudit.json?.data?.list?.[0];
   ok("审计直审日程创建", !!schedRow, schedAudit.json?.error);
   if (schedRow) {
@@ -932,7 +932,7 @@ console.log("\n── 审计日志 /audit ──");
     ok("直审落地", rv.json?.ok === true, rv.json?.error);
     const rvAudit = (await ad("GET", `/audit?orgId=${testOrgId}&scope=schedule&action=review`)).json.data;
     ok("直审审计行（含发分）", rvAudit.list.some((r) => r.targetId === schedRow.id && r.detail?.issuedPoint != null));
-    const rvLog = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&orgUserId=${testMemberId}&page=1&pageSize=1`);
+    const rvLog = await ad("GET", `/org/manage/point/log?orgId=${testOrgId}&orgMemberId=${testMemberId}&page=1&pageSize=1`);
     const rvLogId = rvLog.json?.data?.list?.[0]?.id;
     const rvLogDetail = await ad("GET", `/org/manage/point/log/${rvLogId}`);
     ok("直审流水快照含操作人", rvLogDetail.json?.data?.snapshot?.operator?.id === me.id, JSON.stringify(rvLogDetail.json?.data?.snapshot));
@@ -1002,7 +1002,7 @@ console.log("\n── 两级 RBAC 权限 ──");
   const catUs = await us("GET", "/system/permissions");
   ok(
     "GET /system/permissions（登录即可读，目录+模板完整）",
-    catUs.status === 200 && catUs.json?.data?.system?.length === 5 && catUs.json?.data?.org?.length === 15 && catUs.json.data.templates.org.length >= 4,
+    catUs.status === 200 && catUs.json?.data?.system?.length === 5 && catUs.json?.data?.org?.length === 16 && catUs.json.data.templates.org.length >= 4,
     `system=${catUs.json?.data?.system?.length} org=${catUs.json?.data?.org?.length}`
   );
 
@@ -1017,37 +1017,67 @@ console.log("\n── 两级 RBAC 权限 ──");
   ok("superadmin 清空 us 系统权限 → 200", saRevoke.status === 200);
   ok("us 权限收回后再访用户列表 → 403", (await us("GET", "/user/manage")).status === 403);
 
-  // ── 组织级 ──
+  // ── 组织级：成员（被记分）与组织用户（持权限）是两类实体 ──
   const orgR = await sa("POST", "/org/info", { name: `__RBAC_${stamp}__`, description: "RBAC 专用" });
   rbacOrgId = orgR.json?.data?.id ?? "";
   const ruR = await sa("POST", "/org/manage/user", { orgId: rbacOrgId, name: "乙", userId: usInfo.id });
   const ruId = ruR.json?.data?.id ?? "";
-  ok("RBAC 测试组织 + 绑定成员就绪", !!rbacOrgId && !!ruId);
+  ok("RBAC 测试组织 + 组织成员（绑 us）就绪", !!rbacOrgId && !!ruId);
 
-  ok("us 无组织权限读成员列表 → 403", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 403);
-  const usSelfGrant = await us("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.member.manage"] });
-  ok("us 无权限时不可自授组织权限 → 403", usSelfGrant.status === 403, `status=${usSelfGrant.status}`);
+  ok("us 无权限读成员列表 → 403", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 403);
+  // 组织成员不再有权限概念：PATCH permissions 被忽略（不应提权）
+  const legacyGrant = await sa("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.member.manage"] });
+  ok(
+    "给组织成员 PATCH permissions 不再生效（成员无权限概念）",
+    legacyGrant.status === 200 && !JSON.parse(legacyGrant.json?.data?.permissions ?? "null"),
+    `status=${legacyGrant.status}`
+  );
+  ok("成员授权无效，us 仍无权读成员列表 → 403", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 403);
 
-  const ownerGrant = await sa("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.member.manage"] });
-  ok("owner 给成员授 member.manage → 200", ownerGrant.status === 200);
-  ok("us 凭 member.manage 读成员列表 → 200", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 200);
-  const usEsc = await us("PATCH", `/org/manage/user/${ruId}`, { permissions: [...Array(15).keys()].map(() => "org.member.manage") });
-  ok("member.manage 持有者编辑权限 → 403（仅 owner 可授权）", usEsc.status === 403, `status=${usEsc.status}`);
+  // 邀请 us 为组织用户
+  const selfInvite = await us("POST", "/org/manage/orguser", { orgId: rbacOrgId, userId: usInfo.id, permissions: ["org.member.manage"] });
+  ok("非 owner 邀请组织用户 → 403（仅所有者可邀）", selfInvite.status === 403, `status=${selfInvite.status}`);
+  const ouR = await sa("POST", "/org/manage/orguser", { orgId: rbacOrgId, userId: usInfo.id, permissions: ["org.member.manage"] });
+  const ouId = ouR.json?.data?.id ?? "";
+  ok("owner 邀请 us 为组织用户（member.manage）→ 201", ouR.status === 201 && !!ouId, `status=${ouR.status}`);
+  const ouDup = await sa("POST", "/org/manage/orguser", { orgId: rbacOrgId, userId: usInfo.id });
+  ok("重复邀请同一用户 → 409", ouDup.status === 409, `status=${ouDup.status}`);
+  ok("us 凭组织用户权限读成员列表 → 200", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 200);
+  const ouList = await us("GET", `/org/manage/orguser?orgId=${rbacOrgId}`);
+  ok("组织用户可读组织用户列表（member.manage）→ 200", ouList.status === 200 && ouList.json?.data?.total === 1, `status=${ouList.status} total=${ouList.json?.data?.total}`);
+  const usEsc = await us("PATCH", `/org/manage/orguser/${ouId}`, { permissions: ["org.point.exec", "org.audit.view"] });
+  ok("组织用户不可自改权限 → 403（仅 owner 可授权）", usEsc.status === 403, `status=${usEsc.status}`);
   ok("us 无 point.log 读流水 → 403", (await us("GET", `/org/manage/point/log?orgId=${rbacOrgId}`)).status === 403);
 
-  // auditor 模板：audit.view + stats.view
-  const tplGrant = await sa("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.audit.view", "org.stats.view"] });
+  // 审计查看模板（覆盖权限语义：audit.view + stats.view）
+  const tplGrant = await sa("PATCH", `/org/manage/orguser/${ouId}`, { permissions: ["org.audit.view", "org.stats.view"] });
   ok("owner 套用审计查看模板 → 200", tplGrant.status === 200);
   ok("us 凭 audit.view 读组织审计 → 200", (await us("GET", `/audit?orgId=${rbacOrgId}`)).status === 200);
   ok("权限覆盖后 us 再读成员列表 → 403", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 403);
 
+  // 日程提交员：为其他成员创建日程（submit 或 manage 任一）
+  const slotR = await sa("POST", "/org/manage/timeslot", { orgId: rbacOrgId, name: "上午", startTime: "09:00", endTime: "12:00" });
+  const slotId = slotR.json?.data?.id ?? "";
+  await sa("PATCH", `/org/manage/orguser/${ouId}`, { permissions: ["org.schedule.submit"] });
+  const schedNoPerm = await us("POST", "/org/manage/schedule", { orgId: rbacOrgId, title: "代建基线", timeSlotId: slotId, orgMemberId: ruId });
+  ok("仅 schedule.submit 无 manage 建日程 → 201（提交员可代提）", schedNoPerm.status === 201, `status=${schedNoPerm.status}`);
+
   // member.export：可读列表 + CSV 导出
-  await sa("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.member.export"] });
+  await sa("PATCH", `/org/manage/orguser/${ouId}`, { permissions: ["org.member.export"] });
   const listUs = await us("GET", `/org/manage/user?orgId=${rbacOrgId}`);
   ok("us 凭 member.export 读成员列表 → 200", listUs.status === 200 && listUs.json?.data?.total === 1, `status=${listUs.status} total=${listUs.json?.data?.total}`);
+  const orgUser403 = await us("GET", `/org/manage/orguser?orgId=${rbacOrgId}`);
+  ok("member.export 不含组织用户列表查看权 → 403", orgUser403.status === 403, `status=${orgUser403.status}`);
   const expUs = await fetch(`${BASE}/org/manage/user/export?orgId=${rbacOrgId}`, { headers: { Cookie: us._cookie() } });
   const expTxt = await expUs.text();
   ok("us 凭 member.export 导出成员 CSV → 200", expUs.status === 200 && expTxt.length > 30 && expTxt.includes("乙,user@example.com"), `status=${expUs.status} len=${expTxt.length}`);
+
+  // 移除组织用户后权限立即失效
+  const delSelf = await us("DELETE", `/org/manage/orguser/${ouId}`);
+  ok("组织用户不可自移除 → 403", delSelf.status === 403, `status=${delSelf.status}`);
+  const delByOwner = await sa("DELETE", `/org/manage/orguser/${ouId}`);
+  ok("owner 移除组织用户 → 200", delByOwner.status === 200, `status=${delByOwner.status}`);
+  ok("移除后 us 再读成员列表 → 403", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 403);
 }
 
 /* ============================ 8. 登出 ============================ */

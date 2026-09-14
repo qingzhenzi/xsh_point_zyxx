@@ -1,7 +1,7 @@
 /** 从查询参数构建积分流水的 where 条件（供列表与导出共用） */
 export function buildPointLogWhere(sp: URLSearchParams) {
   const orgId = sp.get("orgId") || "";
-  const orgUserId = sp.get("orgUserId") || undefined;
+  const orgMemberId = sp.get("orgMemberId") || undefined;
   const startDate = sp.get("startDate") || undefined;
   const endDate = sp.get("endDate") || undefined;
   const type = sp.get("type"); // "active" | "archive" | undefined(全部)
@@ -15,7 +15,7 @@ export function buildPointLogWhere(sp: URLSearchParams) {
 
   return {
     orgId,
-    ...(orgUserId ? { orgUserId } : {}),
+    ...(orgMemberId ? { orgMemberId } : {}),
     ...(Object.keys(createdAt).length ? { createdAt } : {}),
     ...(type === "active" ? { active: true } : type === "archive" ? { active: false } : {}),
     ...(timeSlotId ? { timeSlotId } : {}),

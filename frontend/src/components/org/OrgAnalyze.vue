@@ -126,7 +126,7 @@
 import { computed, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { Download, Refresh } from "@element-plus/icons-vue";
-import { orgApi, type AnalyzeResult, type OrgUser } from "@/api";
+import { orgApi, type AnalyzeResult, type OrgMember } from "@/api";
 import EChart from "../charts/EChart.vue";
 import DateRangeQuick from "../DateRangeQuick.vue";
 import MemberDetailDrawer from "./MemberDetailDrawer.vue";
@@ -176,7 +176,7 @@ const netCls = computed(() =>
 
 /* ---------- 成员排行（点击下钻成员抽屉） ---------- */
 const rankMode = ref<"net" | "plus" | "minus">("net");
-const drillMember = ref<OrgUser | null>(null);
+const drillMember = ref<OrgMember | null>(null);
 const rankOption = computed(() => {
   if (!data.value || !data.value.members.length) return null;
   const ms = [...data.value.members];
@@ -207,7 +207,7 @@ const rankOption = computed(() => {
 async function onRankClick(params: { name?: string }) {
   const m = data.value?.members.find((x) => x.name === params.name);
   if (!m) return;
-  drillMember.value = { id: m.id } as OrgUser; // 抽屉内部会拉取完整成员汇总
+  drillMember.value = { id: m.id } as OrgMember; // 抽屉内部会拉取完整成员汇总
 }
 
 /* ---------- 趋势 ---------- */
@@ -346,7 +346,7 @@ async function loadCellLogs() {
   try {
     const res = await orgApi.listPointLogs(props.orgId, {
       ...filterParams(),
-      orgUserId: cellMemberId.value,
+      orgMemberId: cellMemberId.value,
       templateId: cellTemplateId.value,
       page: cellPage.value,
       pageSize: cellPageSize,

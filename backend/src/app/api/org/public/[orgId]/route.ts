@@ -29,8 +29,8 @@ export async function GET(
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
     const [memberTotal, memberActive, balanceAgg, logs, monthLogs, rangeLogs] = await Promise.all([
-      prisma.orgUser.count({ where: { orgId } }),
-      prisma.orgUser.count({ where: { orgId, active: true } }),
+      prisma.orgMember.count({ where: { orgId } }),
+      prisma.orgMember.count({ where: { orgId, active: true } }),
       prisma.point.aggregate({ where: { orgId }, _sum: { point: true } }),
       prisma.pointLog.findMany({
         where: { orgId },
@@ -49,14 +49,14 @@ export async function GET(
       // 范围内 active 流水（模板/时段分布、范围统计与范围榜）
       prisma.pointLog.findMany({
         where: { orgId, active: true, ...(inRange ? { createdAt } : {}) },
-        select: { orgUserId: true, point: true, timeSlot: { select: { name: true } }, pointTemplate: { select: { name: true } } },
+        select: { orgMemberId: true, point: true, timeSlot: { select: { name: true } }, pointTemplate: { select: { name: true } } },
       }),
     ]);
 
     // 范围内数据：无筛选时 rangeLogs = 全部 active 流水
     const rangeEarned = rangeLogs.filter((l) => l.point > 0).reduce((s, l) => s + l.point, 0);
     const rangeSpent = rangeLogs.filter((l) => l.point < 0).reduce((s, l) => s + l.point, 0);
-    const rangeMemberSet = new Set(rangeLogs.map((l) => l.orgUserId));
+    const rangeMemberSet = new Set(rangeLogs.map((l) => l.orgMemberId));
 
     const activeLogs = logs.filter((l) => l.active);
     const totalEarned = activeLogs.filter((l) => l.point > 0).reduce((s, l) => s + l.point, 0);

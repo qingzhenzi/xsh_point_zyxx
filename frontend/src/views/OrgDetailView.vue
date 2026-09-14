@@ -206,7 +206,7 @@ onMounted(load);
           <div class="stat-card">
             <div class="stat-icon icon-bg-primary"><el-icon><User /></el-icon></div>
             <div>
-              <div class="stat-value">{{ org._count?.orgUsers ?? 0 }}</div>
+              <div class="stat-value">{{ org._count?.orgMembers ?? 0 }}</div>
               <div class="stat-label">组织成员</div>
             </div>
           </div>
@@ -258,7 +258,7 @@ onMounted(load);
             <el-tab-pane name="mySchedule" label="我的日程" lazy><MySchedule ref="myScheduleRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="archived" label="归档数据" lazy><OrgArchived ref="archivedRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="audit" label="操作日志" lazy><OrgAudit ref="auditRef" :org-id="orgId" /></el-tab-pane>
-            <el-tab-pane v-if="canManage" name="permissions" label="权限" lazy><OrgPermissions :org-id="orgId" :can-edit="canManage" /></el-tab-pane>
+            <el-tab-pane v-if="canManage" name="orgusers" label="组织用户" lazy><OrgPermissions :org-id="orgId" :owner-user-id="org?.ownerUserId" :can-edit="canManage" /></el-tab-pane>
             <el-tab-pane name="alerts" label="公告" lazy>
               <OrgAlerts :org-id="orgId" :can-manage="canManage" />
             </el-tab-pane>

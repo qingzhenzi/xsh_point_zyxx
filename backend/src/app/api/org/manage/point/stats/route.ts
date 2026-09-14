@@ -19,8 +19,8 @@ export async function GET(req: Request) {
     const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
     const [memberTotal, memberActive, balanceAgg, monthLogs, todayCount] = await Promise.all([
-      prisma.orgUser.count({ where: { orgId } }),
-      prisma.orgUser.count({ where: { orgId, active: true } }),
+      prisma.orgMember.count({ where: { orgId } }),
+      prisma.orgMember.count({ where: { orgId, active: true } }),
       prisma.point.aggregate({ where: { orgId }, _sum: { point: true } }),
       prisma.pointLog.findMany({
         where: { orgId, active: true, createdAt: { gte: monthStart } },

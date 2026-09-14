@@ -12,7 +12,7 @@ const list = ref<PointLog[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const query = reactive({
-  orgUserId: "",
+  orgMemberId: "",
   page: 1,
   pageSize: 20,
   type: "" as "" | "active" | "archive",
@@ -35,7 +35,7 @@ async function loadTimeSlots() {
 function buildParams() {
   const [startDate, endDate] = dateRange.value ?? [];
   return {
-    orgUserId: query.orgUserId || undefined,
+    orgMemberId: query.orgMemberId || undefined,
     startDate: startDate || undefined,
     endDate: endDate || undefined,
     type: (query.type || undefined) as "active" | "archive" | undefined,
@@ -64,7 +64,7 @@ function applyFilter() {
 }
 
 function resetFilter() {
-  query.orgUserId = "";
+  query.orgMemberId = "";
   query.type = "";
   query.timeSlotId = "";
   dateRange.value = null;
@@ -237,7 +237,7 @@ defineExpose({ reload: load });
   <div>
     <div class="toolbar">
       <MemberSelect
-        v-model="query.orgUserId"
+        v-model="query.orgMemberId"
         :org-id="props.orgId"
         width="190px"
         placeholder="全部成员"

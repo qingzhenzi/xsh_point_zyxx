@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
-import { getMyOrgUser } from "../../route";
+import { getMyOrgMember } from "../../route";
 import { assertOrgActive } from "@/lib/org";
 
 const submitSchema = z.object({
@@ -58,8 +58,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
     if (!schedule) return fail("日程不存在", 404);
     await assertOrgActive(schedule.orgId); // 组织已归档 → 不可操作
-    const mine = await getMyOrgUser(schedule.orgId, auth.user.id);
-    if (!mine || schedule.orgUserId !== mine.id) return fail("无权操作该日程", 403);
+    const mine = await getMyOrgMember(schedule.orgId, auth.user.id);
+    if (!mine || schedule.orgMemberId !== mine.id) return fail("无权操作该日程", 403);
     if (!schedule.active) return fail("该日程已归档", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
     if (!mine.active) return fail("成员已归档，无法提交申请", 400);

@@ -30,13 +30,13 @@ export async function GET(
 
     // 范围内净分（仅 active 流水，归档不进入计算）
     const grouped = await prisma.pointLog.groupBy({
-      by: ["orgUserId"],
+      by: ["orgMemberId"],
       where: { orgId, active: true, ...(inRange ? { createdAt } : {}) },
       _sum: { point: true },
     });
-    const rangeNetMap = new Map(grouped.map((g) => [g.orgUserId, g._sum.point ?? 0]));
+    const rangeNetMap = new Map(grouped.map((g) => [g.orgMemberId, g._sum.point ?? 0]));
 
-    const members = await prisma.orgUser.findMany({
+    const members = await prisma.orgMember.findMany({
       where: { orgId },
       include: { point: { select: { point: true } } },
     });

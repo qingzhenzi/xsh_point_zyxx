@@ -14,7 +14,7 @@ const loading = ref(false);
 const query = reactive({
   page: 1,
   pageSize: 20,
-  orgUserId: "",
+  orgMemberId: "",
   timeSlotId: "",
   status: "",
   expired: false,
@@ -78,7 +78,7 @@ async function load() {
     const data = await orgApi.schedule.list(props.orgId, {
       page: query.page,
       pageSize: query.pageSize,
-      orgUserId: query.orgUserId || undefined,
+      orgMemberId: query.orgMemberId || undefined,
       timeSlotId: query.timeSlotId || undefined,
       status: query.status || undefined,
       expired: query.expired ? "1" : undefined,
@@ -98,7 +98,7 @@ function applyFilter() {
 }
 
 function resetFilter() {
-  query.orgUserId = "";
+  query.orgMemberId = "";
   query.timeSlotId = "";
   query.status = "";
   query.expired = false;
@@ -163,7 +163,7 @@ const createForm = reactive({
   title: "",
   content: "",
   targetType: "user" as "user" | "group",
-  orgUserId: "",
+  orgMemberId: "",
   groupId: "",
   timeSlotId: "",
   workTemplateId: "",
@@ -174,7 +174,7 @@ const createForm = reactive({
 
 function openCreate() {
   Object.assign(createForm, {
-    title: "", content: "", targetType: "user", orgUserId: "", groupId: "",
+    title: "", content: "", targetType: "user", orgMemberId: "", groupId: "",
     timeSlotId: "", workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "",
   });
   createVisible.value = true;
@@ -182,7 +182,7 @@ function openCreate() {
 
 async function submitCreate() {
   if (!createForm.title.trim()) return ElMessage.warning("请填写日程标题");
-  if (createForm.targetType === "user" && !createForm.orgUserId) return ElMessage.warning("请选择目标成员");
+  if (createForm.targetType === "user" && !createForm.orgMemberId) return ElMessage.warning("请选择目标成员");
   if (createForm.targetType === "group" && !createForm.groupId) return ElMessage.warning("请选择目标组");
   creating.value = true;
   try {
@@ -191,7 +191,7 @@ async function submitCreate() {
       title: createForm.title.trim(),
       content: createForm.content || null,
       timeSlotId: createForm.timeSlotId || null,
-      orgUserId: createForm.targetType === "user" ? createForm.orgUserId : null,
+      orgMemberId: createForm.targetType === "user" ? createForm.orgMemberId : null,
       groupId: createForm.targetType === "group" ? createForm.groupId : null,
       workTemplateId: createForm.workTemplateId || null,
       pointTemplateId: createForm.pointTemplateId || null,
@@ -213,7 +213,7 @@ const editVisible = ref(false);
 const editing = ref(false);
 const editRow = ref<Schedule | null>(null);
 const editForm = reactive({
-  title: "", content: "", orgUserId: "", timeSlotId: "",
+  title: "", content: "", orgMemberId: "", timeSlotId: "",
   workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "",
 });
 
@@ -222,7 +222,7 @@ function openEdit(row: Schedule) {
   Object.assign(editForm, {
     title: row.title,
     content: row.content ?? "",
-    orgUserId: row.orgUserId ?? "",
+    orgMemberId: row.orgMemberId ?? "",
     timeSlotId: row.timeSlotId ?? "",
     workTemplateId: row.workTemplateId ?? "",
     pointTemplateId: row.pointTemplateId ?? "",
@@ -240,7 +240,7 @@ async function submitEdit() {
     await orgApi.schedule.update(editRow.value.id, {
       title: editForm.title.trim(),
       content: editForm.content || null,
-      orgUserId: editForm.orgUserId || null,
+      orgMemberId: editForm.orgMemberId || null,
       timeSlotId: editForm.timeSlotId || null,
       workTemplateId: editForm.workTemplateId || null,
       pointTemplateId: editForm.pointTemplateId || null,
@@ -443,7 +443,7 @@ onMounted(async () => {
   <div class="org-schedule">
     <!-- 筛选工具条 -->
     <div class="toolbar">
-      <MemberSelect :org-id="orgId" width="180px" placeholder="按成员筛选" v-model="query.orgUserId" @update:model-value="applyFilter" />
+      <MemberSelect :org-id="orgId" width="180px" placeholder="按成员筛选" v-model="query.orgMemberId" @update:model-value="applyFilter" />
       <el-select v-model="query.status" placeholder="状态" clearable style="width: 120px" @change="applyFilter">
         <el-option label="进行中" value="pending" />
         <el-option label="已完成" value="done" />
@@ -558,7 +558,7 @@ onMounted(async () => {
           </el-radio-group>
         </el-form-item>
         <el-form-item v-if="createForm.targetType === 'user'" label="成员" required>
-          <MemberSelect :org-id="orgId" width="100%" placeholder="输入姓名搜索成员" v-model="createForm.orgUserId" />
+          <MemberSelect :org-id="orgId" width="100%" placeholder="输入姓名搜索成员" v-model="createForm.orgMemberId" />
         </el-form-item>
         <el-form-item v-else label="组" required>
           <el-select v-model="createForm.groupId" filterable placeholder="选择组（组内启用成员每人一条）" style="width: 100%">
@@ -614,7 +614,7 @@ onMounted(async () => {
           <el-input v-model="editForm.content" type="textarea" :rows="3" maxlength="2000" />
         </el-form-item>
         <el-form-item label="目标成员">
-          <MemberSelect :org-id="orgId" width="100%" v-model="editForm.orgUserId" />
+          <MemberSelect :org-id="orgId" width="100%" v-model="editForm.orgMemberId" />
         </el-form-item>
         <el-form-item label="时段">
           <el-select v-model="editForm.timeSlotId" clearable filterable style="width: 100%">

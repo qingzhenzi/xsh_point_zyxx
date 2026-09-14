@@ -33,7 +33,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         active,
         ...(active ? { archiveReason: null } : { archiveReason: archiveReason! }),
       },
-      include: { orgUser: { select: { id: true, name: true, active: true } }, timeSlot: { select: { id: true, name: true } } },
+      include: { orgMember: { select: { id: true, name: true, active: true } }, timeSlot: { select: { id: true, name: true } } },
     });
     await recordAudit({
       ...userOperator(auth.user),

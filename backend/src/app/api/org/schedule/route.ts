@@ -5,8 +5,8 @@ import { ok, fail, handleError } from "@/lib/response";
 import { attachOpenRequestState } from "@/lib/schedule";
 
 /** 当前用户在该组织的成员身份（未绑定返回 null） */
-export async function getMyOrgUser(orgId: string, userId: string) {
-  return prisma.orgUser.findFirst({ where: { orgId, userId } });
+export async function getMyOrgMember(orgId: string, userId: string) {
+  return prisma.orgMember.findFirst({ where: { orgId, userId } });
 }
 
 /**
@@ -21,7 +21,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
-    const mine = await getMyOrgUser(orgId, auth.user.id);
+    const mine = await getMyOrgMember(orgId, auth.user.id);
     if (!mine) return fail("未绑定该组织的成员", 403);
 
     const status = searchParams.get("status") || undefined;
@@ -29,7 +29,7 @@ export async function GET(req: Request) {
     const q = searchParams.get("q")?.trim() || undefined;
 
     const where = {
-      orgUserId: mine.id,
+      orgMemberId: mine.id,
       active: true,
       ...(status && status !== "all" ? { status } : {}),
       ...(expiredOnly ? { status: "pending" as const, expireTime: { lte: new Date() } } : {}),

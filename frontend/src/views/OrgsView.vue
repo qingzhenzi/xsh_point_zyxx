@@ -228,7 +228,7 @@ onMounted(load);
             </div>
             <div class="org-desc" :title="o.description ?? ''">{{ o.description || "暂无描述" }}</div>
             <div class="org-card-bottom">
-              <span class="org-count"><el-icon><User /></el-icon>{{ o._count?.orgUsers ?? 0 }} 名成员</span>
+              <span class="org-count"><el-icon><User /></el-icon>{{ o._count?.orgMembers ?? 0 }} 名成员</span>
               <span class="org-owner">{{ o.owner?.name ?? "-" }}</span>
             </div>
             <div class="org-card-footer">
@@ -290,7 +290,7 @@ onMounted(load);
             <template #default="{ row }">{{ row.owner?.name ?? "—" }}</template>
           </el-table-column>
           <el-table-column label="成员数" width="90" align="center">
-            <template #default="{ row }">{{ row._count?.orgUsers ?? 0 }}</template>
+            <template #default="{ row }">{{ row._count?.orgMembers ?? 0 }}</template>
           </el-table-column>
           <el-table-column label="状态" width="120" align="center">
             <template #default="{ row }">

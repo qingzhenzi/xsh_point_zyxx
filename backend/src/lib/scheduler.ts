@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
-import { createSchedulesWithEvents, issueTemplatePoints, resolveTargetOrgUserIds } from "./schedule";
+import { createSchedulesWithEvents, issueTemplatePoints, resolveTargetOrgMemberIds } from "./schedule";
 import { recordAudit, SYSTEM_OPERATOR } from "./audit";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
@@ -107,8 +107,8 @@ async function executeTask(
   operator?: { id?: string | null; name?: string | null } | null
 ): Promise<{ result: "success" | "error"; detail: Record<string, unknown> }> {
   try {
-    const orgUserIds = await resolveTargetOrgUserIds(task.orgId, task.targetType, task.targetUserId, task.targetGroupId);
-    if (!orgUserIds.length) return { result: "error", detail: { error: "目标成员为空（成员/组不存在或均已归档）" } };
+    const orgMemberIds = await resolveTargetOrgMemberIds(task.orgId, task.targetType, task.targetUserId, task.targetGroupId);
+    if (!orgMemberIds.length) return { result: "error", detail: { error: "目标成员为空（成员/组不存在或均已归档）" } };
 
     if (task.actionType === "schedule") {
       if (!task.title) return { result: "error", detail: { error: "任务缺少日程标题" } };
@@ -117,7 +117,7 @@ async function executeTask(
       const ids = await prisma.$transaction((tx) =>
         createSchedulesWithEvents(tx, {
           orgId: task.orgId,
-          orgUserIds,
+          orgMemberIds,
           content: {
             title: task.title!,
             content: task.content,
@@ -138,12 +138,12 @@ async function executeTask(
     if (!task.pointTemplateId) return { result: "error", detail: { error: "任务缺少积分模板" } };
     let issued = 0;
     const errors: string[] = [];
-    for (const orgUserId of orgUserIds) {
+    for (const orgMemberId of orgMemberIds) {
       try {
         await prisma.$transaction((tx) =>
           issueTemplatePoints(tx, {
             orgId: task.orgId,
-            orgUserId,
+            orgMemberId,
             templateId: task.pointTemplateId!,
             note: `定时任务：${task.name}`,
             operator: operator ?? { id: null, name: "系统" },
@@ -154,9 +154,9 @@ async function executeTask(
         errors.push(e instanceof Error ? e.message : String(e));
       }
     }
-    const detail: Record<string, unknown> = { action: "point", total: orgUserIds.length, issued };
+    const detail: Record<string, unknown> = { action: "point", total: orgMemberIds.length, issued };
     if (errors.length) detail.errors = errors;
-    return { result: issued === orgUserIds.length ? "success" : "error", detail };
+    return { result: issued === orgMemberIds.length ? "success" : "error", detail };
   } catch (e) {
     return { result: "error", detail: { error: e instanceof Error ? e.message : String(e) } };
   }

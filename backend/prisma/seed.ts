@@ -42,7 +42,7 @@ async function main() {
     console.log("  创建组织:", org.name);
   }
 
-  // ===== 组织用户 =====
+  // ===== 组织成员 =====
   const zhangsan = await upsertOrgUser(org.id, "张三", user.id, "绑定系统用户 user");
   await upsertOrgUser(org.id, "李四", null, "纯组织内成员（无系统账号）");
 
@@ -63,11 +63,11 @@ async function main() {
 
   // ===== 组成员（张三 → 第一组 → 门卫） =====
   const member = await prisma.groupMember.findFirst({
-    where: { orgUserId: zhangsan.id, groupId: group.id, workTemplateId: guard.id },
+    where: { orgMemberId: zhangsan.id, groupId: group.id, workTemplateId: guard.id },
   });
   if (!member) {
     await prisma.groupMember.create({
-      data: { orgId: org.id, orgUserId: zhangsan.id, groupId: group.id, workTemplateId: guard.id },
+      data: { orgId: org.id, orgMemberId: zhangsan.id, groupId: group.id, workTemplateId: guard.id },
     });
     console.log("  添加组成员: 张三 → 第一组 → 门卫");
   }
@@ -147,12 +147,12 @@ async function upsertUser(
 }
 
 async function upsertOrgUser(orgId: string, name: string, userId: string | null, desc: string) {
-  const existing = await prisma.orgUser.findFirst({ where: { orgId, name } });
+  const existing = await prisma.orgMember.findFirst({ where: { orgId, name } });
   if (existing) return existing;
-  const ou = await prisma.orgUser.create({
+  const ou = await prisma.orgMember.create({
     data: { orgId, name, userId, description: desc },
   });
-  console.log(`  创建组织用户: ${name}`);
+  console.log(`  创建组织成员: ${name}`);
   return ou;
 }
 

@@ -7,7 +7,7 @@ import { ok, fail, handleError } from "@/lib/response";
 
 /**
  * 积分流水查询（分页）
- * 支持筛选：orgUserId（成员）、startDate/endDate（时间范围）、type（active|archive）
+ * 支持筛选：orgMemberId（成员）、startDate/endDate（时间范围）、type（active|archive）
  */
 export async function GET(req: Request) {
   try {
@@ -29,7 +29,7 @@ export async function GET(req: Request) {
         // 列表不需要快照（详情页才展示），省去每条 ~250B 的传输
         omit: { snapshot: true },
         include: {
-          orgUser: { select: { id: true, name: true } },
+          orgMember: { select: { id: true, name: true } },
           pointTemplate: { select: { id: true, name: true, point: true } },
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } },

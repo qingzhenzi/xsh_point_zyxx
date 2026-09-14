@@ -91,9 +91,9 @@ export interface Org {
   createdAt: string;
   updatedAt: string;
   owner?: { id: string; name: string; email: string };
-  /** 组织详情接口返回统计；列表接口仅含 orgUsers */
+  /** 组织详情接口返回统计；列表接口仅含 orgMembers */
   _count?: {
-    orgUsers?: number;
+    orgMembers?: number;
     workTemplates?: number;
     groupPresets?: number;
     alerts?: number;
@@ -103,12 +103,12 @@ export interface Org {
 export interface Point {
   id: string;
   orgId: string;
-  orgUserId: string;
+  orgMemberId: string;
   point: number;
 }
 
-/** 组织成员 */
-export interface OrgUser {
+/** 组织成员（被记分/参与日程的人；user_id 可空；无管理权限概念） */
+export interface OrgMember {
   id: string;
   userId: string | null;
   orgId: string;
@@ -120,13 +120,24 @@ export interface OrgUser {
   phone: string | null;
   /** 邮箱（仅编辑页展示） */
   email: string | null;
-  /** 组织级 RBAC 权限（原始 JSON 串；owner/superadmin 忽略此表） */
-  permissions?: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
   point?: Point | null;
   user?: { id: string; email: string } | null;
+}
+
+/** 组织用户（邀请加入的系统用户，持组织级 RBAC 权限；不参与记分） */
+export interface OrgUser {
+  id: string;
+  userId: string;
+  orgId: string;
+  /** 组织级 RBAC 权限（原始 JSON 串；owner/superadmin 忽略此表） */
+  permissions?: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  user: { id: string; email: string; name: string; prems: string };
 }
 
 /** 公告（orgId 为空表示系统公告） */
@@ -173,7 +184,7 @@ export interface PointTemplate {
 export interface GroupMember {
   id: string;
   orgId: string;
-  orgUserId: string;
+  orgMemberId: string;
   groupId: string;
   workTemplateId: string;
   createdAt: string;
@@ -198,7 +209,7 @@ export interface GroupPreset {
 export interface PointBalance {
   id: string;
   orgId: string;
-  orgUserId: string;
+  orgMemberId: string;
   point: number;
   createdAt: string;
   updatedAt: string;
@@ -235,7 +246,7 @@ export interface PointLogSnapshot {
 export interface PointLog {
   id: string;
   orgId: string;
-  orgUserId: string;
+  orgMemberId: string;
   point: number;
   note: string | null;
   active: boolean;
@@ -285,7 +296,7 @@ export interface Schedule {
   title: string;
   content: string | null;
   timeSlotId: string | null;
-  orgUserId: string | null;
+  orgMemberId: string | null;
   workTemplateId: string | null;
   pointTemplateId: string | null;
   failPointTemplateId: string | null;
@@ -314,7 +325,7 @@ export interface ScheduleEvent {
   title: string;
   content: string | null;
   timeSlotId: string | null;
-  orgUserId: string | null;
+  orgMemberId: string | null;
   workTemplateId: string | null;
   pointTemplateId: string | null;
   failPointTemplateId: string | null;
@@ -502,7 +513,7 @@ export const alertApi = {
 
 /** 流水列表 / 导出共用的筛选参数 */
 export interface PointLogQuery {
-  orgUserId?: string;
+  orgMemberId?: string;
   startDate?: string;
   endDate?: string;
   type?: "active" | "archive";
@@ -578,12 +589,12 @@ export const orgApi = {
   /** 公示页：成员详细流水（免登录，仅当组织开启 publicStats） */
   publicMemberLogs: (
     orgId: string,
-    orgUserId: string,
+    orgMemberId: string,
     params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }
   ) =>
     request<PublicMemberLogsData>({
       method: "GET",
-      url: `/org/public/${orgId}/member/${orgUserId}`,
+      url: `/org/public/${orgId}/member/${orgMemberId}`,
       params,
     }),
 
@@ -613,7 +624,7 @@ export const orgApi = {
       order?: "asc" | "desc";
     }
   ) =>
-    request<Paged<OrgUser>>({
+    request<Paged<OrgMember>>({
       method: "GET",
       url: "/org/manage/user",
       params: { orgId, ...params },
@@ -624,7 +635,7 @@ export const orgApi = {
     description?: string;
     userId?: string | null;
     active?: boolean;
-  }) => request<OrgUser>({ method: "POST", url: "/org/manage/user", data }),
+  }) => request<OrgMember>({ method: "POST", url: "/org/manage/user", data }),
   updateUser: (
     id: string,
     data: {
@@ -635,10 +646,19 @@ export const orgApi = {
       gender?: "male" | "female" | null;
       phone?: string | null;
       email?: string | null;
-      /** 组织级 RBAC 权限（仅 owner/superadmin 可编辑） */
-      permissions?: string[];
     }
-  ) => request<OrgUser>({ method: "PATCH", url: `/org/manage/user/${id}`, data }),
+  ) => request<OrgMember>({ method: "PATCH", url: `/org/manage/user/${id}`, data }),
+  /** 组织用户列表（邀请加入、持 RBAC 权限；查看需 member.manage，编辑仅 owner/超管） */
+  listOrgUsers: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+    request<Paged<OrgUser>>({ method: "GET", url: "/org/manage/orguser", params: { orgId, ...params } }),
+  /** 邀请系统用户加入组织（仅 owner/超管） */
+  inviteOrgUser: (orgId: string, userId: string, permissions?: string[]) =>
+    request<OrgUser>({ method: "POST", url: "/org/manage/orguser", data: { orgId, userId, permissions } }),
+  /** 更新组织用户权限/启停（仅 owner/超管） */
+  updateOrgUser: (id: string, data: { permissions?: string[]; active?: boolean }) =>
+    request<OrgUser>({ method: "PATCH", url: `/org/manage/orguser/${id}`, data }),
+  /** 移除组织用户（仅 owner/超管） */
+  removeOrgUser: (id: string) => request<null>({ method: "DELETE", url: `/org/manage/orguser/${id}` }),
   /** 成员 + 余额 CSV 导出（与列表相同的筛选条件） */
   exportUsersUrl: (
     orgId: string,
@@ -676,7 +696,7 @@ export const orgApi = {
   execPoint: (
     data: {
       orgId: string;
-      orgUserId: string;
+      orgMemberId: string;
       action: "add";
       point: number;
       note?: string;
@@ -769,7 +789,7 @@ export const orgApi = {
   /** 流水 CSV 导出（与列表相同的筛选条件） */
   exportPointLogsUrl: (orgId: string, params?: PointLogQuery) => {
     const sp = new URLSearchParams({ orgId });
-    if (params?.orgUserId) sp.set("orgUserId", params.orgUserId);
+    if (params?.orgMemberId) sp.set("orgMemberId", params.orgMemberId);
     if (params?.startDate) sp.set("startDate", params.startDate);
     if (params?.endDate) sp.set("endDate", params.endDate);
     if (params?.type) sp.set("type", params.type);
@@ -863,11 +883,11 @@ export const orgApi = {
     data: { name?: string; description?: string | null; active?: boolean }
   ) => request<GroupPreset>({ method: "PATCH", url: `/org/manage/group/${id}`, data }),
   /** 添加组成员（成员 + 工作模板） */
-  addGroupMember: (groupId: string, orgUserId: string, workTemplateId: string) =>
+  addGroupMember: (groupId: string, orgMemberId: string, workTemplateId: string) =>
     request<GroupMember>({
       method: "POST",
       url: `/org/manage/group/${groupId}/member`,
-      data: { orgUserId, workTemplateId },
+      data: { orgMemberId, workTemplateId },
     }),
   removeGroupMember: (groupId: string, memberId: string) =>
     request<null>({ method: "DELETE", url: `/org/manage/group/${groupId}/member/${memberId}` }),
@@ -892,7 +912,7 @@ export const orgApi = {
         status?: string;
         /** 1 = 仅未处理且已过期 */
         expired?: string;
-        orgUserId?: string;
+        orgMemberId?: string;
         timeSlotId?: string;
         q?: string;
         /** false = 已归档 */
@@ -904,7 +924,7 @@ export const orgApi = {
       title: string;
       content?: string | null;
       timeSlotId?: string | null;
-      orgUserId?: string | null;
+      orgMemberId?: string | null;
       groupId?: string | null;
       workTemplateId?: string | null;
       pointTemplateId?: string | null;
@@ -926,7 +946,7 @@ export const orgApi = {
         title?: string;
         content?: string | null;
         timeSlotId?: string | null;
-        orgUserId?: string | null;
+        orgMemberId?: string | null;
         workTemplateId?: string | null;
         pointTemplateId?: string | null;
         failPointTemplateId?: string | null;
@@ -1098,7 +1118,7 @@ export interface SystemStatus {
     activeUsers: number;
     orgs: number;
     activeOrgs: number;
-    orgUsers: number;
+    orgMembers: number;
     activeOrgUsers: number;
     pointLogs: number;
     activePointLogs: number;

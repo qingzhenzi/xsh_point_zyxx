@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
-import { buildOrgUserWhere } from "@/lib/org-user";
+import { buildOrgMemberWhere } from "@/lib/org-user";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
@@ -20,11 +20,11 @@ export async function GET(req: Request) {
     if (!(await canReadOrg(auth.user, orgId, ["org.member.manage", "org.member.export"]))) return fail("无权操作该组织", 403);
 
     const { page, pageSize, skip, take } = getPagination(searchParams);
-    const { where, orderBy } = buildOrgUserWhere(searchParams);
+    const { where, orderBy } = buildOrgMemberWhere(searchParams);
 
     const [total, list] = await Promise.all([
-      prisma.orgUser.count({ where }),
-      prisma.orgUser.findMany({
+      prisma.orgMember.count({ where }),
+      prisma.orgMember.findMany({
         where,
         include: { point: true, user: { select: { id: true, email: true } } },
         orderBy,
@@ -65,28 +65,28 @@ export async function POST(req: Request) {
     if (userId) {
       const sysUser = await prisma.user.findUnique({ where: { id: userId } });
       if (!sysUser) return fail("系统用户不存在", 404);
-      const dup = await prisma.orgUser.findUnique({
+      const dup = await prisma.orgMember.findUnique({
         where: { orgId_userId: { orgId, userId } },
       });
       if (dup) return fail("该系统用户已在此组织", 409);
     }
 
-    const orgUser = await prisma.orgUser.create({
+    const orgMember = await prisma.orgMember.create({
       data: { orgId, name, description, userId, active },
     });
 
     await recordAudit({
       ...userOperator(auth.user),
       orgId,
-      scope: "orgUser",
+      scope: "orgMember",
       action: "create",
       targetType: "组织成员",
-      targetId: orgUser.id,
-      targetLabel: orgUser.name,
+      targetId: orgMember.id,
+      targetLabel: orgMember.name,
       detail: briefDetail({ ...(userId && { boundUserId: userId }), description, active }),
     });
 
-    return ok(orgUser, 201);
+    return ok(orgMember, 201);
   } catch (e) {
     return handleError(e, "org/manage/user");
   }

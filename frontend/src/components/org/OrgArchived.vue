@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { Refresh } from "@element-plus/icons-vue";
-import { orgApi, type OrgUser, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset, type Schedule, type ScheduleChangeRequest, type ScheduledTask } from "@/api";
+import { orgApi, type OrgMember, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset, type Schedule, type ScheduleChangeRequest, type ScheduledTask } from "@/api";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -13,7 +13,7 @@ const PAGE_SIZE = 20;
 function newSection<T>() {
   return reactive({ list: [] as T[], total: 0, page: 1 });
 }
-const members = newSection<OrgUser>();
+const members = newSection<OrgMember>();
 const templates = newSection<PointTemplate>();
 const works = newSection<WorkTemplate>();
 const timeSlots = newSection<TimeSlot>();
@@ -24,8 +24,8 @@ const tasks = newSection<ScheduledTask>();
 const total = computed(() => members.total + templates.total + works.total + timeSlots.total + groups.total + schedules.total + scheduleRequests.total + tasks.total);
 
 const memberTable = ref<TableInstance>();
-const selection = ref<OrgUser[]>([]);
-function onSelectionChange(rows: OrgUser[]) {
+const selection = ref<OrgMember[]>([]);
+function onSelectionChange(rows: OrgMember[]) {
   selection.value = rows;
 }
 
@@ -95,7 +95,7 @@ async function loadAll() {
   }
 }
 
-async function restoreMember(m: OrgUser) {
+async function restoreMember(m: OrgMember) {
   await orgApi.updateUser(m.id, { active: true });
   await reloadAfterRestore("members");
   ElMessage.success(`已恢复成员「${m.name}」`);

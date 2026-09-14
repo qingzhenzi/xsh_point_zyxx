@@ -1,7 +1,7 @@
 /**
  * RBAC 权限目录（单一事实来源）：
  * - 系统级：挂在 User.permissions（JSON 数组）；superadmin 天然全有（忽略权限表）
- * - 组织级：挂在 OrgUser.permissions（JSON 数组）；组织 owner / superadmin 天然全有（忽略权限表）
+ * - 组织级：挂在 OrgMember.permissions（JSON 数组）；组织 owner / superadmin 天然全有（忽略权限表）
  * - 默认模板：owner 授权时的快捷预设
  */
 
@@ -29,6 +29,7 @@ export const ORG_PERMISSIONS: PermDef[] = [
   { key: "org.point.log.export", label: "流水导出", desc: "导出积分流水 CSV" },
   { key: "org.point.template", label: "积分模板", desc: "积分模板的创建/编辑/删除" },
   { key: "org.schedule.manage", label: "日程管理", desc: "日程创建/编辑/删除/归档" },
+  { key: "org.schedule.submit", label: "日程代提", desc: "为其他成员提交、创建日程申请" },
   { key: "org.schedule.review", label: "日程审核", desc: "直接审核、查看与审核成员申请" },
   { key: "org.group.manage", label: "分组管理", desc: "分组与组员配置的创建/编辑/删除" },
   { key: "org.work.manage", label: "工作模板", desc: "工作内容模板的创建/编辑/删除" },
@@ -57,10 +58,28 @@ export const ORG_PERM_TEMPLATES: { key: string; name: string; description: strin
     permissions: ["org.point.exec", "org.point.log", "org.point.log.export", "org.point.template", "org.stats.view"],
   },
   {
+    key: "schedule_submitter",
+    name: "日程提交员",
+    description: "为其他成员提交、创建日程申请",
+    permissions: ["org.schedule.submit"],
+  },
+  {
     key: "schedule_reviewer",
     name: "日程审核员",
     description: "日程管理与审核",
     permissions: ["org.schedule.manage", "org.schedule.review", "org.stats.view"],
+  },
+  {
+    key: "group_editor",
+    name: "组编辑",
+    description: "编辑组成员与分组配置",
+    permissions: ["org.group.manage"],
+  },
+  {
+    key: "verifier",
+    name: "核查员",
+    description: "审核日程提交申请、积分操作、组功能",
+    permissions: ["org.schedule.review", "org.point.exec", "org.group.manage"],
   },
   {
     key: "auditor",

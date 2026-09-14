@@ -18,7 +18,7 @@ export async function GET(
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const { id } = await params;
-    const user = await prisma.orgUser.findUnique({
+    const user = await prisma.orgMember.findUnique({
       where: { id },
       include: { point: true, user: { select: { email: true } } },
     });
@@ -26,7 +26,7 @@ export async function GET(
     if (!(await canReadOrg(auth.user, user.orgId, ["org.member.manage", "org.stats.view"]))) return fail("无权操作该组织", 403);
 
     const logs = await prisma.pointLog.findMany({
-      where: { orgUserId: id },
+      where: { orgMemberId: id },
       select: {
         point: true,
         active: true,

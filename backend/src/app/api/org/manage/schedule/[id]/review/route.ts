@@ -96,7 +96,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           title: schedule.title,
           content: schedule.content,
           timeSlotId: schedule.timeSlotId,
-          orgUserId: schedule.orgUserId,
+          orgMemberId: schedule.orgMemberId,
           workTemplateId: schedule.workTemplateId,
           pointTemplateId: schedule.pointTemplateId,
           failPointTemplateId: schedule.failPointTemplateId,
@@ -113,7 +113,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       if (targetType === "done" && schedule.pointTemplateId) {
         issued = await issueTemplatePoints(tx, {
           orgId: schedule.orgId,
-          orgUserId: schedule.orgUserId!,
+          orgMemberId: schedule.orgMemberId!,
           templateId: schedule.pointTemplateId,
           amountOverride: point ?? null,
           note: `日程完成：${schedule.title}`,
@@ -123,7 +123,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       } else if (targetType === "failed" && schedule.failPointTemplateId) {
         issued = await issueTemplatePoints(tx, {
           orgId: schedule.orgId,
-          orgUserId: schedule.orgUserId!,
+          orgMemberId: schedule.orgMemberId!,
           templateId: schedule.failPointTemplateId,
           amountOverride: point ?? null,
           note: `日程失败：${schedule.title}`,
@@ -146,7 +146,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const updated = await prisma.schedule.findUnique({
       where: { id },
       include: {
-        orgUser: { select: { id: true, name: true, active: true } },
+        orgMember: { select: { id: true, name: true, active: true } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
         pointTemplate: { select: { id: true, name: true, point: true } },
         failPointTemplate: { select: { id: true, name: true, point: true } },

@@ -233,7 +233,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { Back, Download, Refresh, Search } from "@element-plus/icons-vue";
-import { orgApi, type AnalyzeResult, type OrgUser } from "@/api";
+import { orgApi, type AnalyzeResult, type OrgMember } from "@/api";
 import EChart from "@/components/charts/EChart.vue";
 import DateRangeQuick from "@/components/DateRangeQuick.vue";
 import MemberDetailDrawer from "@/components/org/MemberDetailDrawer.vue";
@@ -314,7 +314,7 @@ const filteredMembers = computed(() => {
   const kw = memberKw.value.trim();
   return kw ? data.value.members.filter((m) => m.name.includes(kw)) : data.value.members;
 });
-const drillMember = ref<OrgUser | null>(null);
+const drillMember = ref<OrgMember | null>(null);
 function selectMember(id: string | null) {
   selectedId.value = id;
   if (id) loadMemberStats();
@@ -323,7 +323,7 @@ function selectMember(id: string | null) {
 function onRankClick(params: { name?: string }) {
   const m = data.value?.members.find((x) => x.name === params.name);
   if (!m) return;
-  drillMember.value = { id: m.id } as OrgUser; // 抽屉内部用 stats 接口回填完整信息
+  drillMember.value = { id: m.id } as OrgMember; // 抽屉内部用 stats 接口回填完整信息
 }
 
 /* ---------- 成员概览 ---------- */
@@ -343,7 +343,7 @@ async function loadMemberStats() {
   ms.value = await orgApi.memberStats(selectedId.value) as MemberStatsResult;
   recentLoading.value = true;
   try {
-    const res = await orgApi.listPointLogs(orgId, { orgUserId: selectedId.value, type: "active", page: 1, pageSize: 20 });
+    const res = await orgApi.listPointLogs(orgId, { orgMemberId: selectedId.value, type: "active", page: 1, pageSize: 20 });
     recentLogs.value = res.list;
   } finally {
     recentLoading.value = false;
@@ -561,7 +561,7 @@ async function loadCellLogs() {
   try {
     const res = await orgApi.listPointLogs(orgId, {
       ...filterParams(),
-      orgUserId: cellMemberId.value,
+      orgMemberId: cellMemberId.value,
       templateId: cellTemplateId.value,
       page: cellPage.value,
       pageSize: cellPageSize,

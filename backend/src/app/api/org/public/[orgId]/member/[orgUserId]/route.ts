@@ -16,7 +16,7 @@ export async function GET(
     const org = await prisma.org.findUnique({ where: { id: orgId } });
     if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
 
-    const member = await prisma.orgUser.findUnique({
+    const member = await prisma.orgMember.findUnique({
       where: { id: orgUserId },
       include: { point: { select: { point: true } } },
     });

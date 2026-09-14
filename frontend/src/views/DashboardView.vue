@@ -10,7 +10,7 @@ const router = useRouter();
 
 const orgs = ref<Org[]>([]);
 const orgTotal = ref(0);
-const memberCount = computed(() => orgs.value.reduce((sum, o) => sum + (o._count?.orgUsers ?? 0), 0));
+const memberCount = computed(() => orgs.value.reduce((sum, o) => sum + (o._count?.orgMembers ?? 0), 0));
 const alerts = ref<Alert[]>([]);
 const loading = ref(true);
 const alertsLoading = ref(true);
@@ -135,7 +135,7 @@ const sysPanels = computed(() => {
       items: [
         { label: "用户（活跃）", value: `${stats.users}（${stats.activeUsers}）` },
         { label: "组织（活跃）", value: `${stats.orgs}（${stats.activeOrgs}）` },
-        { label: "成员（活跃）", value: `${stats.orgUsers}（${stats.activeOrgUsers}）` },
+        { label: "成员（活跃）", value: `${stats.orgMembers}（${stats.activeOrgMembers}）` },
         { label: "积分流水（有效）", value: `${stats.pointLogs}（${stats.activePointLogs}）` },
         { label: "日程 / 审计日志", value: `${stats.schedules} / ${stats.auditLogs}` },
       ],
@@ -244,7 +244,7 @@ const sysPanels = computed(() => {
               </div>
             </div>
             <div class="org-card-bottom">
-              <span class="org-count"><el-icon><User /></el-icon>{{ o._count?.orgUsers ?? 0 }} 名成员</span>
+              <span class="org-count"><el-icon><User /></el-icon>{{ o._count?.orgMembers ?? 0 }} 名成员</span>
               <span class="org-date">{{ fmtDate(o.createdAt) }} 创建</span>
             </div>
           </div>

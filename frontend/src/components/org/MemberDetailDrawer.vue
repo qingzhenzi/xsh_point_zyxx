@@ -2,15 +2,15 @@
 import { computed, reactive, ref, watch } from "vue";
 import { CopyDocument, Download, View } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { orgApi, type OrgUser, type PointLog, type PointLogSnapshot } from "@/api";
+import { orgApi, type OrgMember, type PointLog, type PointLogSnapshot } from "@/api";
 import EChart from "../charts/EChart.vue";
 import DateRangeQuick from "../DateRangeQuick.vue";
 
-const props = defineProps<{ orgId: string; member: OrgUser | null }>();
+const props = defineProps<{ orgId: string; member: OrgMember | null }>();
 
 /* 下钻时只传 {id}，拿到 stats 后用完整 user 信息回填显示（遮蔽 props.member） */
 const resolved = ref<{ name?: string; description?: string | null; active?: boolean; createdAt?: string } | null>(null);
-const member = computed(() => ({ ...props.member, ...(resolved.value ?? {}) }) as OrgUser);
+const member = computed(() => ({ ...props.member, ...(resolved.value ?? {}) }) as OrgMember);
 const visible = defineModel<boolean>({ default: false });
 
 const loading = ref(false);
@@ -141,7 +141,7 @@ async function loadLogs() {
   try {
     const [startDate, endDate] = logRange.value ?? [];
     const data = await orgApi.listPointLogs(props.orgId, {
-      orgUserId: props.member.id,
+      orgMemberId: props.member.id,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       type: (logFilter.type || undefined) as "active" | "archive" | undefined,

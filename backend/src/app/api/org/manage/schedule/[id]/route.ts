@@ -8,7 +8,7 @@ import { buildScheduleSnapshot, validateScheduleRefs } from "@/lib/schedule";
 import type { Prisma } from "@prisma/client";
 
 const scheduleInclude = {
-  orgUser: { select: { id: true, name: true, active: true, userId: true } },
+  orgMember: { select: { id: true, name: true, active: true, userId: true } },
   timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
   workTemplate: { select: { id: true, name: true } },
   pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
@@ -21,8 +21,8 @@ async function canViewSchedule(userId: string, scheduleId: string) {
   if (!schedule) return { schedule: null, allowed: false, manager: false };
   const manager = await canManageOrg({ id: userId } as never, schedule.orgId).catch(() => false);
   if (manager) return { schedule, allowed: true, manager: true };
-  const mine = await prisma.orgUser.findFirst({ where: { orgId: schedule.orgId, userId } });
-  return { schedule, allowed: !!mine && schedule.orgUserId === mine.id, manager: false };
+  const mine = await prisma.orgMember.findFirst({ where: { orgId: schedule.orgId, userId } });
+  return { schedule, allowed: !!mine && schedule.orgMemberId === mine.id, manager: false };
 }
 
 /** 日程详情（事件流 + 状态变化申请线程） */
@@ -65,7 +65,7 @@ const patchSchema = z.object({
   content: z.string().trim().max(2000).nullable().optional(),
   timeSlotId: z.string().nullable().optional(),
   /** 换绑目标成员 */
-  orgUserId: z.string().nullable().optional(),
+  orgMemberId: z.string().nullable().optional(),
   workTemplateId: z.string().nullable().optional(),
   pointTemplateId: z.string().nullable().optional(),
   failPointTemplateId: z.string().nullable().optional(),
@@ -96,7 +96,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       title: (data.title ?? schedule.title).trim(),
       content: data.content !== undefined ? data.content : schedule.content,
       timeSlotId: data.timeSlotId !== undefined ? data.timeSlotId : schedule.timeSlotId,
-      orgUserId: data.orgUserId !== undefined ? data.orgUserId : schedule.orgUserId,
+      orgMemberId: data.orgMemberId !== undefined ? data.orgMemberId : schedule.orgMemberId,
       workTemplateId: data.workTemplateId !== undefined ? data.workTemplateId : schedule.workTemplateId,
       pointTemplateId: data.pointTemplateId !== undefined ? data.pointTemplateId : schedule.pointTemplateId,
       failPointTemplateId: data.failPointTemplateId !== undefined ? data.failPointTemplateId : schedule.failPointTemplateId,
@@ -107,7 +107,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
             : null
           : schedule.expireTime,
     };
-    if (!next.orgUserId) return fail("日程必须绑定目标成员", 400);
+    if (!next.orgMemberId) return fail("日程必须绑定目标成员", 400);
     if (!next.title) return fail("标题不能为空", 400);
     if (next.expireTime && isNaN(next.expireTime.getTime())) return fail("过期时间格式无效", 400);
 
@@ -118,7 +118,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       failPointTemplateId: next.failPointTemplateId,
     });
     if (refError) return fail(refError, 400);
-    const targetUser = await prisma.orgUser.findFirst({ where: { id: next.orgUserId!, orgId: schedule.orgId } });
+    const targetUser = await prisma.orgMember.findFirst({ where: { id: next.orgMemberId!, orgId: schedule.orgId } });
     if (!targetUser) return fail("目标成员不存在", 404);
     if (!targetUser.active) return fail("目标成员已归档", 400);
 
@@ -133,7 +133,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           title: next.title,
           content: next.content,
           timeSlotId: next.timeSlotId,
-          orgUserId: next.orgUserId,
+          orgMemberId: next.orgMemberId,
           workTemplateId: next.workTemplateId,
           pointTemplateId: next.pointTemplateId,
           failPointTemplateId: next.failPointTemplateId,

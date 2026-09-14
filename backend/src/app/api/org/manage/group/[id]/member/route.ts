@@ -6,7 +6,7 @@ import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const createSchema = z.object({
-  orgUserId: z.string().min(1),
+  orgMemberId: z.string().min(1),
   workTemplateId: z.string().min(1),
 });
 
@@ -26,23 +26,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const parsed = createSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgUserId, workTemplateId } = parsed.data;
+    const { orgMemberId, workTemplateId } = parsed.data;
 
     // 校验成员与工作模板都属于该组织
-    const orgUser = await prisma.orgUser.findFirst({ where: { id: orgUserId, orgId: group.orgId } });
-    if (!orgUser) return fail("组织用户不存在", 404);
-    if (!orgUser.active) return fail("成员已归档，无法加入组", 400);
+    const orgMember = await prisma.orgMember.findFirst({ where: { id: orgMemberId, orgId: group.orgId } });
+    if (!orgMember) return fail("组织用户不存在", 404);
+    if (!orgMember.active) return fail("成员已归档，无法加入组", 400);
     const wt = await prisma.workTemplate.findFirst({ where: { id: workTemplateId, orgId: group.orgId } });
     if (!wt) return fail("工作模板不存在", 404);
     if (!wt.active) return fail("工作模板已归档", 400);
 
     const dup = await prisma.groupMember.findUnique({
-      where: { orgUserId_groupId_workTemplateId: { orgUserId, groupId, workTemplateId } },
+      where: { orgMemberId_groupId_workTemplateId: { orgMemberId, groupId, workTemplateId } },
     });
     if (dup) return fail("该成员在此组已有相同工作模板", 409);
 
     const member = await prisma.groupMember.create({
-      data: { orgId: group.orgId, orgUserId, groupId, workTemplateId },
+      data: { orgId: group.orgId, orgMemberId, groupId, workTemplateId },
     });
     await recordAudit({
       ...userOperator(auth.user),
@@ -52,7 +52,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       targetType: "组成员",
       targetId: member.id,
       targetLabel: group.name,
-      detail: briefDetail({ orgUserId, workTemplateId }),
+      detail: briefDetail({ orgMemberId, workTemplateId }),
     });
     return ok(member, 201);
   } catch (e) {

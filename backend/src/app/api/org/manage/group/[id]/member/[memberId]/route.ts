@@ -59,7 +59,7 @@ export async function PATCH(
     // 唯一键冲突（排除自身）
     const dup = await prisma.groupMember.findFirst({
       where: {
-        orgUserId: member.orgUserId,
+        orgMemberId: member.orgMemberId,
         groupId: targetGroupIdFinal,
         workTemplateId: targetWorkIdFinal,
         id: { not: memberId },
@@ -74,7 +74,7 @@ export async function PATCH(
         return tx.groupMember.create({
           data: {
             orgId: member.orgId,
-            orgUserId: member.orgUserId,
+            orgMemberId: member.orgMemberId,
             groupId: targetGroupIdFinal,
             workTemplateId: targetWorkIdFinal,
           },
@@ -87,7 +87,7 @@ export async function PATCH(
         action: "update",
         targetType: "组成员",
         targetId: updated.id,
-        detail: briefDetail({ orgUserId: member.orgUserId, fromGroupId: member.groupId, toGroupId: targetGroupIdFinal, workTemplateId: targetWorkIdFinal, migrated: true }),
+        detail: briefDetail({ orgMemberId: member.orgMemberId, fromGroupId: member.groupId, toGroupId: targetGroupIdFinal, workTemplateId: targetWorkIdFinal, migrated: true }),
       });
       return ok(await findMemberDetail(updated.id));
     }
@@ -116,7 +116,7 @@ function findMemberDetail(id: string) {
   return prisma.groupMember.findUnique({
     where: { id },
     include: {
-      orgUser: { select: { id: true, name: true } },
+      orgMember: { select: { id: true, name: true } },
       workTemplate: { select: { id: true, name: true } },
       groupPreset: { select: { id: true, name: true } },
     },
@@ -146,7 +146,7 @@ export async function DELETE(
       action: "delete",
       targetType: "组成员",
       targetId: memberId,
-      detail: briefDetail({ orgUserId: member.orgUserId, groupId: member.groupId, workTemplateId: member.workTemplateId }),
+      detail: briefDetail({ orgMemberId: member.orgMemberId, groupId: member.groupId, workTemplateId: member.workTemplateId }),
     });
     return ok(null);
   } catch (e) {

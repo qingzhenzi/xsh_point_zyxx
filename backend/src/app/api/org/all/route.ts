@@ -31,7 +31,7 @@ export async function GET(req: Request) {
         where,
         include: {
           owner: { select: { id: true, name: true, email: true } },
-          _count: { select: { orgUsers: true } },
+          _count: { select: { orgMembers: true } },
         },
         orderBy: { createdAt: "desc" },
         skip,

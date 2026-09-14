@@ -9,7 +9,7 @@
  * - minPoint / maxPoint 积分余额范围（无积分记录视为 0）
  * 返回值同时给出 orderBy 排序（sort: createdAt | name | point, order: asc | desc）
  */
-export function buildOrgUserWhere(sp: URLSearchParams) {
+export function buildOrgMemberWhere(sp: URLSearchParams) {
   const orgId = sp.get("orgId") || "";
   const q = sp.get("q")?.trim();
   const active = sp.get("active");

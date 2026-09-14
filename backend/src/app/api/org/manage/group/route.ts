@@ -27,7 +27,7 @@ export async function GET(req: Request) {
         include: {
           groupMembers: {
             include: {
-              orgUser: { select: { id: true, name: true } },
+              orgMember: { select: { id: true, name: true } },
               workTemplate: { select: { id: true, name: true } },
             },
           },

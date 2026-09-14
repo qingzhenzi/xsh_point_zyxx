@@ -86,7 +86,7 @@ async function main() {
     const orgUsers = await req("GET", `/org/manage/user?orgId=${orgId}&page=1&pageSize=5`);
     assert("GET /org/manage/user", orgUsers.json?.ok === true,
       `total=${orgUsers.json?.data?.total} 首成员含余额=${"point" in (orgUsers.json?.data?.list?.[0] ?? {})} 绑定=${orgUsers.json?.data?.list?.[0]?.user?.email ?? "无"}`);
-    const orgUserId = orgUsers.json?.data?.list?.[0]?.id;
+    const orgMemberId = orgUsers.json?.data?.list?.[0]?.id;
 
     // ===== 工作模板 =====
     const works = await req("GET", `/org/manage/work?orgId=${orgId}`);
@@ -119,17 +119,17 @@ async function main() {
     assert("GET /org/manage/point/log", logs.json?.ok === true, `total=${logs.json?.data?.total}`);
 
     // ===== 积分操作 add → archive =====
-    if (orgUserId) {
+    if (orgMemberId) {
       const add = await req("POST", "/org/manage/point/exec", {
-        orgId, orgUserId, action: "add", point: 5, note: "__冒烟测试__",
+        orgId, orgMemberId, action: "add", point: 5, note: "__冒烟测试__",
       });
       assert("POST /org/manage/point/exec add", add.json?.ok === true, `balance=${add.json?.data?.balance}`);
       const arch = await req("POST", "/org/manage/point/exec", {
-        orgId, orgUserId, action: "archive", note: "__冒烟归档__",
+        orgId, orgMemberId, action: "archive", note: "__冒烟归档__",
       });
       assert("POST /org/manage/point/exec archive", arch.json?.ok === true, `balance=${arch.json?.data?.balance}`);
       // 恢复余额
-      await req("POST", "/org/manage/point/exec", { orgId, orgUserId, action: "add", point: 5 });
+      await req("POST", "/org/manage/point/exec", { orgId, orgMemberId, action: "add", point: 5 });
     }
 
     // ===== CSV 导出 =====

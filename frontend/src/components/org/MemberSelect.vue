@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { orgApi, type OrgUser } from "@/api";
+import { orgApi, type OrgMember } from "@/api";
 
 /**
  * 组织成员远程搜索选择器（大数据量下按姓名模糊查询）
@@ -10,7 +10,7 @@ const props = defineProps<{ orgId: string; width?: string; placeholder?: string 
 const modelValue = defineModel<string>({ default: "" });
 const emit = defineEmits<{ (e: "change", value: string): void }>();
 
-const options = ref<OrgUser[]>([]);
+const options = ref<OrgMember[]>([]);
 const loading = ref(false);
 
 /** 远程搜索：输入时按姓名模糊查询 */

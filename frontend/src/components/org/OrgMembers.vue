@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox, type FormInstance, type TableInstance, type UploadFile, type UploadInstance, type UploadUserFile } from "element-plus";
 import { Plus, Download, Search, Paperclip } from "@element-plus/icons-vue";
-import { orgApi, type OrgUser, type PointTemplate, type GroupPreset, type WorkTemplate, type TimeSlot } from "@/api";
+import { orgApi, type OrgMember, type PointTemplate, type GroupPreset, type WorkTemplate, type TimeSlot } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import UserSelect from "@/components/UserSelect.vue";
 import MemberSelect from "./MemberSelect.vue";
@@ -14,7 +14,7 @@ const emit = defineEmits<{ (e: "create-template"): void }>();
 
 const auth = useAuthStore();
 
-const list = ref<OrgUser[]>([]);
+const list = ref<OrgMember[]>([]);
 const total = ref(0);
 const page = ref(1);
 const pageSize = 20;
@@ -41,8 +41,8 @@ async function loadOrgStats() {
 
 /* ---------- 成员详情抽屉 ---------- */
 const drawerVisible = ref(false);
-const detailMember = ref<OrgUser | null>(null);
-function openDetail(row: OrgUser) {
+const detailMember = ref<OrgMember | null>(null);
+function openDetail(row: OrgMember) {
   detailMember.value = row;
   drawerVisible.value = true;
 }
@@ -124,7 +124,7 @@ const addRules = { name: [{ required: true, message: "请输入姓名", trigger:
 /* ---------- 编辑成员 ---------- */
 const editVisible = ref(false);
 const editRef = ref<FormInstance>();
-const editTarget = ref<OrgUser | null>(null);
+const editTarget = ref<OrgMember | null>(null);
 const editForm = reactive({
   name: "",
   description: "",
@@ -143,7 +143,7 @@ const editRules = { name: [{ required: true, message: "请输入姓名", trigger
  * 流水归档在「积分流水」页针对已有流水操作，不在此处。
  */
 const pointVisible = ref(false);
-const pointTarget = ref<OrgUser | null>(null);
+const pointTarget = ref<OrgMember | null>(null);
 const pointForm = reactive({
   mode: "add" as "add" | "subtract",
   value: 1,
@@ -173,14 +173,14 @@ function collectPointFiles(): File[] {
 
 /* ---------- 批量操作 ---------- */
 const tableRef = ref<TableInstance>();
-const selection = ref<OrgUser[]>([]);
+const selection = ref<OrgMember[]>([]);
 /** 批量发积分：复用单个发分对话框，提交时对每个选中成员逐一执行 */
 const batchMode = ref(false);
-const pointTargets = computed<OrgUser[]>(() =>
+const pointTargets = computed<OrgMember[]>(() =>
   batchMode.value ? selection.value : pointTarget.value ? [pointTarget.value] : []
 );
 
-function onSelectionChange(rows: OrgUser[]) {
+function onSelectionChange(rows: OrgMember[]) {
   selection.value = rows;
 }
 
@@ -199,7 +199,7 @@ const memberWork = computed<WorkTemplate | null>(() => {
   const uid = pointTarget.value?.id;
   if (!uid) return null;
   for (const g of groups.value) {
-    const hit = (g.groupMembers ?? []).find((m) => m.orgUserId === uid);
+    const hit = (g.groupMembers ?? []).find((m) => m.orgMemberId === uid);
     if (hit?.workTemplate) return hit.workTemplate;
   }
   return null;
@@ -210,7 +210,7 @@ function memberGroups(uid: string) {
   const map = new Map<string, { id: string; name: string; works: string[] }>();
   for (const g of groups.value) {
     for (const m of g.groupMembers ?? []) {
-      if (m.orgUserId !== uid) continue;
+      if (m.orgMemberId !== uid) continue;
       const entry = map.get(g.id) ?? { id: g.id, name: g.name, works: [] };
       if (m.workTemplate?.name) entry.works.push(m.workTemplate.name);
       map.set(g.id, entry);
@@ -352,7 +352,7 @@ async function addMember() {
   }
 }
 
-function openEdit(u: OrgUser) {
+function openEdit(u: OrgMember) {
   editTarget.value = u;
   editForm.name = u.name;
   editForm.description = u.description ?? "";
@@ -386,7 +386,7 @@ async function saveEdit() {
 }
 
 /** 归档/恢复成员（不删数据，可随时恢复） */
-async function toggleArchive(u: OrgUser) {
+async function toggleArchive(u: OrgMember) {
   const toActive = !u.active;
   try {
     await ElMessageBox.confirm(
@@ -408,7 +408,7 @@ async function toggleArchive(u: OrgUser) {
   }
 }
 
-function openPoint(u: OrgUser) {
+function openPoint(u: OrgMember) {
   batchMode.value = false;
   pointTarget.value = u;
   pointForm.mode = "add";
@@ -478,7 +478,7 @@ async function submitPoint() {
     let failed = 0;
     for (const t of targets) {
       try {
-        await orgApi.execPoint({ ...execArgs, orgUserId: t.id }, files);
+        await orgApi.execPoint({ ...execArgs, orgMemberId: t.id }, files);
         success++;
       } catch {
         failed++;
@@ -492,7 +492,7 @@ async function submitPoint() {
   }
 
   try {
-    const result = await orgApi.execPoint({ ...execArgs, orgUserId: targets[0].id }, collectPointFiles());
+    const result = await orgApi.execPoint({ ...execArgs, orgMemberId: targets[0].id }, collectPointFiles());
     ElMessage.success(`操作成功，当前余额 ${result.balance}`);
     pointVisible.value = false;
     load();

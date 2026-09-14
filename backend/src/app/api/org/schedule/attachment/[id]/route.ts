@@ -26,8 +26,8 @@ export async function GET(
     let allowed = await canManageOrg(auth.user, att.orgId).catch(() => false);
     if (!allowed && att.event.submitterUserId === auth.user.id) allowed = true;
     if (!allowed) {
-      const mine = await prisma.orgUser.findFirst({ where: { orgId: att.orgId, userId: auth.user.id } });
-      if (mine && schedule.orgUserId === mine.id) allowed = true;
+      const mine = await prisma.orgMember.findFirst({ where: { orgId: att.orgId, userId: auth.user.id } });
+      if (mine && schedule.orgMemberId === mine.id) allowed = true;
     }
     if (!allowed) return fail("无权访问该附件", 403);
 

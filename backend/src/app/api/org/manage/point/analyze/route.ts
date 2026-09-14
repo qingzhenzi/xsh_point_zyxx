@@ -35,12 +35,12 @@ export async function GET(req: Request) {
     const logs = await prisma.pointLog.findMany({
       where,
       select: {
-        orgUserId: true,
+        orgMemberId: true,
         point: true,
         pointTemplateId: true,
         timeSlotId: true,
         createdAt: true,
-        orgUser: { select: { name: true } },
+        orgMember: { select: { name: true } },
         pointTemplate: { select: { name: true } },
         timeSlot: { select: { name: true } },
       },
@@ -51,7 +51,7 @@ export async function GET(req: Request) {
     const memberSet = new Set<string>();
     for (const l of logs) {
       acc(summary, l.point);
-      memberSet.add(l.orgUserId);
+      memberSet.add(l.orgMemberId);
     }
     summary.count = logs.length;
 
@@ -74,10 +74,10 @@ export async function GET(req: Request) {
 
     for (const l of logs) {
       // 成员
-      let m = memberMap.get(l.orgUserId);
+      let m = memberMap.get(l.orgMemberId);
       if (!m) {
-        m = { id: l.orgUserId, name: l.orgUser.name, bucket: emptyBucket(), byTemplate: new Map() };
-        memberMap.set(l.orgUserId, m);
+        m = { id: l.orgMemberId, name: l.orgMember.name, bucket: emptyBucket(), byTemplate: new Map() };
+        memberMap.set(l.orgMemberId, m);
       }
       acc(m.bucket, l.point);
       if (l.pointTemplateId) m.byTemplate.set(l.pointTemplateId, (m.byTemplate.get(l.pointTemplateId) ?? 0) + l.point);

@@ -12,7 +12,7 @@ async function orgDetail(id: string) {
     where: { id },
     include: {
       owner: { select: { id: true, name: true, email: true } },
-      _count: { select: { orgUsers: true, workTemplates: true, groupPresets: true, alerts: true } },
+      _count: { select: { orgMembers: true, workTemplates: true, groupPresets: true, alerts: true } },
     },
   });
 }
@@ -32,7 +32,7 @@ export async function GET(req: Request) {
 
       // 仅 superadmin / owner / 成员可见详情
       const isOwner = org.ownerUserId === auth.user.id;
-      const isMember = await prisma.orgUser.findFirst({
+      const isMember = await prisma.orgMember.findFirst({
         where: { orgId: id, userId: auth.user.id },
       });
       if (!hasRole(auth.user.prems, ROLES.superadmin) && !isOwner && !isMember) {
@@ -44,7 +44,7 @@ export async function GET(req: Request) {
     // 我相关的组织（我是 owner 或成员），分页
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const where = {
-      OR: [{ ownerUserId: auth.user.id }, { orgUsers: { some: { userId: auth.user.id } } }],
+      OR: [{ ownerUserId: auth.user.id }, { orgMembers: { some: { userId: auth.user.id } } }],
     };
     const [total, list] = await Promise.all([
       prisma.org.count({ where }),
@@ -52,7 +52,7 @@ export async function GET(req: Request) {
         where,
         include: {
           owner: { select: { id: true, name: true, email: true } },
-          _count: { select: { orgUsers: true } },
+          _count: { select: { orgMembers: true } },
         },
         orderBy: { createdAt: "desc" },
         skip,
