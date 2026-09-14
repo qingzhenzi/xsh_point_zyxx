@@ -4,6 +4,7 @@ import { requireUser, hasRole, ROLES } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 组织详情（带统计） */
 async function orgDetail(id: string) {
@@ -87,6 +88,16 @@ export async function POST(req: Request) {
       },
     });
 
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: org.id,
+      scope: "org",
+      action: "create",
+      targetType: "组织",
+      targetId: org.id,
+      targetLabel: org.name,
+    });
+
     return ok(org, 201);
   } catch (e) {
     return handleError(e, "org/info");
@@ -124,6 +135,17 @@ export async function PATCH(req: Request) {
         ...(parsed.data.active !== undefined && { active: parsed.data.active }),
         ...(parsed.data.publicStats !== undefined && { publicStats: parsed.data.publicStats }),
       },
+    });
+
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: org.id,
+      scope: "org",
+      action: "update",
+      targetType: "组织",
+      targetId: org.id,
+      targetLabel: org.name,
+      detail: briefDetail({ ...parsed.data }),
     });
 
     return ok(org);

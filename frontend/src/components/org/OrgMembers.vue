@@ -125,7 +125,15 @@ const addRules = { name: [{ required: true, message: "请输入姓名", trigger:
 const editVisible = ref(false);
 const editRef = ref<FormInstance>();
 const editTarget = ref<OrgUser | null>(null);
-const editForm = reactive({ name: "", description: "", userId: null as string | null, active: true });
+const editForm = reactive({
+  name: "",
+  description: "",
+  userId: null as string | null,
+  active: true,
+  gender: null as "male" | "female" | null,
+  phone: "",
+  email: "",
+});
 const editRules = { name: [{ required: true, message: "请输入姓名", trigger: "blur" }] };
 
 /* ---------- 积分操作 ---------- */
@@ -350,6 +358,9 @@ function openEdit(u: OrgUser) {
   editForm.description = u.description ?? "";
   editForm.userId = u.userId;
   editForm.active = u.active;
+  editForm.gender = (u.gender as "male" | "female" | null) ?? null;
+  editForm.phone = u.phone ?? "";
+  editForm.email = u.email ?? "";
   editVisible.value = true;
 }
 
@@ -362,6 +373,9 @@ async function saveEdit() {
       description: editForm.description.trim() || null,
       userId: editForm.userId || null,
       active: editForm.active,
+      gender: editForm.gender,
+      phone: editForm.phone.trim() || null,
+      email: editForm.email.trim() || null,
     });
     ElMessage.success("已保存");
     editVisible.value = false;
@@ -799,6 +813,18 @@ defineExpose({ reload: load });
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="editForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="性别">
+          <el-select v-model="editForm.gender" clearable placeholder="未设置" style="width: 140px">
+            <el-option label="男" value="male" />
+            <el-option label="女" value="female" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="手机号">
+          <el-input v-model="editForm.phone" maxlength="20" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="邮箱">
+          <el-input v-model="editForm.email" maxlength="50" placeholder="选填" />
         </el-form-item>
         <el-form-item v-if="auth.hasRole('admin')">
           <div class="bind-box">

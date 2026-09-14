@@ -93,6 +93,7 @@ model Org {
   pointLogAttachments PointLogAttachment[]
   schedules    Schedule[]
   scheduledTasks ScheduledTask[]
+  auditLogs    AuditLog[]
 
   @@map("org")
 }
@@ -104,6 +105,12 @@ model OrgUser {
   orgId       String   @map("org_id")
   name        String
   description String?
+  /// 性别（male/female；空 = 未设置；仅编辑页展示）
+  gender      String?
+  /// 手机号（选填；仅编辑页展示）
+  phone       String?
+  /// 邮箱（选填；仅编辑页展示）
+  email       String?
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
@@ -388,6 +395,8 @@ model ScheduleChangeEvent {
   reviewContent   String?  @map("review_content")
   /// 发放积分数（覆盖模板分值，需在模板 min/max 范围内；空 = 按模板）
   point           Int?
+  /// 实际发放积分数（审核通过/直审落地时回写；空 = 未涉及积分发放）
+  issuedPoint     Int?     @map("issued_point")
   active          Boolean  @default(true)
   archiveReason   String?  @map("archive_reason")
   /// 提交人/审核人（快照，不建外键）
@@ -498,4 +507,53 @@ model ScheduledTaskRun {
 
   @@index([taskId])
   @@map("scheduled_task_run")
+}
+
+// ===== 通用审计日志（覆盖所有变更操作，orgId 为空 = 全局/系统级） =====
+model AuditLog {
+  id             String   @id @default(cuid())
+  orgId          String?  @map("org_id")
+  scope          String // org|orgUser|point|pointLog|pointTemplate|pointAttachment|work|timeSlot|group|groupMember|schedule|scheduleRequest|task|alert|user|systemCfg
+  action         String // create|update|archive|restore|delete|exec|review|submit|run|system-run|password-reset
+  targetType     String   @map("target_type")
+  targetId       String   @map("target_id")
+  targetLabel    String?  @map("target_label") // 名称快照，对象被删/改名后仍可读
+  operatorType   String   @map("operator_type") // user | system
+  operatorUserId String?  @map("operator_user_id")
+  operatorName   String?  @map("operator_name")
+  operatorActorId String? @map("operator_actor_id") // 绑定操作主体（身份+IP+UA+设备），系统操作为空
+  detail         Json?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  org           Org?        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  operatorActor AuditActor? @relation(fields: [operatorActorId], references: [id], onDelete: SetNull)
+
+  @@index([orgId, createdAt])
+  @@index([scope, createdAt])
+  @@index([operatorUserId])
+  @@index([operatorActorId])
+  @@map("audit_log")
+}
+
+/// 审计操作主体：一次「谁在什么环境下操作」的身份/网络/设备上下文（同一环境去重复用）
+model AuditActor {
+  id          String   @id @default(cuid())
+  actorKey    String   @unique // sha1(userId|ip|userAgent|clientId)，去重复用
+  userId      String?
+  name        String // 首次出现时的姓名快照（最近活跃时刷新）
+  ip          String? // 代理感知：XFF 首个地址 → X-Real-IP → CF-Connecting-IP
+  userAgent   String?
+  browser     String?
+  os          String?
+  device      String? // desktop | mobile | tablet | bot
+  clientId    String? // 前端设备标识（localStorage UUID，随 x-client-id 头上报）
+  referer     String?
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt  DateTime @map("last_seen_at")
+
+  logs AuditLog[]
+
+  @@index([userId])
+  @@index([ip])
+  @@map("audit_actor")
 }

@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 工作模板列表（分页，描述人员做什么工作） */
 export async function GET(req: Request) {
@@ -51,6 +52,16 @@ export async function POST(req: Request) {
 
     const wt = await prisma.workTemplate.create({
       data: { orgId, name, description, active },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId,
+      scope: "work",
+      action: "create",
+      targetType: "工作模板",
+      targetId: wt.id,
+      targetLabel: wt.name,
+      detail: briefDetail({ description, active }),
     });
     return ok(wt, 201);
   } catch (e) {

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, issueTemplatePoints } from "@/lib/schedule";
 import type { Prisma } from "@prisma/client";
 
@@ -59,6 +60,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         });
       }
       await prisma.scheduleChangeRequest.update({ where: { id }, data: { status: "closed" } });
+      await recordAudit({
+        ...userOperator(auth.user),
+        orgId: request.orgId,
+        scope: "scheduleRequest",
+        action: "review",
+        targetType: "日程申请",
+        targetId: request.id,
+        detail: briefDetail({ result: "close", scheduleId: request.scheduleId, content: content ?? null }),
+      });
       return ok({ action: "close" });
     }
     if (!pendingEvent) return fail("没有待审核的申请", 400);
@@ -77,6 +87,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           reviewerName: auth.user.name,
         },
       });
+      await recordAudit({
+        ...userOperator(auth.user),
+        orgId: request.orgId,
+        scope: "scheduleRequest",
+        action: "review",
+        targetType: "日程申请",
+        targetId: request.id,
+        detail: briefDetail({ result: "failed", scheduleId: request.scheduleId, content: content ?? null }),
+      });
       return ok({ action: "failed" });
     }
 
@@ -85,12 +104,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (schedule.status !== "pending") return fail("该日程已处理，无法审核", 400);
 
     const issuedPoint = await prisma.$transaction(async (tx) => {
+      // 期望分（point 字段）仅作参考记录，不改动；实际发放 = 审核人显式覆盖分 ?? 模板默认
       await tx.scheduleChangeEvent.update({
         where: { id: pendingEvent.id },
         data: {
           getActive: "done",
           reviewContent: content ?? null,
-          point: point ?? pendingEvent.point,
           reviewerUserId: auth.user.id,
           reviewerName: auth.user.name,
         },
@@ -118,29 +137,34 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           operatorName: auth.user.name,
         },
       });
+      let issued: { point: number } | null = null;
       if (putActive === "done" && schedule.pointTemplateId) {
-        const r = await issueTemplatePoints(tx, {
+        issued = await issueTemplatePoints(tx, {
           orgId: schedule.orgId,
           orgUserId: schedule.orgUserId!,
           templateId: schedule.pointTemplateId,
-          amountOverride: point ?? pendingEvent.point,
+          amountOverride: point ?? null,
           note: `日程完成：${schedule.title}`,
           timeSlotId: schedule.timeSlotId,
+          operator: { id: auth.user.id, name: auth.user.name },
         });
-        return r.point;
-      }
-      if (putActive === "failed" && schedule.failPointTemplateId) {
-        const r = await issueTemplatePoints(tx, {
+      } else if (putActive === "failed" && schedule.failPointTemplateId) {
+        issued = await issueTemplatePoints(tx, {
           orgId: schedule.orgId,
           orgUserId: schedule.orgUserId!,
           templateId: schedule.failPointTemplateId,
-          amountOverride: point ?? pendingEvent.point,
+          amountOverride: point ?? null,
           note: `日程失败：${schedule.title}`,
           timeSlotId: schedule.timeSlotId,
+          operator: { id: auth.user.id, name: auth.user.name },
         });
-        return r.point;
       }
-      return null;
+      // 回写实际发放分（未配置模板/未发分 → null）
+      await tx.scheduleChangeEvent.update({
+        where: { id: pendingEvent.id },
+        data: { issuedPoint: issued?.point ?? null },
+      });
+      return issued?.point ?? null;
     });
 
     const updated = await prisma.schedule.findUnique({
@@ -149,6 +173,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         orgUser: { select: { id: true, name: true, active: true } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
       },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: request.orgId,
+      scope: "scheduleRequest",
+      action: "review",
+      targetType: "日程申请",
+      targetId: request.id,
+      detail: briefDetail({ result: "done", scheduleId: request.scheduleId, putActive, point: point ?? null, issuedPoint, content: content ?? null }),
     });
     return ok({ action: "done", schedule: updated, issuedPoint });
   } catch (e) {

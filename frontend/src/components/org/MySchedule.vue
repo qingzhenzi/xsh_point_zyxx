@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { Plus, Refresh, View } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { orgApi, type Schedule, type ScheduleChangeRequest, type ScheduleEvent, type TimeSlot } from "@/api";
+import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -86,6 +87,18 @@ const submitForm = reactive({
 });
 const fileList = ref<never[]>([]);
 
+/** 期望分对应模板（done→完成奖励） */
+const submitActiveTpl = computed(() => (submitForm.targetType === "done" ? submitRow.value?.pointTemplate : submitRow.value?.failPointTemplate) ?? null);
+/** 期望分可输入范围（范围分模板的 min/max） */
+const submitPointBounds = computed(() => ({
+  min: submitActiveTpl.value?.minPoint ?? undefined,
+  max: submitActiveTpl.value?.maxPoint ?? undefined,
+}));
+/** 固定分模板（min/max 均未配置）→ 无需填写期望分 */
+const submitPointLocked = computed(
+  () => !!submitActiveTpl.value && submitActiveTpl.value.minPoint == null && submitActiveTpl.value.maxPoint == null
+);
+
 function openSubmit(row: Schedule) {
   submitRow.value = row;
   submitForm.targetType = "done";
@@ -152,6 +165,14 @@ async function openDetail(row: Schedule) {
 }
 
 const eventTypeMap: Record<string, string> = { create: "创建", edit: "修改", status: "状态变更", task: "定时生成" };
+const evStatusLabels: Record<string, string> = { done: "已完成", failed: "未完成", error: "异常", pending: "进行中" };
+
+/** 变更记录倒序展示（最新在最上）；字段 diff 的上一条 = 倒序数组的下一条 */
+const detailEventsDesc = computed(() => (detail.value ? [...detail.value.events].reverse() : []));
+function prevEventOf(idx: number) {
+  const arr = detailEventsDesc.value;
+  return idx < arr.length - 1 ? arr[idx + 1] : null;
+}
 
 /** 当前日程是否有待审核的提交（有则不能重复提交） */
 function hasPendingSubmit(reqs: ScheduleChangeRequest[] | undefined) {
@@ -200,6 +221,9 @@ onMounted(load);
         <el-table-column label="时段" width="130">
           <template #default="{ row }"><span class="td-muted">{{ row.timeSlot?.name ?? "-" }}</span></template>
         </el-table-column>
+        <el-table-column label="创建时间" width="165">
+          <template #default="{ row }"><span class="td-muted">{{ fmtTime(row.createdAt) }}</span></template>
+        </el-table-column>
         <el-table-column label="完成奖励" width="150">
           <template #default="{ row }">
             <el-tag v-if="row.pointTemplate" size="small" effect="plain" type="success">{{ row.pointTemplate.name }}（{{ row.pointTemplate.point }}分）</el-tag>
@@ -218,13 +242,22 @@ onMounted(load);
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag :type="statusMap[row.status]?.type ?? 'info'" effect="light">{{ statusMap[row.status]?.label ?? row.status }}</el-tag>
+            <el-tooltip v-if="row.status === 'pending' && row.openRejected" content="你的申请已被驳回，可修改后重新提交" placement="top">
+              <el-tag type="danger" effect="plain">被驳回</el-tag>
+            </el-tooltip>
+            <el-tooltip v-else-if="row.status === 'pending' && row.openAwaiting" content="你提交的申请正在等待管理者审核" placement="top">
+              <el-tag type="warning" effect="light">待审核</el-tag>
+            </el-tooltip>
+            <el-tag v-else :type="statusMap[row.status]?.type ?? 'info'" effect="light">{{ statusMap[row.status]?.label ?? row.status }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="170" fixed="right">
           <template #default="{ row }">
             <el-button size="small" type="primary" plain :icon="View" @click="openDetail(row)">详情</el-button>
-            <el-button v-if="row.active && row.status === 'pending'" size="small" type="success" :icon="Plus" @click="openSubmit(row)">申请</el-button>
+            <el-tooltip v-if="row.active && row.status === 'pending' && row.openAwaiting" content="已有待审核的申请，请等待审核结果" placement="top">
+              <el-button size="small" type="success" :icon="Plus" disabled>申请</el-button>
+            </el-tooltip>
+            <el-button v-else-if="row.active && row.status === 'pending'" size="small" type="success" :icon="Plus" @click="openSubmit(row)">申请</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -257,8 +290,19 @@ onMounted(load);
           <el-input v-model="submitForm.content" type="textarea" :rows="3" maxlength="2000" placeholder="详细说明（选填）" />
         </el-form-item>
         <el-form-item v-if="submitForm.targetType === 'done' && submitRow?.pointTemplate" label="期望分值">
-          <el-input-number v-model="submitForm.point" :min="1" placeholder="留空按模板分值" />
-          <div class="field-hint">留空按「{{ submitRow.pointTemplate.name }}」的 {{ submitRow.pointTemplate.point }} 分发放，最终以审核为准</div>
+          <el-input-number
+            v-if="!submitPointLocked"
+            v-model="submitForm.point"
+            :min="submitPointBounds.min"
+            :max="submitPointBounds.max"
+            placeholder="留空按模板分值"
+          />
+          <div class="field-hint">
+            <template v-if="submitPointLocked">模板「{{ submitRow.pointTemplate.name }}」为固定分模板（{{ submitRow.pointTemplate.point }} 分），无需填写期望分值</template>
+            <template v-else>
+              留空按「{{ submitRow.pointTemplate.name }}」的 {{ submitRow.pointTemplate.point }} 分发放，期望需在 {{ submitPointBounds.min ?? "无下限" }}~{{ submitPointBounds.max ?? "无上限" }} 分内，实际以审核为准
+            </template>
+          </div>
         </el-form-item>
         <el-form-item label="附件">
           <el-upload v-model:file-list="fileList" :auto-upload="false" :limit="5" multiple :on-change="onFileChange" :on-exceed="() => ElMessage.warning('最多 5 个附件')">
@@ -291,7 +335,7 @@ onMounted(load);
             <el-descriptions-item label="创建时间">{{ fmtTime(detail.createdAt) }}</el-descriptions-item>
           </el-descriptions>
 
-          <div class="detail-actions" v-if="canSubmit">
+          <div class="detail-actions" v-if="canSubmit && !detail.openAwaiting">
             <el-button type="success" :icon="Plus" @click="openSubmit(detail)">提交完成/失败申请</el-button>
           </div>
           <el-alert
@@ -303,16 +347,37 @@ onMounted(load);
           <div class="section-title">变更记录</div>
           <el-timeline style="padding-left: 4px">
             <el-timeline-item
-              v-for="ev in detail.events"
+              v-for="(ev, idx) in detailEventsDesc"
               :key="ev.id"
-              :timestamp="`${fmtTime(ev.createdAt)} · ${ev.operatorName ?? '系统'}`"
+              :timestamp="`${fmtTime(ev.createdAt)} · ${ev.operatorName ?? '系统'}${ev.operatorUserId ? ' #' + ev.operatorUserId.slice(-6) : ''}`"
               :type="ev.type === 'create' ? 'primary' : ev.type === 'status' ? (ev.status === 'done' ? 'success' : ev.status === 'failed' ? 'danger' : 'warning') : 'info'"
             >
               <div class="ev-head">
                 <el-tag size="small" effect="plain">{{ eventTypeMap[ev.type] ?? ev.type }}</el-tag>
-                <span class="ev-status">{{ ev.statusNote ?? "" }}</span>
+                <el-tag v-if="ev.type === 'status'" size="small" :type="ev.status === 'done' ? 'success' : ev.status === 'failed' ? 'danger' : 'info'" effect="light">
+                  {{ evStatusLabels[ev.status] ?? ev.status }}
+                </el-tag>
               </div>
-              <div class="ev-body">{{ ev.title }}<template v-if="ev.content"> — {{ ev.content }}</template></div>
+              <!-- 创建/定时生成：初始配置 -->
+              <div v-if="ev.type === 'create' || ev.type === 'task'" class="ev-diff">
+                <div v-for="c in scheduleEventInitial(ev)" :key="c.label" class="ev-diff-row">
+                  <span class="ev-diff-label">{{ c.label }}</span><span>{{ c.to }}</span>
+                </div>
+              </div>
+              <!-- 修改：与前一条事件的字段级差异 -->
+              <template v-else-if="ev.type === 'edit'">
+                <div v-if="scheduleEventChanges(ev, prevEventOf(idx)).length" class="ev-diff">
+                  <div v-for="c in scheduleEventChanges(ev, prevEventOf(idx))" :key="c.label" class="ev-diff-row">
+                    <span class="ev-diff-label">{{ c.label }}</span>
+                    <span class="ev-diff-from">{{ c.from }}</span>
+                    <span class="ev-diff-arrow">→</span>
+                    <span>{{ c.to }}</span>
+                  </div>
+                </div>
+                <div v-else class="td-muted">无实质字段变动</div>
+              </template>
+              <!-- 状态变更：审核备注 -->
+              <div v-else-if="ev.statusNote" class="ev-body">{{ ev.statusNote }}</div>
             </el-timeline-item>
           </el-timeline>
 
@@ -331,7 +396,10 @@ onMounted(load);
                   {{ ev.getActive === null ? "待审核" : ev.getActive === "done" ? "已通过" : ev.getActive === "failed" ? "已驳回" : "已关闭" }}
                 </el-tag>
                 <span>主张「{{ ev.putActive === "done" ? "完成" : "失败" }}」</span>
-                <span v-if="ev.point != null" class="td-muted">期望 {{ ev.point }} 分</span>
+                <span v-if="ev.point != null && ev.submitterUserId !== ev.reviewerUserId" class="td-muted">期望 {{ ev.point }} 分</span>
+                <span v-if="ev.issuedPoint != null" class="td-muted">
+                  {{ ev.submitterUserId === ev.reviewerUserId ? "发放" : "实发" }} {{ ev.issuedPoint }} 分
+                </span>
               </div>
               <div v-if="ev.title || ev.content" class="req-event-body">{{ ev.title }}<template v-if="ev.content">：{{ ev.content }}</template></div>
               <div v-if="ev.reviewContent" class="req-event-review">审核备注：{{ ev.reviewContent }}</div>
@@ -363,6 +431,12 @@ onMounted(load);
 .ev-head { display: flex; align-items: center; gap: 6px; }
 .ev-status { font-size: 12px; color: var(--el-text-color-secondary); }
 .ev-body { font-size: 13px; margin-top: 2px; }
+.ev-diff { margin-top: 4px; font-size: 12px; }
+.ev-diff-row { display: flex; align-items: baseline; gap: 6px; line-height: 1.9; }
+.ev-diff-label { color: var(--el-text-color-secondary); flex: 0 0 56px; }
+.ev-diff-from { color: var(--el-text-color-secondary); text-decoration: line-through; word-break: break-all; }
+.ev-diff-arrow { color: var(--el-text-color-placeholder); }
+.ev-diff-row span:last-child { word-break: break-all; }
 .req-card { border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
 .req-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .req-event { border-top: 1px dashed var(--el-border-color-lighter); padding: 8px 0; }

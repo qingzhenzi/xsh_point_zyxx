@@ -4,6 +4,7 @@ import { hashPassword } from "@/lib/password";
 import { requireRole, hasRole, ROLES } from "@/lib/auth";
 import { safeUser } from "@/lib/serialize";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 用户列表（admin 及以上） */
 export async function GET(req: Request) {
@@ -82,6 +83,16 @@ export async function POST(req: Request) {
         active,
         passwordHash: await hashPassword(password),
       },
+    });
+
+    await recordAudit({
+      ...userOperator(auth.user),
+      scope: "user",
+      action: "create",
+      targetType: "用户",
+      targetId: user.id,
+      targetLabel: user.name,
+      detail: briefDetail({ email, prems, active }),
     });
 
     return ok(safeUser(user), 201);

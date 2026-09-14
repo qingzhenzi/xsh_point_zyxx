@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireRole, hasRole, ROLES } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z.object({
   content: z.string().min(1).optional(),
@@ -36,6 +37,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       },
     });
 
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: updated.orgId,
+      scope: "alert",
+      action: "update",
+      targetType: updated.orgId ? "组织公告" : "系统公告",
+      targetId: updated.id,
+      detail: briefDetail({ ...parsed.data }),
+    });
+
     return ok(updated);
   } catch (e) {
     return handleError(e, "alert/[id]");
@@ -58,6 +69,14 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     }
 
     await prisma.alert.delete({ where: { id } });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: alert.orgId,
+      scope: "alert",
+      action: "delete",
+      targetType: alert.orgId ? "组织公告" : "系统公告",
+      targetId: alert.id,
+    });
     return ok(null);
   } catch (e) {
     return handleError(e, "alert/[id]");

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
+import { attachOpenRequestState } from "@/lib/schedule";
 
 /** 当前用户在该组织的成员身份（未绑定返回 null） */
 export async function getMyOrgUser(orgId: string, userId: string) {
@@ -35,22 +36,23 @@ export async function GET(req: Request) {
       ...(q ? { OR: [{ title: { contains: q } }, { content: { contains: q } }] } : {}),
     };
     const { page, pageSize, skip, take } = getPagination(searchParams);
-    const [total, list] = await Promise.all([
+    const [total, rawList] = await Promise.all([
       prisma.schedule.count({ where }),
       prisma.schedule.findMany({
         where,
         include: {
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
-          pointTemplate: { select: { id: true, name: true, point: true } },
-          failPointTemplate: { select: { id: true, name: true, point: true } },
+          pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
+          failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
           _count: { select: { changeRequests: { where: { status: "open", active: true } } } },
         },
-        // 未过期优先按过期时间正序（临近的在前），过期/无过期时间排后
-        orderBy: [{ expireTime: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
+        // 最新创建在前（旧的在后）
+        orderBy: { createdAt: "desc" },
         skip,
         take,
       }),
     ]);
+    const list = await attachOpenRequestState(rawList);
     return ok({ total, page, pageSize, list, memberName: mine.name });
   } catch (e) {
     return handleError(e, "org/schedule");

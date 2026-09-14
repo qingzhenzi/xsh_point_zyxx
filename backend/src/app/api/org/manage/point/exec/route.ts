@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const schema = z.object({
   orgId: z.string().min(1),
@@ -106,6 +107,7 @@ export async function POST(req: Request) {
         }),
         balanceBefore: balance,
         balanceAfter: balance + delta,
+        operator: { id: auth.user.id, name: auth.user.name },
       };
       // 写流水（记录来源模板与时段）
       const log = await tx.pointLog.create({
@@ -151,6 +153,18 @@ export async function POST(req: Request) {
       where: { id: result.log.id },
       include: { attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } } },
     });
+
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId,
+      scope: "point",
+      action: "exec",
+      targetType: "积分发放",
+      targetId: orgUserId,
+      targetLabel: orgUser.name,
+      detail: briefDetail({ point, note, balanceAfter: result.balance, template: tpl?.name, timeSlotId }),
+    });
+
     return ok({ ...result, log: logWithAttachments });
   } catch (e) {
     return handleError(e, "org/manage/point/exec");

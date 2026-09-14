@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
 import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude } from "@/lib/task";
 
@@ -56,6 +57,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         ),
       },
       include: taskInclude,
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: updated.orgId,
+      scope: "task",
+      action: "update",
+      targetType: "定时任务",
+      targetId: updated.id,
+      targetLabel: updated.name,
+      detail: briefDetail({ ...(data as Record<string, unknown>) }),
     });
     return ok(updated);
   } catch (e) {

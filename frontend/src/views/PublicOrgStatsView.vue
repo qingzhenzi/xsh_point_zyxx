@@ -2,8 +2,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
-import { Refresh } from "@element-plus/icons-vue";
-import { orgApi, type PublicOrgStatsData, type PublicMemberLogsData } from "@/api";
+import { Refresh, Trophy } from "@element-plus/icons-vue";
+import { orgApi, type PublicOrgStatsData, type PublicMemberLogsData, type PublicMemberRankItem } from "@/api";
 import DateRangeQuick from "@/components/DateRangeQuick.vue";
 import EChart from "@/components/charts/EChart.vue";
 
@@ -20,7 +20,6 @@ const granularity = ref<"day" | "month">("day");
 /* ---------- 时间范围：默认昨天 ---------- */
 const quickMode = ref<"yesterday" | "today" | "all">("yesterday");
 const customRange = ref<[string, string] | null>(null);
-const rankMode = ref<"range" | "balance">("range");
 
 function dateStr(offset = 0) {
   const d = new Date();
@@ -61,12 +60,6 @@ async function load() {
 }
 
 const fmtSigned = (n: number) => (n > 0 ? `+${n}` : `${n}`);
-
-const sortedRank = computed(() => {
-  const list = [...(data.value?.memberRank ?? [])];
-  if (rankMode.value === "range") return list.sort((a, b) => b.rangeNet - a.rangeNet || b.balance - a.balance);
-  return list.sort((a, b) => (a.active === b.active ? b.balance - a.balance : a.active ? -1 : 1));
-});
 
 const aggregated = computed(() => {
   if (!data.value) return [];
@@ -184,6 +177,67 @@ const cards = computed(() => {
 
 const medal = (i: number) => (i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : `${i + 1}`);
 
+/* 成员积分榜对话框（分页，日期筛选默认全部） */
+const rankVisible = ref(false);
+const rankLoading = ref(false);
+const rankSort = ref<"rangeNet" | "balance">("rangeNet");
+const rankRange = ref<[string, string] | null>(null);
+const rankPage = ref(1);
+const rankPageSize = 20;
+const rankTotal = ref(0);
+const rankList = ref<PublicMemberRankItem[]>([]);
+
+const rankRangeLabel = computed(() => {
+  if (!rankRange.value) return "全部";
+  const [s, e] = rankRange.value;
+  return s === e ? s.slice(5) : `${s.slice(5)}~${e.slice(5)}`;
+});
+
+function openRank() {
+  rankVisible.value = true;
+  rankPage.value = 1;
+  loadRank();
+}
+
+async function loadRank() {
+  rankLoading.value = true;
+  try {
+    let startDate: string | undefined;
+    let endDate: string | undefined;
+    if (rankRange.value) [startDate, endDate] = rankRange.value;
+    const res = await orgApi.publicMemberRank(orgId, {
+      page: rankPage.value,
+      pageSize: rankPageSize,
+      sort: rankSort.value,
+      startDate,
+      endDate,
+    });
+    rankList.value = res.list;
+    rankTotal.value = res.total;
+  } catch {
+    ElMessage.error("加载积分榜失败");
+  } finally {
+    rankLoading.value = false;
+  }
+}
+
+function onRankPage(p: number) {
+  rankPage.value = p;
+  loadRank();
+}
+
+function onRankFilterChange() {
+  rankPage.value = 1;
+  loadRank();
+}
+
+const rankNumber = (index: number) => (rankPage.value - 1) * rankPageSize + index + 1;
+
+watch(rankSort, () => {
+  rankPage.value = 1;
+  if (rankVisible.value) loadRank();
+});
+
 /* 成员详细流水对话框 */
 const logsVisible = ref(false);
 const logsLoading = ref(false);
@@ -192,19 +246,12 @@ const currentMemberName = ref("");
 const currentMemberActive = ref(true);
 const memberLogs = ref<PublicMemberLogsData | null>(null);
 
-function openMemberLogs(row: Stats["memberRank"][number]) {
+function openMemberLogs(row: PublicMemberRankItem) {
   currentMemberId.value = row.id;
   currentMemberName.value = row.name;
   currentMemberActive.value = row.active;
   memberLogs.value = null;
-  // 继承页面当前筛选范围，便于对照
-  logsRange.value = customRange.value
-    ? [...customRange.value]
-    : quickMode.value === "yesterday"
-      ? [dateStr(-1), dateStr(-1)]
-      : quickMode.value === "today"
-        ? [dateStr(0), dateStr(0)]
-        : null;
+  logsRange.value = null; // 默认全部，可手动选日期
   logsVisible.value = true;
   loadMemberLogs(1);
 }
@@ -254,7 +301,10 @@ onMounted(load);
           </div>
           <p class="head-desc">{{ data?.org.description || "积分管理公开分析页" }}</p>
         </div>
-        <el-button :icon="Refresh" circle @click="load" title="刷新" />
+        <div class="head-actions">
+          <el-button type="primary" :icon="Trophy" @click="openRank">成员积分榜</el-button>
+          <el-button :icon="Refresh" circle @click="load" title="刷新" />
+        </div>
       </header>
 
       <!-- 时间范围筛选：默认昨天 -->
@@ -304,64 +354,6 @@ onMounted(load);
           <div v-else class="empty">暂无时段数据</div>
         </section>
       </div>
-
-      <!-- 成员积分榜 -->
-      <section class="panel">
-        <div class="panel-head">
-          <h2>成员积分榜（{{ rangeLabel }}净分前 500）</h2>
-          <el-radio-group v-model="rankMode" size="small">
-            <el-radio-button value="range">{{ rangeLabel }}净分</el-radio-button>
-            <el-radio-button value="balance">累计余额</el-radio-button>
-          </el-radio-group>
-        </div>
-        <el-empty
-          v-if="data && !sortedRank.some((m) => m.rangeNet !== 0)"
-          :description="`${rangeLabel}没有流水记录，可切换为「累计余额」或调整时间范围`"
-          :image-size="70"
-        />
-        <el-table
-          v-else-if="sortedRank.length"
-          :data="sortedRank"
-          size="small"
-          stripe
-          :max-height="420"
-          @row-click="openMemberLogs"
-          class="rank-table"
-        >
-          <el-table-column label="#" width="60">
-            <template #default="{ $index }">
-              <span class="rank">{{ medal($index) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="name" label="成员" min-width="120">
-            <template #default="{ row }">
-              {{ row.name }}
-              <el-tag v-if="!row.active" size="small" type="info" effect="plain">已归档</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="description" label="描述" min-width="140">
-            <template #default="{ row }"><span class="muted">{{ row.description || "-" }}</span></template>
-          </el-table-column>
-          <el-table-column label="净分" width="110" align="right">
-            <template #default="{ row }">
-              <span class="balance" :class="row.rangeNet > 0 ? 'plus' : row.rangeNet < 0 ? 'minus' : 'muted'">
-                {{ row.rangeNet > 0 ? `+${row.rangeNet}` : row.rangeNet }}
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column label="余额" width="110" align="right">
-            <template #default="{ row }">
-              <span class="balance" :class="row.balance >= 0 ? 'plus' : 'minus'">{{ row.balance }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="流水" width="80" align="center">
-            <template #default>
-              <el-button link type="primary" size="small">查看</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div v-else class="empty">暂无成员数据</div>
-      </section>
 
       <footer class="foot">数据定期更新 · 由本组织管理者公示</footer>
     </div>
@@ -437,6 +429,65 @@ onMounted(load);
         </template>
       </div>
     </el-dialog>
+
+    <!-- 成员积分榜对话框 -->
+    <el-dialog v-model="rankVisible" title="成员积分榜" width="720px" top="6vh">
+      <div v-loading="rankLoading" class="rank-dialog">
+        <div class="rank-toolbar">
+          <el-radio-group v-model="rankSort" size="small">
+            <el-radio-button value="rangeNet">净分排序</el-radio-button>
+            <el-radio-button value="balance">累计余额</el-radio-button>
+          </el-radio-group>
+          <div class="rank-filter">
+            <DateRangeQuick v-model="rankRange" width="230px" size="small" placeholder="日期" @change="onRankFilterChange" />
+            <span class="muted">净分范围：{{ rankRangeLabel }} · 共 {{ rankTotal }} 人</span>
+          </div>
+        </div>
+        <el-table :data="rankList" size="small" stripe @row-click="openMemberLogs" class="rank-table">
+          <el-table-column label="#" width="60">
+            <template #default="{ $index }">
+              <span class="rank">{{ medal(rankNumber($index) - 1) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="name" label="成员" min-width="120">
+            <template #default="{ row }">
+              {{ row.name }}
+              <el-tag v-if="!row.active" size="small" type="info" effect="plain">已归档</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="description" label="描述" min-width="140">
+            <template #default="{ row }"><span class="muted">{{ row.description || "-" }}</span></template>
+          </el-table-column>
+          <el-table-column :label="`净分（${rankRangeLabel}）`" width="130" align="right">
+            <template #default="{ row }">
+              <span class="balance" :class="row.rangeNet > 0 ? 'plus' : row.rangeNet < 0 ? 'minus' : 'muted'">
+                {{ row.rangeNet > 0 ? `+${row.rangeNet}` : row.rangeNet }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="余额" width="110" align="right">
+            <template #default="{ row }">
+              <span class="balance" :class="row.balance >= 0 ? 'plus' : 'minus'">{{ row.balance }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="流水" width="80" align="center">
+            <template #default>
+              <el-button link type="primary" size="small">查看</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="pager">
+          <el-pagination
+            layout="total, prev, pager, next"
+            :total="rankTotal"
+            :page-size="rankPageSize"
+            :current-page="rankPage"
+            @current-change="onRankPage"
+            small
+          />
+        </div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -482,6 +533,19 @@ onMounted(load);
   margin: 6px 0 0;
   font-size: 13px;
   color: var(--app-text-muted);
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.rank-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .range-bar {
   display: flex;
@@ -606,6 +670,12 @@ onMounted(load);
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 200px;
+}
+.rank-filter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .balance {
   font-weight: 700;

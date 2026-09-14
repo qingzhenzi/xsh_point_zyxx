@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator } from "@/lib/audit";
 
 /** 公共配置（站点默认展示组织、多展示组织等，读取公开） */
 export async function GET(req: Request) {
@@ -42,6 +43,14 @@ export async function PUT(req: Request) {
       where: { key },
       create: { key, value },
       update: { value },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      scope: "systemCfg",
+      action: "update",
+      targetType: "公共配置",
+      targetId: key,
+      detail: { value },
     });
     return ok(record);
   } catch (e) {

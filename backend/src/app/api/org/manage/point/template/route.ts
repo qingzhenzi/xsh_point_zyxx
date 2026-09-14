@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 积分模板列表（分页） */
 export async function GET(req: Request) {
@@ -79,6 +80,16 @@ export async function POST(req: Request) {
 
     const tpl = await prisma.pointTemplate.create({
       data: { orgId, name, point, minPoint: minPoint ?? null, maxPoint: maxPoint ?? null, description, workTemplateId, active },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId,
+      scope: "pointTemplate",
+      action: "create",
+      targetType: "积分模板",
+      targetId: tpl.id,
+      targetLabel: tpl.name,
+      detail: briefDetail({ point, minPoint, maxPoint, description, active }),
     });
     return ok(tpl, 201);
   } catch (e) {

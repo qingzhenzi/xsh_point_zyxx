@@ -4,7 +4,8 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
-import { createSchedulesWithEvents, resolveTargetOrgUserIds, validateScheduleRefs } from "@/lib/schedule";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { createSchedulesWithEvents, resolveTargetOrgUserIds, validateScheduleRefs, attachOpenRequestState } from "@/lib/schedule";
 
 /**
  * 日程列表（管理端，分页）
@@ -39,15 +40,15 @@ export async function GET(req: Request) {
       ...(q ? { OR: [{ title: { contains: q } }, { content: { contains: q } }] } : {}),
     };
     const { page, pageSize, skip, take } = getPagination(searchParams);
-    const [total, list] = await Promise.all([
+    const [total, rawList] = await Promise.all([
       prisma.schedule.count({ where }),
       prisma.schedule.findMany({
         where,
         include: {
           orgUser: { select: { id: true, name: true, active: true } },
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
-          pointTemplate: { select: { id: true, name: true, point: true } },
-          failPointTemplate: { select: { id: true, name: true, point: true } },
+          pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
+          failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
           _count: { select: { changeRequests: { where: { status: "open", active: true } } } },
         },
         orderBy: { createdAt: "desc" },
@@ -55,6 +56,7 @@ export async function GET(req: Request) {
         take,
       }),
     ]);
+    const list = await attachOpenRequestState(rawList);
     return ok({ total, page, pageSize, list });
   } catch (e) {
     return handleError(e, "org/manage/schedule");
@@ -127,6 +129,16 @@ export async function POST(req: Request) {
         pointTemplate: { select: { id: true, name: true, point: true } },
         failPointTemplate: { select: { id: true, name: true, point: true } },
       },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId,
+      scope: "schedule",
+      action: "create",
+      targetType: "日程",
+      targetId: ids[0] ?? "",
+      targetLabel: title.trim(),
+      detail: briefDetail({ created: ids.length, target: orgUserId ? "user" : "group", orgUserId, groupId, title: title.trim(), expireTime: expire?.toISOString() ?? null }),
     });
     return ok({ created: ids.length, list }, 201);
   } catch (e) {

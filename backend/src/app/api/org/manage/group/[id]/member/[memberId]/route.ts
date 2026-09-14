@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z
   .object({
@@ -78,6 +79,15 @@ export async function PATCH(
           },
         });
       });
+      await recordAudit({
+        ...userOperator(auth.user),
+        orgId: member.orgId,
+        scope: "groupMember",
+        action: "update",
+        targetType: "组成员",
+        targetId: updated.id,
+        detail: briefDetail({ orgUserId: member.orgUserId, fromGroupId: member.groupId, toGroupId: targetGroupIdFinal, workTemplateId: targetWorkIdFinal, migrated: true }),
+      });
       return ok(await findMemberDetail(updated.id));
     }
 
@@ -85,6 +95,15 @@ export async function PATCH(
     await prisma.groupMember.update({
       where: { id: memberId },
       data: { workTemplateId: targetWorkIdFinal },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: member.orgId,
+      scope: "groupMember",
+      action: "update",
+      targetType: "组成员",
+      targetId: memberId,
+      detail: briefDetail({ groupId: targetGroupIdFinal, workTemplateId: targetWorkIdFinal, migrated: targetGroupIdFinal !== member.groupId }),
     });
     return ok(await findMemberDetail(memberId));
   } catch (e) {
@@ -118,6 +137,15 @@ export async function DELETE(
     if (!(await canManageOrg(auth.user, member.orgId))) return fail("无权操作该组织", 403);
 
     await prisma.groupMember.delete({ where: { id: memberId } });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: member.orgId,
+      scope: "groupMember",
+      action: "delete",
+      targetType: "组成员",
+      targetId: memberId,
+      detail: briefDetail({ orgUserId: member.orgUserId, groupId: member.groupId, workTemplateId: member.workTemplateId }),
+    });
     return ok(null);
   } catch (e) {
     return handleError(e, "org/manage/group/[id]/member/[memberId]");

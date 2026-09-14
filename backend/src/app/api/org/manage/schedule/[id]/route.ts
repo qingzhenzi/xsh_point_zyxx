@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, validateScheduleRefs } from "@/lib/schedule";
 import type { Prisma } from "@prisma/client";
 
@@ -10,8 +11,8 @@ const scheduleInclude = {
   orgUser: { select: { id: true, name: true, active: true, userId: true } },
   timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
   workTemplate: { select: { id: true, name: true } },
-  pointTemplate: { select: { id: true, name: true, point: true } },
-  failPointTemplate: { select: { id: true, name: true, point: true } },
+  pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
+  failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
 } satisfies Prisma.ScheduleInclude;
 
 /** 管理者 OR 日程目标成员（已绑定账号）可查看详情 */
@@ -143,6 +144,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         },
       });
       return row;
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: schedule.orgId,
+      scope: "schedule",
+      action: "update",
+      targetType: "日程",
+      targetId: updated.id,
+      targetLabel: updated.title,
+      detail: briefDetail({ ...(parsed.data as Record<string, unknown>) }),
     });
     return ok(updated);
   } catch (e) {

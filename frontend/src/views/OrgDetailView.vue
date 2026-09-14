@@ -17,6 +17,7 @@ import OrgAlerts from "@/components/org/OrgAlerts.vue";
 import OrgSchedule from "@/components/org/OrgSchedule.vue";
 import OrgScheduleTasks from "@/components/org/OrgScheduleTasks.vue";
 import MySchedule from "@/components/org/MySchedule.vue";
+import OrgAudit from "@/components/org/OrgAudit.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -42,6 +43,7 @@ const archivedRef = ref<InstanceType<typeof OrgArchived>>();
 const scheduleRef = ref<InstanceType<typeof OrgSchedule>>();
 const scheduleTasksRef = ref<InstanceType<typeof OrgScheduleTasks>>();
 const myScheduleRef = ref<InstanceType<typeof MySchedule>>();
+const auditRef = ref<InstanceType<typeof OrgAudit>>();
 
 function onTabChange() {
   membersRef.value?.reload?.();
@@ -55,6 +57,7 @@ function onTabChange() {
   scheduleRef.value?.reload?.();
   scheduleTasksRef.value?.reload?.();
   myScheduleRef.value?.reload?.();
+  auditRef.value?.reload?.();
 }
 
 /** 是否有管理权（superadmin 或 org owner）——与管理端接口权限一致 */
@@ -243,6 +246,7 @@ onMounted(load);
             <el-tab-pane name="scheduleTasks" label="定时任务" lazy><OrgScheduleTasks ref="scheduleTasksRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="mySchedule" label="我的日程" lazy><MySchedule ref="myScheduleRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="archived" label="归档数据" lazy><OrgArchived ref="archivedRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane v-if="canManage" name="audit" label="操作日志" lazy><OrgAudit ref="auditRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="alerts" label="公告" lazy>
               <OrgAlerts :org-id="orgId" :can-manage="canManage" />
             </el-tab-pane>

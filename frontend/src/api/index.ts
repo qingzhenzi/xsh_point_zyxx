@@ -41,6 +41,22 @@ export interface PublicMemberLogsData {
   }[];
 }
 
+export interface PublicMemberRankItem {
+  id: string;
+  name: string;
+  description: string | null;
+  active: boolean;
+  balance: number;
+  rangeNet: number;
+}
+
+export interface PublicMemberRankData {
+  total: number;
+  page: number;
+  pageSize: number;
+  list: PublicMemberRankItem[];
+}
+
 export interface PublicOrgStatsData {
   org: { name: string; description: string | null; createdAt: string };
   stats: {
@@ -54,7 +70,6 @@ export interface PublicOrgStatsData {
     logCount: number;
   };
   trend: { date: string; delta: number; cumulative: number }[];
-  memberRank: { id: string; name: string; description: string | null; active: boolean; balance: number; rangeNet: number }[];
   templateRank: { name: string; earned: number; spent: number; count: number }[];
   slotRank: { name: string; count: number; points: number }[];
   /** 筛选范围内的统计（无筛选时=全部 active 流水） */
@@ -95,6 +110,12 @@ export interface OrgUser {
   orgId: string;
   name: string;
   description: string | null;
+  /** 性别（male/female；null = 未设置；仅编辑页展示） */
+  gender: string | null;
+  /** 手机号（仅编辑页展示） */
+  phone: string | null;
+  /** 邮箱（仅编辑页展示） */
+  email: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -201,6 +222,8 @@ export interface PointLogSnapshot {
   timeSlotRange?: string;
   balanceBefore: number;
   balanceAfter: number;
+  /** 操作人（用户 or 系统；历史流水无此字段） */
+  operator?: { id: string | null; name: string | null };
 }
 
 export interface PointLog {
@@ -266,10 +289,14 @@ export interface Schedule {
   orgUser?: { id: string; name: string; active: boolean } | null;
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
   workTemplate?: { id: string; name: string } | null;
-  pointTemplate?: { id: string; name: string; point: number } | null;
-  failPointTemplate?: { id: string; name: string; point: number } | null;
+  pointTemplate?: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null } | null;
+  failPointTemplate?: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null } | null;
   /** 受理中的申请数（列表用） */
   _count?: { changeRequests: number };
+  /** 最新申请已被驳回待重提（列表用，仅 pending 时可能为 true） */
+  openRejected?: boolean;
+  /** 有状态申请待审核（列表用，仅 pending 时可能为 true） */
+  openAwaiting?: boolean;
 }
 
 /** 日程事件（创建/修改/状态变更/任务生成的快照流水） */
@@ -324,7 +351,10 @@ export interface ScheduleChangeEvent {
   title: string | null;
   content: string | null;
   reviewContent: string | null;
+  /** 期望分值（成员主张，仅作参考） */
   point: number | null;
+  /** 实际发放分值（审核通过/直审落地时回写；空 = 未涉及积分） */
+  issuedPoint?: number | null;
   active: boolean;
   archiveReason: string | null;
   submitterUserId: string | null;
@@ -522,6 +552,11 @@ export const orgApi = {
   /** 公示分析页（免登录，仅当组织开启 publicStats）；startDate/endDate 可选（不传 = 全部） */
   publicStats: (orgId: string, params?: { startDate?: string; endDate?: string }) =>
     request<PublicOrgStatsData>({ method: "GET", url: `/org/public/${orgId}`, params }),
+  /** 公示页：成员积分榜（免登录，分页）；sort=rangeNet 范围净分 / balance 累计余额 */
+  publicMemberRank: (
+    orgId: string,
+    params?: { page?: number; pageSize?: number; sort?: "rangeNet" | "balance"; startDate?: string; endDate?: string }
+  ) => request<PublicMemberRankData>({ method: "GET", url: `/org/public/${orgId}/members`, params }),
   /** 公示页：成员详细流水（免登录，仅当组织开启 publicStats） */
   publicMemberLogs: (
     orgId: string,
@@ -574,7 +609,15 @@ export const orgApi = {
   }) => request<OrgUser>({ method: "POST", url: "/org/manage/user", data }),
   updateUser: (
     id: string,
-    data: { name?: string; description?: string | null; userId?: string | null; active?: boolean }
+    data: {
+      name?: string;
+      description?: string | null;
+      userId?: string | null;
+      active?: boolean;
+      gender?: "male" | "female" | null;
+      phone?: string | null;
+      email?: string | null;
+    }
   ) => request<OrgUser>({ method: "PATCH", url: `/org/manage/user/${id}`, data }),
   /** 成员 + 余额 CSV 导出（与列表相同的筛选条件） */
   exportUsersUrl: (
@@ -872,9 +915,9 @@ export const orgApi = {
     ) => request<Schedule>({ method: "PATCH", url: `/org/manage/schedule/${id}`, data }),
     archive: (id: string, active: boolean, archiveReason?: string) =>
       request<Schedule>({ method: "PATCH", url: `/org/manage/schedule/${id}/archive`, data: { active, archiveReason } }),
-    /** 管理者直接标记完成/失败（自提自批） */
+    /** 管理者直接标记完成/失败；若有待审申请则回写结论并关闭（closedRequests） */
     review: (id: string, data: { targetType: "done" | "failed"; point?: number; content?: string }) =>
-      request<{ schedule: Schedule; issuedPoint: number | null }>({
+      request<{ schedule: Schedule; issuedPoint: number | null; closedRequests?: number }>({
         method: "POST",
         url: `/org/manage/schedule/${id}/review`,
         data,
@@ -1034,4 +1077,72 @@ export const systemApi = {
       url: "/system/cfg",
       data: { key, value },
     }),
+};
+
+// ===== 审计日志 =====
+/** 审计操作主体：谁在什么环境下操作（同环境去重复用，审计日志引用绑定） */
+export interface AuditActor {
+  id: string;
+  ip: string | null;
+  userAgent: string | null;
+  browser: string | null;
+  os: string | null;
+  /** desktop | mobile | tablet | bot */
+  device: string | null;
+  clientId: string | null;
+  referer: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface AuditLog {
+  id: string;
+  orgId: string | null;
+  scope: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  targetLabel: string | null;
+  /** user 用户操作 / system 系统执行 */
+  operatorType: "user" | "system";
+  operatorUserId: string | null;
+  operatorName: string | null;
+  operatorActor?: AuditActor | null;
+  detail?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+/** 审计操作环境聚合（主体 + 在该组织/全局的操作统计） */
+export interface AuditActorSummary extends AuditActor {
+  /** 操作次数 */
+  logCount: number;
+  /** 最近一次操作时间 */
+  lastLogAt: string | null;
+  /** 用过该环境的不同用户数 */
+  userCount: number;
+}
+
+export const auditApi = {
+  /** 组织内操作（管理者）；不传 orgId 则查全局（仅 superadmin） */
+  list: (
+    params: {
+      orgId?: string;
+      scope?: string;
+      action?: string;
+      operatorType?: string;
+      operatorUserId?: string;
+      operatorActorId?: string;
+      q?: string;
+      startDate?: string;
+      endDate?: string;
+      page?: number;
+      pageSize?: number;
+    } = {}
+  ) => request<Paged<AuditLog>>({ method: "GET", url: "/audit", params }),
+  /** 操作环境聚合视图（最近一次操作时间倒序，最多 200 条） */
+  actors: (params: { orgId?: string } = {}) =>
+    request<{ total: number; list: AuditActorSummary[] }>({ method: "GET", url: "/audit/actors", params }),
+  /** 导出 CSV（与 list 同筛选；后端上限 10000 条） */
+  exportCsv: (params: { orgId?: string; scope?: string; operatorType?: string; q?: string; startDate?: string; endDate?: string; operatorActorId?: string } = {}) =>
+    download("/audit/export", params),
 };

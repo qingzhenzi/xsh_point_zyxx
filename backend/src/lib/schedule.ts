@@ -180,7 +180,8 @@ export async function createSchedulesWithEvents(
 
 /**
  * 按模板发放积分（走模板流程：流水带模板/时段/组快照，余额同步）。
- * amountOverride 覆盖模板分值时需在模板 min/max 范围内（范围分适配）。
+ * amountOverride 覆盖模板分值：范围分模板（min/max 有任一）需在范围内；
+ * 固定分模板（min/max 均为空）不允许覆盖为其他分值。
  * 应在事务内调用；失败抛错回滚。
  */
 export async function issueTemplatePoints(
@@ -192,6 +193,8 @@ export async function issueTemplatePoints(
     amountOverride?: number | null;
     note?: string | null;
     timeSlotId?: string | null;
+    /** 操作人（用户 or 系统），写入流水快照供审计展示 */
+    operator?: { id?: string | null; name?: string | null } | null;
   }
 ): Promise<{ point: number; logId: string }> {
   const tpl = await client.pointTemplate.findFirst({ where: { id: args.templateId, orgId: args.orgId } });
@@ -199,8 +202,15 @@ export async function issueTemplatePoints(
   if (!tpl.active) throw new BizError("积分模板已归档，无法发放");
   const delta = args.amountOverride ?? tpl.point;
   if (delta === 0) throw new BizError("积分变动不能为 0");
-  if (tpl.minPoint != null && delta < tpl.minPoint) throw new BizError(`分值 ${delta} 低于模板下限 ${tpl.minPoint}`);
-  if (tpl.maxPoint != null && delta > tpl.maxPoint) throw new BizError(`分值 ${delta} 超过模板上限 ${tpl.maxPoint}`);
+  if (tpl.minPoint == null && tpl.maxPoint == null) {
+    // 固定分模板：分值由模板唯一确定，不允许覆盖
+    if (args.amountOverride != null && args.amountOverride !== tpl.point) {
+      throw new BizError(`模板「${tpl.name}」为固定分模板（${tpl.point} 分），不允许覆盖为其他分值`);
+    }
+  } else {
+    if (tpl.minPoint != null && delta < tpl.minPoint) throw new BizError(`分值 ${delta} 低于模板下限 ${tpl.minPoint}`);
+    if (tpl.maxPoint != null && delta > tpl.maxPoint) throw new BizError(`分值 ${delta} 超过模板上限 ${tpl.maxPoint}`);
+  }
 
   const orgUser = await client.orgUser.findFirst({ where: { id: args.orgUserId, orgId: args.orgId } });
   if (!orgUser) throw new BizError("组织成员不存在");
@@ -229,6 +239,7 @@ export async function issueTemplatePoints(
     }),
     balanceBefore: balance,
     balanceAfter: balance + delta,
+    ...(args.operator && { operator: { id: args.operator.id ?? null, name: args.operator.name ?? null } }),
   };
   const log = await client.pointLog.create({
     data: {
@@ -248,4 +259,40 @@ export async function issueTemplatePoints(
     update: { point: { increment: delta } },
   });
   return { point: delta, logId: log.id };
+}
+
+/**
+ * 附加「被驳回待重提」标记：进行中的日程存在未决申请，
+ * 且该申请最新一条有效事件已被驳回（getActive=failed）。
+ * 仅做展示（列表行 openRejected 字段），不改变日程本身状态。
+ */
+/** 待审申请状态：openAwaiting = 最新事件待审核；openRejected = 最新事件被驳回 */
+export async function attachOpenRequestState<T extends { id: string; status: string }>(
+  rows: T[]
+): Promise<(T & { openAwaiting: boolean; openRejected: boolean })[]> {
+  const pendingIds = rows.filter((r) => r.status === "pending").map((r) => r.id);
+  if (!pendingIds.length) return rows.map((r) => ({ ...r, openAwaiting: false, openRejected: false }));
+  const opens = await prisma.scheduleChangeRequest.findMany({
+    where: { scheduleId: { in: pendingIds }, status: "open", active: true },
+    select: {
+      scheduleId: true,
+      events: {
+        where: { active: true },
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: { getActive: true },
+      },
+    },
+  });
+  const awaitingIds = new Set(
+    opens.filter((r) => r.events[0]?.getActive === null).map((r) => r.scheduleId)
+  );
+  const rejectedIds = new Set(
+    opens.filter((r) => r.events[0]?.getActive === "failed").map((r) => r.scheduleId)
+  );
+  return rows.map((r) => ({
+    ...r,
+    openAwaiting: awaitingIds.has(r.id),
+    openRejected: rejectedIds.has(r.id),
+  }));
 }

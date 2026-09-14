@@ -4,6 +4,7 @@ import { hashPassword } from "@/lib/password";
 import { requireRole, hasRole, ROLES, roleRank } from "@/lib/auth";
 import { safeUser } from "@/lib/serialize";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
@@ -51,6 +52,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       },
     });
 
+    await recordAudit({
+      ...userOperator(auth.user),
+      scope: "user",
+      action: "update",
+      targetType: "用户",
+      targetId: user.id,
+      targetLabel: user.name,
+      detail: briefDetail({ ...(Object.keys(data).includes("password") ? { password: "**已修改**" } : {}), ...Object.fromEntries(Object.entries(data).filter(([k]) => k !== "password")) }),
+    });
+
     return ok(safeUser(user));
   } catch (e) {
     return handleError(e, "user/manage/[id]");
@@ -79,6 +90,15 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     if (owned > 0) return fail("该用户是组织的负责人，请先转移组织后再删除", 400);
 
     await prisma.user.delete({ where: { id } });
+    await recordAudit({
+      ...userOperator(auth.user),
+      scope: "user",
+      action: "delete",
+      targetType: "用户",
+      targetId: target.id,
+      targetLabel: target.name,
+      detail: { email: target.email, prems: target.prems },
+    });
     return ok(null);
   } catch (e) {
     return handleError(e, "user/manage/[id]");

@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 组预设列表（含成员，分页） */
 export async function GET(req: Request) {
@@ -64,6 +65,16 @@ export async function POST(req: Request) {
 
     const group = await prisma.groupPreset.create({
       data: { orgId, name, description, active },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId,
+      scope: "group",
+      action: "create",
+      targetType: "组",
+      targetId: group.id,
+      targetLabel: group.name,
+      detail: briefDetail({ description, active }),
     });
     return ok(group, 201);
   } catch (e) {

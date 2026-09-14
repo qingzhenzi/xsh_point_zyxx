@@ -38,8 +38,30 @@ http.interceptors.response.use(
   }
 );
 
+/** 设备标识：同一浏览器稳定（审计主体绑定用，后端存入 AuditActor.clientId） */
+function getClientId(): string {
+  const KEY = "x-client-id";
+  let id = localStorage.getItem(KEY);
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem(KEY, id);
+  }
+  return id;
+}
+
+http.interceptors.request.use((config) => {
+  config.headers.set("x-client-id", getClientId());
+  return config;
+});
+
 /** 发起请求并直接解包 data */
 export async function request<T = unknown>(config: Parameters<typeof http.request>[0]): Promise<T> {
   const res = await http.request<ApiEnvelope<T>>(config);
   return res.data.data as T;
+}
+
+/** 下载文件（blob 响应，CSV 导出等用） */
+export async function download(url: string, params: Record<string, unknown> = {}): Promise<Blob> {
+  const res = await http.request<Blob>({ method: "GET", url, params, responseType: "blob", timeout: 60000 });
+  return res.data;
 }

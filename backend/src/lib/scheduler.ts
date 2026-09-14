@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { createSchedulesWithEvents, issueTemplatePoints, resolveTargetOrgUserIds } from "./schedule";
+import { recordAudit, SYSTEM_OPERATOR } from "./audit";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
 const TICK_INTERVAL = 30_000;
@@ -101,7 +102,9 @@ async function executeTask(
     workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null;
     expireHours?: number | null;
   },
-  scheduledAt: Date
+  scheduledAt: Date,
+  /** 手动执行时传入触发用户；定时调度传空 → 流水操作人记为“系统” */
+  operator?: { id?: string | null; name?: string | null } | null
 ): Promise<{ result: "success" | "error"; detail: Record<string, unknown> }> {
   try {
     const orgUserIds = await resolveTargetOrgUserIds(task.orgId, task.targetType, task.targetUserId, task.targetGroupId);
@@ -143,6 +146,7 @@ async function executeTask(
             orgUserId,
             templateId: task.pointTemplateId!,
             note: `定时任务：${task.name}`,
+            operator: operator ?? { id: null, name: "系统" },
           })
         );
         issued++;
@@ -182,7 +186,7 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
     if (!claimed.count) continue; // 已被其他实例认领
     ran++;
     const { result, detail } = await executeTask(task, scheduledAt);
-    await prisma.scheduledTaskRun.create({
+    const run = await prisma.scheduledTaskRun.create({
       data: {
         orgId: task.orgId,
         taskId: task.id,
@@ -192,16 +196,27 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
         detail: detail as Prisma.InputJsonValue,
       },
     });
+    // 系统自动触发的审计（操作人 = 系统，与手动执行区分）
+    await recordAudit({
+      ...SYSTEM_OPERATOR,
+      orgId: task.orgId,
+      scope: "task",
+      action: "system-run",
+      targetType: "定时任务",
+      targetId: task.id,
+      targetLabel: task.name,
+      detail: { runId: run.id, result, scheduledAt: scheduledAt.toISOString() },
+    });
   }
   return ran;
 }
 
 /** 手动立即执行一次（管理端测试/重试用），执行后滚动下一次触发时间 */
-export async function runTaskNow(taskId: string) {
+export async function runTaskNow(taskId: string, operator?: { id?: string | null; name?: string | null } | null) {
   const task = await prisma.scheduledTask.findUnique({ where: { id: taskId } });
   if (!task) throw new Error("任务不存在");
   const now = new Date();
-  const { result, detail } = await executeTask(task, now);
+  const { result, detail } = await executeTask(task, now, operator);
   const next = computeNextRun(task, new Date(now.getTime() + 1000));
   const [run] = await prisma.$transaction([
     prisma.scheduledTaskRun.create({

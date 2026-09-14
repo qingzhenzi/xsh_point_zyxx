@@ -424,6 +424,13 @@ defineExpose({ reload: load });
                 </b>
                 → {{ detail.snapshot.balanceAfter }}
               </el-descriptions-item>
+              <el-descriptions-item v-if="detail.snapshot.operator" label="操作人" :span="2">
+                <el-tag v-if="!detail.snapshot.operator.id && detail.snapshot.operator.name === '系统'" size="small" type="warning" effect="light">系统（定时任务）</el-tag>
+                <template v-else>
+                  {{ detail.snapshot.operator.name ?? "未知" }}
+                  <span v-if="detail.snapshot.operator.id" class="op-id">#{{ detail.snapshot.operator.id.slice(-6) }}</span>
+                </template>
+              </el-descriptions-item>
             </el-descriptions>
           </template>
           <div v-else class="no-snapshot-hint">
@@ -569,6 +576,12 @@ defineExpose({ reload: load });
   margin-left: 4px;
   font-size: 12px;
   color: #909399;
+}
+.op-id {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--el-text-color-placeholder);
+  font-family: monospace;
 }
 .archive-reason-text {
   color: #b8860b;

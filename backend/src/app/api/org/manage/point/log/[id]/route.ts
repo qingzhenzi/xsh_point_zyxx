@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 单条积分流水详情（含成员/模板/时段/附件） */
 export async function GET(
@@ -94,6 +95,16 @@ export async function PATCH(
         update: { point: balance },
       });
       return { log: updated, balance };
+    });
+
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: result.log.orgId,
+      scope: "pointLog",
+      action: active ? "restore" : "archive",
+      targetType: "积分流水",
+      targetId: result.log.id,
+      detail: briefDetail({ point: result.log.point, memberName: result.log.orgUser?.name, archiveReason, balanceAfter: result.balance }),
     });
 
     return ok(result);

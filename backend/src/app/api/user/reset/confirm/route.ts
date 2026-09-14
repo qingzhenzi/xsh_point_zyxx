@@ -2,6 +2,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { metaFromHeaders } from "@/lib/request-context";
 
 const schema = z.object({
   email: z.string().email("邮箱格式不正确"),
@@ -37,6 +39,19 @@ export async function POST(req: Request) {
       data: { passwordHash: await hashPassword(newPassword) },
     });
     await prisma.config.delete({ where: { key: `reset:${email}` } });
+
+    // 敏感操作：密码重置成功（操作人 = 用户本人）
+    const resetTarget = await prisma.user.findUnique({ where: { email }, select: { id: true, name: true } });
+    await recordAudit({
+      ...userOperator(resetTarget ?? { id: email, name: email }),
+      scope: "user",
+      action: "password-reset",
+      targetType: "用户密码",
+      targetId: resetTarget?.id ?? email,
+      targetLabel: resetTarget?.name ?? email,
+      detail: briefDetail({ via: "email-code" }),
+      ctx: metaFromHeaders(req.headers), // 未登录路由：显式传入请求上下文以绑定操作主体
+    });
 
     return ok(null);
   } catch (e) {

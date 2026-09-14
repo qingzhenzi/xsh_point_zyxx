@@ -3,12 +3,29 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().nullable().optional(),
   userId: z.string().nullable().optional(),
   active: z.boolean().optional(),
+  /** 性别（male/female；null = 未设置） */
+  gender: z.enum(["male", "female"]).nullable().optional(),
+  /** 手机号（空串 = 清除） */
+  phone: z
+    .string()
+    .trim()
+    .max(20)
+    .refine((v) => v === "" || /^[+\-\d ]{5,20}$/.test(v), "手机号格式不正确")
+    .optional(),
+  /** 邮箱（空串 = 清除） */
+  email: z
+    .string()
+    .trim()
+    .max(50)
+    .refine((v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "邮箱格式不正确")
+    .optional(),
 });
 
 /** 更新组织用户 */
@@ -44,7 +61,26 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         ...(parsed.data.description !== undefined && { description: parsed.data.description }),
         ...(parsed.data.userId !== undefined && { userId: parsed.data.userId }),
         ...(parsed.data.active !== undefined && { active: parsed.data.active }),
+        ...(parsed.data.gender !== undefined && { gender: parsed.data.gender }),
+        ...(parsed.data.phone !== undefined && { phone: parsed.data.phone || null }),
+        ...(parsed.data.email !== undefined && { email: parsed.data.email || null }),
       },
+    });
+
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: updated.orgId,
+      scope: "orgUser",
+      action: parsed.data.active === false ? "archive" : parsed.data.active === true ? "restore" : "update",
+      targetType: "组织成员",
+      targetId: updated.id,
+      targetLabel: updated.name,
+      detail: briefDetail({
+        ...parsed.data,
+        ...(parsed.data.phone !== undefined && { phone: parsed.data.phone || null }),
+        ...(parsed.data.email !== undefined && { email: parsed.data.email || null }),
+        archiveReason: (body as Record<string, unknown>)?.archiveReason,
+      }),
     });
 
     return ok(updated);

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator } from "@/lib/audit";
 
 const archiveSchema = z.object({
   active: z.boolean(),
@@ -27,6 +28,15 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const updated = await prisma.scheduledTaskRun.update({
       where: { id: runId },
       data: { active, ...(active ? { archiveReason: null } : { archiveReason: archiveReason! }) },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: run.orgId,
+      scope: "task",
+      action: active ? "restore" : "archive",
+      targetType: "任务执行记录",
+      targetId: updated.id,
+      detail: { archiveReason: active ? null : archiveReason ?? null, taskId: run.taskId },
     });
     return ok(updated);
   } catch (e) {

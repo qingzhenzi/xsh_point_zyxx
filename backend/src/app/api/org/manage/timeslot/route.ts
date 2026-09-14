@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 时段列表（分页，sort 升序） */
 export async function GET(req: Request) {
@@ -71,6 +72,16 @@ export async function POST(req: Request) {
 
     const slot = await prisma.timeSlot.create({
       data: { orgId, name, startTime: startTime || null, endTime: endTime || null, sort, active },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId,
+      scope: "timeSlot",
+      action: "create",
+      targetType: "时段",
+      targetId: slot.id,
+      targetLabel: slot.name,
+      detail: briefDetail({ startTime, endTime, sort, active }),
     });
     return ok(slot, 201);
   } catch (e) {

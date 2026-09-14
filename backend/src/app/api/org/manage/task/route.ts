@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
 import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude } from "@/lib/task";
 
@@ -72,6 +73,16 @@ export async function POST(req: Request) {
         ),
       },
       include: { ...taskInclude, _count: { select: { runs: true } } },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: task.orgId,
+      scope: "task",
+      action: "create",
+      targetType: "定时任务",
+      targetId: task.id,
+      targetLabel: task.name,
+      detail: briefDetail({ triggerType: task.triggerType, actionType: task.actionType, targetType: task.targetType, title: task.title, orgId: data.orgId }),
     });
     return ok(task, 201);
   } catch (e) {

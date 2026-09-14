@@ -4,7 +4,8 @@ import { ok, fail, handleError } from "@/lib/response";
 /**
  * 组织公示分析页（免登录）：
  * 仅当组织开启 publicStats 且组织本身启用时返回数据，否则 404。
- * 数据均为组织级汇总：统计总览、全组织积分趋势、成员积分榜、模板分布、时段分布。
+ * 数据均为组织级汇总：统计总览、全组织积分趋势、模板分布、时段分布。
+ * 成员积分榜另见 /org/public/[orgId]/members（分页）。
  */
 export async function GET(
   req: Request,
@@ -56,10 +57,6 @@ export async function GET(
     const rangeEarned = rangeLogs.filter((l) => l.point > 0).reduce((s, l) => s + l.point, 0);
     const rangeSpent = rangeLogs.filter((l) => l.point < 0).reduce((s, l) => s + l.point, 0);
     const rangeMemberSet = new Set(rangeLogs.map((l) => l.orgUserId));
-    const rangeNetByMember = new Map<string, number>();
-    for (const l of rangeLogs) {
-      rangeNetByMember.set(l.orgUserId, (rangeNetByMember.get(l.orgUserId) ?? 0) + l.point);
-    }
 
     const activeLogs = logs.filter((l) => l.active);
     const totalEarned = activeLogs.filter((l) => l.point > 0).reduce((s, l) => s + l.point, 0);
@@ -80,24 +77,6 @@ export async function GET(
         running += delta;
         return { date, delta, cumulative: running };
       });
-
-    // 成员积分榜（全员含归档；balance=累计余额，rangeNet=范围内净分；启用优先，余额降序，前 500）
-    const members = await prisma.orgUser.findMany({
-      where: { orgId },
-      include: { point: { select: { point: true } } },
-      orderBy: [{ active: "desc" }, { name: "asc" }],
-    });
-    const memberRank = members
-      .map((m) => ({
-        id: m.id,
-        name: m.name,
-        description: m.description,
-        active: m.active,
-        balance: m.point?.point ?? 0,
-        rangeNet: rangeNetByMember.get(m.id) ?? 0,
-      }))
-      .sort((a, b) => (a.active === b.active ? b.balance - a.balance : a.active ? -1 : 1))
-      .slice(0, 500);
 
     // 模板分布（范围内 active 流水）
     const tplMap = new Map<string, { name: string; earned: number; spent: number; count: number }>();
@@ -145,7 +124,6 @@ export async function GET(
         memberCount: rangeMemberSet.size,
       },
       trend,
-      memberRank,
       templateRank,
       slotRank,
     });

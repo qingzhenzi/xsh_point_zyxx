@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { getMyOrgUser } from "../../route";
 
 const submitSchema = z.object({
@@ -11,7 +12,7 @@ const submitSchema = z.object({
   /** 状态说明（展示标题） */
   title: z.string().trim().max(100).optional(),
   content: z.string().trim().max(2000).optional(),
-  /** 期望发放分值（覆盖模板分值，审核通过时校验模板范围；缺省按模板） */
+  /** 期望发放分值（仅作参考；需在模板 min/max 范围内；实际发放 = 模板默认或审核人覆盖） */
   point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
 });
 
@@ -47,13 +48,38 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const { targetType, title, content, point } = parsed.data;
 
-    const schedule = await prisma.schedule.findUnique({ where: { id } });
+    const schedule = await prisma.schedule.findUnique({
+      where: { id },
+      include: {
+        pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
+        failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
+      },
+    });
     if (!schedule) return fail("日程不存在", 404);
     const mine = await getMyOrgUser(schedule.orgId, auth.user.id);
     if (!mine || schedule.orgUserId !== mine.id) return fail("无权操作该日程", 403);
     if (!schedule.active) return fail("该日程已归档", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
     if (!mine.active) return fail("成员已归档，无法提交申请", 400);
+
+    // 期望分值校验：配置了模板时受模板约束 —— 范围分模板校 min/max，固定分模板只允许等于模板分值
+    const boundTpl = targetType === "done" ? schedule.pointTemplate : schedule.failPointTemplate;
+    if (point != null && boundTpl) {
+      if (boundTpl.minPoint == null && boundTpl.maxPoint == null) {
+        if (point !== boundTpl.point) {
+          return fail(`模板「${boundTpl.name}」为固定分模板（${boundTpl.point} 分），期望分值需为 ${boundTpl.point} 分或留空`, 400);
+        }
+      } else {
+        const tooLow = boundTpl.minPoint != null && point < boundTpl.minPoint;
+        const tooHigh = boundTpl.maxPoint != null && point > boundTpl.maxPoint;
+        if (tooLow || tooHigh) {
+          return fail(
+            `期望分值需在模板「${boundTpl.name}」的 ${boundTpl.minPoint ?? "无下限"}~${boundTpl.maxPoint ?? "无上限"} 分范围内`,
+            400
+          );
+        }
+      }
+    }
 
     // 受理中的申请：存在则追加事件；但有未审核提交时拒绝（避免重复提交刷屏）
     const openRequest = await prisma.scheduleChangeRequest.findFirst({
@@ -116,6 +142,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       }
     }
 
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: schedule.orgId,
+      scope: "scheduleRequest",
+      action: "submit",
+      targetType: "日程申请",
+      targetId: request.id,
+      detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, point: parsed.data.point ?? null, attachments: attachments.length }),
+    });
     const full = await prisma.scheduleChangeRequest.findUnique({
       where: { id: request.id },
       include: {

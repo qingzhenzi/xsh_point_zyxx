@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 系统公告列表（orgId 为空，公开可见，分页） */
 export async function GET(req: Request) {
@@ -39,6 +40,15 @@ export async function POST(req: Request) {
 
     const alert = await prisma.alert.create({
       data: { content: parsed.data.content, active: parsed.data.active, orgId: null },
+    });
+
+    await recordAudit({
+      ...userOperator(auth.user),
+      scope: "alert",
+      action: "create",
+      targetType: "系统公告",
+      targetId: alert.id,
+      detail: briefDetail({ active: alert.active }),
     });
 
     return ok(alert, 201);

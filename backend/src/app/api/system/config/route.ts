@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator } from "@/lib/audit";
 
 /** 系统配置（邮件、altcha 等，仅 superadmin） */
 export async function GET(req: Request) {
@@ -45,6 +46,14 @@ export async function PUT(req: Request) {
       where: { key },
       create: { key, value },
       update: { value },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      scope: "systemCfg",
+      action: "update",
+      targetType: "系统配置",
+      targetId: key,
+      detail: { value },
     });
     return ok(record);
   } catch (e) {

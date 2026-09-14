@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { runTaskNow } from "@/lib/scheduler";
 
 /** 手动立即执行一次任务（管理端测试/补发用；写入执行记录并滚动下一次触发时间） */
@@ -15,7 +16,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!(await canManageOrg(auth.user, task.orgId))) return fail("无权操作该组织", 403);
     if (!task.active) return fail("已归档任务不可执行", 400);
 
-    const { run, nextRunAt } = await runTaskNow(id);
+    const { run, nextRunAt } = await runTaskNow(id, { id: auth.user.id, name: auth.user.name });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: task.orgId,
+      scope: "task",
+      action: "run",
+      targetType: "定时任务",
+      targetId: task.id,
+      targetLabel: task.name,
+      detail: briefDetail({ runId: run.id, result: run.result, scheduledAt: run.scheduledAt, nextRunAt: nextRunAt?.toISOString() ?? null }),
+    });
     return ok({ run, nextRunAt });
   } catch (e) {
     return handleError(e, "org/manage/task/[id]/run");

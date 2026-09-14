@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const createSchema = z.object({
   orgUserId: z.string().min(1),
@@ -41,6 +42,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     const member = await prisma.groupMember.create({
       data: { orgId: group.orgId, orgUserId, groupId, workTemplateId },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: group.orgId,
+      scope: "groupMember",
+      action: "create",
+      targetType: "组成员",
+      targetId: member.id,
+      targetLabel: group.name,
+      detail: briefDetail({ orgUserId, workTemplateId }),
     });
     return ok(member, 201);
   } catch (e) {

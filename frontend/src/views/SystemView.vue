@@ -106,7 +106,7 @@ onMounted(() => {
     <div class="page-header">
       <div>
         <h2 class="title">系统配置</h2>
-        <p class="subtitle">公共配置面向站点展示；系统配置为邮件 / altcha 等敏感参数</p>
+        <p class="subtitle">公共配置面向站点展示；系统配置为邮件 / altcha / 审计 IP 打码（audit_ip_mask_org=1 时组织端 IP 部分隐藏）等参数</p>
       </div>
     </div>
 

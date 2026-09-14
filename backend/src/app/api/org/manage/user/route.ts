@@ -5,6 +5,7 @@ import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { buildOrgUserWhere } from "@/lib/org-user";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 /** 组织用户列表（含积分余额，分页；支持关键词/状态/绑定/组/工作/余额范围筛选与排序） */
 export async function GET(req: Request) {
@@ -71,6 +72,17 @@ export async function POST(req: Request) {
 
     const orgUser = await prisma.orgUser.create({
       data: { orgId, name, description, userId, active },
+    });
+
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId,
+      scope: "orgUser",
+      action: "create",
+      targetType: "组织成员",
+      targetId: orgUser.id,
+      targetLabel: orgUser.name,
+      detail: briefDetail({ ...(userId && { boundUserId: userId }), description, active }),
     });
 
     return ok(orgUser, 201);

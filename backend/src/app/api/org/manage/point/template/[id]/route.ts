@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
@@ -65,6 +66,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         ...(parsed.data.workTemplateId !== undefined && { workTemplateId: parsed.data.workTemplateId }),
         ...(parsed.data.active !== undefined && { active: parsed.data.active }),
       },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: updated.orgId,
+      scope: "pointTemplate",
+      action: parsed.data.active === false ? "archive" : parsed.data.active === true ? "restore" : "update",
+      targetType: "积分模板",
+      targetId: updated.id,
+      targetLabel: updated.name,
+      detail: briefDetail({ ...parsed.data, archiveReason: (body as Record<string, unknown>)?.archiveReason }),
     });
     return ok(updated);
   } catch (e) {

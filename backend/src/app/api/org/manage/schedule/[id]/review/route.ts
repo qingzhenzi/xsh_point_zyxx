@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, issueTemplatePoints } from "@/lib/schedule";
 import type { Prisma } from "@prisma/client";
 
@@ -16,7 +17,9 @@ const reviewSchema = z.object({
 });
 
 /**
- * 管理者直接标记完成/失败（自提自批：一次性创建申请 + 提交事件 + 审核事件并落地）。
+ * 管理者直接标记完成/失败。
+ * 若该日程存在未决状态申请：回写审核结论（getActive=targetType、审核人、备注）并关闭申请，不再另建合并记录；
+ * 否则自提自批：一次性创建申请 + 提交审核合并事件。
  * done → 按 target_template_point_id 发分（可覆盖，走模板范围校验）；
  * failed → 仅在标记失败时触发 fail_point_template_id；
  * 过期不在此流程内（仅前端展示，不改状态）。
@@ -37,25 +40,50 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (schedule.status !== "pending") return fail("该日程已处理，不可重复操作", 400);
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. 申请单（直接审核 → 立即关闭）
-      const request = await tx.scheduleChangeRequest.create({
-        data: { orgId: schedule.orgId, scheduleId: id, status: "closed" },
+      // 0. 已有待审的成员申请 → 本次直审即审核：回写结论并关闭，不再另建合并记录
+      const openRequests = await tx.scheduleChangeRequest.findMany({
+        where: { scheduleId: id, status: "open" },
+        select: { id: true },
       });
-      // 2. 提交 + 审核合并事件
-      await tx.scheduleChangeEvent.create({
-        data: {
-          orgId: schedule.orgId,
-          requestId: request.id,
-          putActive: targetType,
-          getActive: "done",
-          reviewContent: content ?? null,
-          point: point ?? null,
-          submitterUserId: auth.user.id,
-          submitterName: auth.user.name,
-          reviewerUserId: auth.user.id,
-          reviewerName: auth.user.name,
-        },
-      });
+      let mergedEventId: string | null = null;
+      let closedRequests = 0;
+      if (openRequests.length) {
+        await tx.scheduleChangeEvent.updateMany({
+          where: { requestId: { in: openRequests.map((r) => r.id) }, active: true, getActive: null },
+          data: {
+            getActive: targetType,
+            reviewerUserId: auth.user.id,
+            reviewerName: auth.user.name,
+            reviewContent: content ?? null,
+          },
+        });
+        await tx.scheduleChangeRequest.updateMany({
+          where: { id: { in: openRequests.map((r) => r.id) } },
+          data: { status: "closed" },
+        });
+        closedRequests = openRequests.length;
+      } else {
+        // 1. 申请单（直接审核 → 立即关闭）
+        const request = await tx.scheduleChangeRequest.create({
+          data: { orgId: schedule.orgId, scheduleId: id, status: "closed" },
+        });
+        // 2. 提交 + 审核合并事件
+        const merged = await tx.scheduleChangeEvent.create({
+          data: {
+            orgId: schedule.orgId,
+            requestId: request.id,
+            putActive: targetType,
+            getActive: "done",
+            reviewContent: content ?? null,
+            point: point ?? null,
+            submitterUserId: auth.user.id,
+            submitterName: auth.user.name,
+            reviewerUserId: auth.user.id,
+            reviewerName: auth.user.name,
+          },
+        });
+        mergedEventId = merged.id;
+      }
       // 3. 落地日程状态 + 事件
       await tx.schedule.update({ where: { id }, data: { status: targetType } });
       const snapshot = await buildScheduleSnapshot(tx, schedule);
@@ -89,6 +117,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           amountOverride: point ?? null,
           note: `日程完成：${schedule.title}`,
           timeSlotId: schedule.timeSlotId,
+          operator: { id: auth.user.id, name: auth.user.name },
         });
       } else if (targetType === "failed" && schedule.failPointTemplateId) {
         issued = await issueTemplatePoints(tx, {
@@ -98,9 +127,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           amountOverride: point ?? null,
           note: `日程失败：${schedule.title}`,
           timeSlotId: schedule.timeSlotId,
+          operator: { id: auth.user.id, name: auth.user.name },
         });
       }
-      return { issuedPoint: issued?.point ?? null };
+      // 回写实际发放分：被审核的成员申请事件 / 自提自批合并事件
+      if (mergedEventId) {
+        await tx.scheduleChangeEvent.update({ where: { id: mergedEventId }, data: { issuedPoint: issued?.point ?? null } });
+      } else if (closedRequests) {
+        await tx.scheduleChangeEvent.updateMany({
+          where: { requestId: { in: openRequests.map((r) => r.id) }, active: true, getActive: targetType },
+          data: { issuedPoint: issued?.point ?? null },
+        });
+      }
+      return { issuedPoint: issued?.point ?? null, closedRequests };
     });
 
     const updated = await prisma.schedule.findUnique({
@@ -112,7 +151,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         failPointTemplate: { select: { id: true, name: true, point: true } },
       },
     });
-    return ok({ schedule: updated, issuedPoint: result.issuedPoint });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: schedule.orgId,
+      scope: "schedule",
+      action: "review",
+      targetType: "日程直审",
+      targetId: schedule.id,
+      targetLabel: schedule.title,
+      detail: briefDetail({ targetType, point: point ?? null, issuedPoint: result.issuedPoint, content: content ?? null, closedRequests: result.closedRequests }),
+    });
+    return ok({ schedule: updated, issuedPoint: result.issuedPoint, closedRequests: result.closedRequests });
   } catch (e) {
     return handleError(e, "org/manage/schedule/[id]/review");
   }
