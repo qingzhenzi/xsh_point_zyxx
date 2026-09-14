@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canReadOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { buildPointLogWhere } from "@/lib/point";
 import { ok, fail, handleError } from "@/lib/response";
@@ -17,7 +17,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
-    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    if (!(await canReadOrg(auth.user, orgId, ["org.point.log", "org.point.exec"]))) return fail("无权操作该组织", 403);
 
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const where = buildPointLogWhere(searchParams);

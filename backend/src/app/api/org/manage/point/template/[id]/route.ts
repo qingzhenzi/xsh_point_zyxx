@@ -34,7 +34,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const { id } = await params;
     const tpl = await prisma.pointTemplate.findUnique({ where: { id } });
     if (!tpl) return fail("模板不存在", 404);
-    const wr = await canWriteOrg(auth.user, tpl.orgId);
+    const wr = await canWriteOrg(auth.user, tpl.orgId, "org.point.template");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const body = await req.json().catch(() => null);

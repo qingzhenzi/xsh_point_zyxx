@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser, hasRole, ROLES } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canReadOrg } from "@/lib/org";
+import { userHasPerm } from "@/lib/permissions";
 import { fail, handleError } from "@/lib/response";
 import { recordAudit, userOperator, resolveIpView } from "@/lib/audit";
 import type { Prisma } from "@prisma/client";
@@ -26,9 +27,9 @@ export async function GET(req: Request) {
     const orgId = sp.get("orgId") || "";
 
     if (orgId) {
-      if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
-    } else if (!hasRole(auth.user.prems, ROLES.superadmin)) {
-      return fail("仅超级管理员可导出全局审计日志", 403);
+      if (!(await canReadOrg(auth.user, orgId, ["org.audit.view"]))) return fail("无权导出该组织审计日志", 403);
+    } else if (!userHasPerm(auth.user, "audit.system")) {
+      return fail("无权导出全局审计日志", 403);
     }
 
     const where: Prisma.AuditLogWhereInput = {

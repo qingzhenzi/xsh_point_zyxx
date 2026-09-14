@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireRole } from "@/lib/auth";
+import { requireAccess } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator } from "@/lib/audit";
 
@@ -31,7 +31,7 @@ const schema = z.object({
 /** 设置公共配置（admin 及以上） */
 export async function PUT(req: Request) {
   try {
-    const auth = await requireRole("admin");
+    const auth = await requireAccess("system.cfg", "admin", "无权编辑系统配置");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const body = await req.json().catch(() => null);

@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canReadOrg } from "@/lib/org";
 import { ok, fail, handleError } from "@/lib/response";
 
 /** 组织积分统计（成员与积分页顶部总结）：成员数、总余额、本月发放/扣除、今日操作数 */
@@ -12,7 +12,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
-    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    if (!(await canReadOrg(auth.user, orgId, ["org.stats.view"]))) return fail("无权操作该组织", 403);
 
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);

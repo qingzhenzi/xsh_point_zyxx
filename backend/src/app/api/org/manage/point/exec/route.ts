@@ -52,7 +52,7 @@ export async function POST(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { orgId, orgUserId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
-    const wr = await canWriteOrg(auth.user, orgId);
+    const wr = await canWriteOrg(auth.user, orgId, "org.point.exec");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     if (point === 0) return fail("积分变动不能为 0", 400);

@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canReadOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
 
@@ -12,7 +12,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const { id } = await params;
     const task = await prisma.scheduledTask.findUnique({ where: { id } });
     if (!task) return fail("任务不存在", 404);
-    if (!(await canManageOrg(auth.user, task.orgId))) return fail("无权查看该任务", 403);
+    if (!(await canReadOrg(auth.user, task.orgId, ["org.task.manage"]))) return fail("无权查看该任务", 403);
 
     const { searchParams } = new URL(req.url);
     const archivedOnly = searchParams.get("active") === "false";

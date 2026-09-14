@@ -22,7 +22,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const run = await prisma.scheduledTaskRun.findUnique({ where: { id: runId } });
     if (!run || run.taskId !== id) return fail("执行记录不存在", 404);
-    const wr = await canWriteOrg(auth.user, run.orgId);
+    const wr = await canWriteOrg(auth.user, run.orgId, "org.task.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!active && !archiveReason) return fail("归档必须填写归档原因", 400);
 

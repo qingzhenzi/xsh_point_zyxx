@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg, canWriteOrg } from "@/lib/org";
+import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
@@ -21,7 +21,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
-    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    if (!(await canReadOrg(auth.user, orgId, ["org.schedule.manage", "org.schedule.review"]))) return fail("无权操作该组织", 403);
 
     const status = searchParams.get("status") || undefined;
     const expiredOnly = searchParams.get("expired") === "1";
@@ -87,7 +87,7 @@ export async function POST(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { orgId, title, content, timeSlotId, orgUserId, groupId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime } = parsed.data;
-    const wr = await canWriteOrg(auth.user, orgId);
+    const wr = await canWriteOrg(auth.user, orgId, "org.schedule.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!orgUserId && !groupId) return fail("请选择目标成员或组", 400);
     if (orgUserId && groupId) return fail("目标成员与组只能二选一", 400);

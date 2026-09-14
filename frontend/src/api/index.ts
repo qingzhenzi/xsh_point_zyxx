@@ -11,6 +11,8 @@ export interface User {
   email: string;
   phone: string | null;
   prems: "superadmin" | "admin" | "user";
+  /** 系统级 RBAC 权限（原始 JSON 串；/user/info 返回解析后数组） */
+  permissions?: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -118,6 +120,8 @@ export interface OrgUser {
   phone: string | null;
   /** 邮箱（仅编辑页展示） */
   email: string | null;
+  /** 组织级 RBAC 权限（原始 JSON 串；owner/superadmin 忽略此表） */
+  permissions?: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -477,6 +481,8 @@ export const userApi = {
       description?: string | null;
       password?: string;
       prems?: "superadmin" | "admin" | "user";
+      /** 系统级 RBAC 权限（仅 superadmin 可编辑） */
+      permissions?: string[];
       active?: boolean;
     }
   ) => request<User>({ method: "PATCH", url: `/user/manage/${id}`, data }),
@@ -629,6 +635,8 @@ export const orgApi = {
       gender?: "male" | "female" | null;
       phone?: string | null;
       email?: string | null;
+      /** 组织级 RBAC 权限（仅 owner/superadmin 可编辑） */
+      permissions?: string[];
     }
   ) => request<OrgUser>({ method: "PATCH", url: `/org/manage/user/${id}`, data }),
   /** 成员 + 余额 CSV 导出（与列表相同的筛选条件） */
@@ -1100,7 +1108,27 @@ export interface SystemStatus {
   };
 }
 
+// ===== RBAC 权限目录 =====
+export interface PermDef {
+  key: string;
+  label: string;
+  desc: string;
+}
+export interface PermTemplate {
+  key: string;
+  name: string;
+  description: string;
+  permissions: string[];
+}
+export interface PermissionCatalog {
+  system: PermDef[];
+  org: PermDef[];
+  templates: { system: PermTemplate[]; org: PermTemplate[] };
+}
+
 export const systemApi = {
+  /** RBAC 权限目录 + 默认模板（登录即可读） */
+  getPermissions: () => request<PermissionCatalog>({ method: "GET", url: "/system/permissions" }),
   /** 系统状态总览（仅 superadmin；DB 统计服务端 60s 缓存） */
   getStatus: () => request<SystemStatus>({ method: "GET", url: "/system/status" }),
   /** 系统配置（SMTP、altcha 密钥等敏感项，仅 superadmin） */

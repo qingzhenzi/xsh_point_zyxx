@@ -1,5 +1,6 @@
 import { requireUser } from "@/lib/auth";
 import { ok, fail } from "@/lib/response";
+import { parsePerms } from "@/lib/permissions";
 
 /** 当前登录用户信息 */
 export async function GET() {
@@ -14,6 +15,8 @@ export async function GET() {
     email: u.email,
     phone: u.phone,
     prems: u.prems,
+    /** 系统级 RBAC 权限（superadmin 恒为全量键） */
+    permissions: parsePerms(u.permissions),
     active: u.active,
     createdAt: u.createdAt,
   });

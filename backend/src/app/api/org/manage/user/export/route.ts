@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canReadOrg } from "@/lib/org";
 import { buildOrgUserWhere } from "@/lib/org-user";
 import { toCsv } from "@/lib/csv";
 import { fail, handleError } from "@/lib/response";
@@ -15,7 +15,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
-    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    if (!(await canReadOrg(auth.user, orgId, ["org.member.export"]))) return fail("无权操作该组织", 403);
 
     const { where } = buildOrgUserWhere(searchParams);
     const users = await prisma.orgUser.findMany({

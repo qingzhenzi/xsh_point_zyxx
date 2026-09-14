@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg, canWriteOrg } from "@/lib/org";
+import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { buildOrgUserWhere } from "@/lib/org-user";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
@@ -17,7 +17,7 @@ export async function GET(req: Request) {
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
 
-    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    if (!(await canReadOrg(auth.user, orgId, ["org.member.manage", "org.member.export"]))) return fail("无权操作该组织", 403);
 
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const { where, orderBy } = buildOrgUserWhere(searchParams);
@@ -58,7 +58,7 @@ export async function POST(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { orgId, name, description, userId, active } = parsed.data;
-    const wr = await canWriteOrg(auth.user, orgId);
+    const wr = await canWriteOrg(auth.user, orgId, "org.member.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     // 若绑定系统用户，校验存在且未在该组织重复绑定

@@ -20,7 +20,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const { id } = await params;
     const group = await prisma.groupPreset.findUnique({ where: { id } });
     if (!group) return fail("组不存在", 404);
-    const wr = await canWriteOrg(auth.user, group.orgId);
+    const wr = await canWriteOrg(auth.user, group.orgId, "org.group.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const body = await req.json().catch(() => null);

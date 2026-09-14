@@ -19,7 +19,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const { id: groupId } = await params;
     const group = await prisma.groupPreset.findUnique({ where: { id: groupId } });
     if (!group) return fail("组不存在", 404);
-    const wr = await canWriteOrg(auth.user, group.orgId);
+    const wr = await canWriteOrg(auth.user, group.orgId, "org.group.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const body = await req.json().catch(() => null);

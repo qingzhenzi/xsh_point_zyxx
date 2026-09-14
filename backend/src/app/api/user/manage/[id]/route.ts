@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
-import { requireRole, hasRole, ROLES, roleRank } from "@/lib/auth";
+import { requireAccess, hasRole, ROLES, roleRank } from "@/lib/auth";
 import { safeUser } from "@/lib/serialize";
+import { sanitizePerms, SYSTEM_PERM_KEYS } from "@/lib/permissions";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
@@ -12,13 +13,15 @@ const updateSchema = z.object({
   description: z.string().nullable().optional(),
   password: z.string().min(6).optional(),
   prems: z.enum([ROLES.superadmin, ROLES.admin, ROLES.user]).optional(),
+  /// 系统级 RBAC 权限（仅 superadmin 可编辑，防提权）
+  permissions: z.array(z.string()).optional(),
   active: z.boolean().optional(),
 });
 
 /** 更新用户 */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const auth = await requireRole("admin");
+    const auth = await requireAccess("user.manage", "admin", "无权管理用户");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const { id } = await params;
@@ -39,6 +42,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (data.prems && !hasRole(auth.user.prems, ROLES.superadmin) && data.prems !== ROLES.user) {
       return fail("无权设置该角色", 403);
     }
+    // 系统权限编辑：仅 superadmin（admin 不可提权）
+    if (data.permissions !== undefined && !hasRole(auth.user.prems, ROLES.superadmin)) {
+      return fail("仅超级管理员可编辑系统权限", 403);
+    }
+    const permissionsJson = data.permissions !== undefined ? JSON.stringify(sanitizePerms(data.permissions, SYSTEM_PERM_KEYS)) : undefined;
 
     const user = await prisma.user.update({
       where: { id },
@@ -47,6 +55,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         ...(data.phone !== undefined && { phone: data.phone }),
         ...(data.description !== undefined && { description: data.description }),
         ...(data.prems !== undefined && { prems: data.prems }),
+        ...(permissionsJson !== undefined && { permissions: permissionsJson }),
         ...(data.active !== undefined && { active: data.active }),
         ...(data.password !== undefined && { passwordHash: await hashPassword(data.password) }),
       },
@@ -71,7 +80,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 /** 删除用户 */
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const auth = await requireRole("admin");
+    const auth = await requireAccess("user.manage", "admin", "无权管理用户");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const { id } = await params;

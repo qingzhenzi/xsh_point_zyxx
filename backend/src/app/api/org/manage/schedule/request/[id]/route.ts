@@ -22,7 +22,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const request = await prisma.scheduleChangeRequest.findUnique({ where: { id } });
     if (!request) return fail("申请不存在", 404);
-    const wr = await canWriteOrg(auth.user, request.orgId);
+    const wr = await canWriteOrg(auth.user, request.orgId, "org.schedule.review");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!active && !archiveReason) return fail("归档必须填写归档原因", 400);
 

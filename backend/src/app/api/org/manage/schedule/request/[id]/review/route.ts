@@ -36,7 +36,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       include: { schedule: true },
     });
     if (!request) return fail("申请不存在", 404);
-    const wr = await canWriteOrg(auth.user, request.orgId);
+    const wr = await canWriteOrg(auth.user, request.orgId, "org.schedule.review");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!request.active) return fail("已归档申请不可审核", 400);
     if (request.status !== "open") return fail("该申请已关闭", 400);

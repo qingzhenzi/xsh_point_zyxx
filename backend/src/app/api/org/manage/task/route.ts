@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg, canWriteOrg } from "@/lib/org";
+import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
@@ -16,7 +16,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
-    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    if (!(await canReadOrg(auth.user, orgId, ["org.task.manage"]))) return fail("无权操作该组织", 403);
     const archivedOnly = searchParams.get("active") === "false";
 
     const where = { orgId, ...(archivedOnly ? { active: false } : { active: true }) };
@@ -45,7 +45,7 @@ export async function POST(req: Request) {
     const parsed = taskSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const data = parsed.data;
-    const wr = await canWriteOrg(auth.user, data.orgId);
+    const wr = await canWriteOrg(auth.user, data.orgId, "org.task.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const triggerError = validateTaskTriggerAction(data);

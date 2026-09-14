@@ -35,7 +35,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     const schedule = await prisma.schedule.findUnique({ where: { id } });
     if (!schedule) return fail("日程不存在", 404);
-    const wr = await canWriteOrg(auth.user, schedule.orgId);
+    const wr = await canWriteOrg(auth.user, schedule.orgId, "org.schedule.review");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!schedule.active) return fail("已归档日程不可操作", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，不可重复操作", 400);

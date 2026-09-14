@@ -59,6 +59,8 @@ model User {
   phone        String?
   passwordHash String   @map("password_hash")
   prems        String   @default("user") // superadmin | admin | user
+  /// 系统级 RBAC 权限（JSON 数组，键见 lib/permissions.ts；superadmin 忽略此表全有）
+  permissions  String?
   active       Boolean  @default(true)
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
@@ -112,6 +114,8 @@ model OrgUser {
   phone       String?
   /// 邮箱（选填；仅编辑页展示）
   email       String?
+  /// 组织级 RBAC 权限（JSON 数组，键见 lib/permissions.ts；owner/superadmin 忽略此表全有）
+  permissions String?
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")

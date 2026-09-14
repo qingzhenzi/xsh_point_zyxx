@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
-import { requireRole, hasRole, ROLES } from "@/lib/auth";
+import { requireAccess, hasRole, ROLES } from "@/lib/auth";
 import { safeUser } from "@/lib/serialize";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
@@ -9,7 +9,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 /** 用户列表（admin 及以上） */
 export async function GET(req: Request) {
   try {
-    const auth = await requireRole("admin");
+    const auth = await requireAccess("user.manage", "admin", "无权管理用户");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const { searchParams } = new URL(req.url);
@@ -56,7 +56,7 @@ const createSchema = z.object({
 /** 创建用户 */
 export async function POST(req: Request) {
   try {
-    const auth = await requireRole("admin");
+    const auth = await requireAccess("user.manage", "admin", "无权管理用户");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const body = await req.json().catch(() => null);

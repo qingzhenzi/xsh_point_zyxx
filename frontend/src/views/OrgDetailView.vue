@@ -18,6 +18,7 @@ import OrgSchedule from "@/components/org/OrgSchedule.vue";
 import OrgScheduleTasks from "@/components/org/OrgScheduleTasks.vue";
 import MySchedule from "@/components/org/MySchedule.vue";
 import OrgAudit from "@/components/org/OrgAudit.vue";
+import OrgPermissions from "@/components/org/OrgPermissions.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -257,6 +258,7 @@ onMounted(load);
             <el-tab-pane name="mySchedule" label="我的日程" lazy><MySchedule ref="myScheduleRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="archived" label="归档数据" lazy><OrgArchived ref="archivedRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="audit" label="操作日志" lazy><OrgAudit ref="auditRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane v-if="canManage" name="permissions" label="权限" lazy><OrgPermissions :org-id="orgId" :can-edit="canManage" /></el-tab-pane>
             <el-tab-pane name="alerts" label="公告" lazy>
               <OrgAlerts :org-id="orgId" :can-manage="canManage" />
             </el-tab-pane>

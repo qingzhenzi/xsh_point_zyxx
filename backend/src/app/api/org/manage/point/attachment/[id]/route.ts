@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canReadOrg } from "@/lib/org";
 import { readStoredFile } from "@/lib/storage";
 import { fail, handleError } from "@/lib/response";
 import { NextResponse } from "next/server";
@@ -18,7 +18,7 @@ export async function GET(
     const att = await prisma.pointLogAttachment.findUnique({ where: { id } });
     if (!att) return fail("附件不存在", 404);
     // 与流水列表一致的权限要求
-    if (!(await canManageOrg(auth.user, att.orgId))) return fail("无权访问该组织附件", 403);
+    if (!(await canReadOrg(auth.user, att.orgId, ["org.point.log", "org.point.exec"]))) return fail("无权访问该组织附件", 403);
 
     const buf = await readStoredFile(att.storageKey);
     if (!buf) return fail("附件文件已丢失", 404);

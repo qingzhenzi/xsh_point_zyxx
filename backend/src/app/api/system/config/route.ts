@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireRole } from "@/lib/auth";
+import { requireAccess } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator } from "@/lib/audit";
 
 /** 系统配置（邮件、altcha 等，仅 superadmin） */
 export async function GET(req: Request) {
   try {
-    const auth = await requireRole("superadmin");
+    const auth = await requireAccess("system.config", "superadmin", "无权访问敏感系统配置");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const { searchParams } = new URL(req.url);
@@ -34,7 +34,7 @@ const schema = z.object({
 /** 设置系统配置（upsert） */
 export async function PUT(req: Request) {
   try {
-    const auth = await requireRole("superadmin");
+    const auth = await requireAccess("system.config", "superadmin", "无权访问敏感系统配置");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const body = await req.json().catch(() => null);

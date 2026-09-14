@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg, canWriteOrg } from "@/lib/org";
+import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
@@ -25,7 +25,7 @@ export async function GET(
       },
     });
     if (!log) return fail("流水不存在", 404);
-    if (!(await canManageOrg(auth.user, log.orgId))) return fail("无权访问该组织流水", 403);
+    if (!(await canReadOrg(auth.user, log.orgId, ["org.point.log", "org.point.exec"]))) return fail("无权访问该组织流水", 403);
 
     return ok(log);
   } catch (e) {
@@ -61,7 +61,7 @@ export async function PATCH(
     const { id } = await params;
     const log = await prisma.pointLog.findUnique({ where: { id } });
     if (!log) return fail("流水不存在", 404);
-    const wr = await canWriteOrg(auth.user, log.orgId);
+    const wr = await canWriteOrg(auth.user, log.orgId, "org.point.log");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织流水
 
     const { active, archiveReason } = parsed.data;

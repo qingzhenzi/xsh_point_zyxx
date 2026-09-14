@@ -13,7 +13,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const { id } = await params;
     const task = await prisma.scheduledTask.findUnique({ where: { id } });
     if (!task) return fail("任务不存在", 404);
-    const wr = await canWriteOrg(auth.user, task.orgId);
+    const wr = await canWriteOrg(auth.user, task.orgId, "org.task.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!task.active) return fail("已归档任务不可执行", 400);
 

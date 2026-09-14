@@ -20,7 +20,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const { id } = await params;
     const wt = await prisma.workTemplate.findUnique({ where: { id } });
     if (!wt) return fail("工作模板不存在", 404);
-    const wr = await canWriteOrg(auth.user, wt.orgId);
+    const wr = await canWriteOrg(auth.user, wt.orgId, "org.work.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const body = await req.json().catch(() => null);

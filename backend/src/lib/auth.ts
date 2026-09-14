@@ -1,6 +1,7 @@
 import { prisma } from "./prisma";
 import { verifySessionToken, SESSION_COOKIE } from "./session";
 import { cookies } from "next/headers";
+import { userHasPerm } from "./permissions";
 import type { User } from "@prisma/client";
 
 /** 角色定义（与 user.prems 字段对应） */
@@ -57,6 +58,19 @@ export async function requireRole(required: Role): Promise<AuthResult> {
   if (!result.ok) return result;
   if (!hasRole(result.user.prems, required)) {
     return { ok: false, error: "权限不足", status: 403 };
+  }
+  return result;
+}
+
+/**
+ * 系统级 RBAC 守卫：角色达标（默认 admin）或拥有指定系统权限即可。
+ * superadmin 天然全有（hasRole + userHasPerm 均覆盖）。
+ */
+export async function requireAccess(perm: string, required: Role = "admin", errmsg = "权限不足"): Promise<AuthResult> {
+  const result = await requireUser();
+  if (!result.ok) return result;
+  if (!hasRole(result.user.prems, required) && !userHasPerm(result.user, perm)) {
+    return { ok: false, error: errmsg, status: 403 };
   }
   return result;
 }

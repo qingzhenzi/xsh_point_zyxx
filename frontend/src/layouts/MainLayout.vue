@@ -7,6 +7,7 @@ import {
   User,
   Bell,
   Setting,
+  Key,
   Fold,
   Expand,
   ArrowDown,
@@ -28,6 +29,7 @@ const menus = computed(() =>
     { index: "/users", title: "用户管理", icon: User, show: auth.hasRole("admin") },
     { index: "/alerts", title: "系统公告", icon: Bell, show: auth.hasRole("admin") },
     { index: "/system", title: "系统配置", icon: Setting, show: auth.hasRole("admin") },
+    { index: "/system/permissions", title: "用户权限", icon: Key, show: auth.isSuperadmin },
   ].filter((m) => m.show)
 );
 

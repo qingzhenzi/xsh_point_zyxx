@@ -8,6 +8,7 @@ const altchaLib = await import("altcha/lib");
 
 const stamp = Date.now().toString(36);
 let userCreatedOrgId = "";
+let rbacOrgId = "";
 let pass = 0;
 let failCount = 0;
 const failures = [];
@@ -992,6 +993,63 @@ console.log("\n── 审计日志 /audit ──");
   ok("导出动作本身已被审计", expSelf.json?.data?.total >= 1 && expSelf.json.data.list[0].action === "export");
 }
 
+/* ============================ 7.5 两级 RBAC 权限 ============================ */
+console.log("\n── 两级 RBAC 权限 ──");
+{
+  const usInfo = (await us("GET", "/user/info")).json.data;
+
+  // 目录接口
+  const catUs = await us("GET", "/system/permissions");
+  ok(
+    "GET /system/permissions（登录即可读，目录+模板完整）",
+    catUs.status === 200 && catUs.json?.data?.system?.length === 5 && catUs.json?.data?.org?.length === 15 && catUs.json.data.templates.org.length >= 4,
+    `system=${catUs.json?.data?.system?.length} org=${catUs.json?.data?.org?.length}`
+  );
+
+  // ── 系统级：user.manage ──
+  ok("普通用户 GET /user/manage 基线 → 403", (await us("GET", "/user/manage")).status === 403);
+  const adGrant = await ad("PATCH", `/user/manage/${usInfo.id}`, { permissions: ["user.manage"] });
+  ok("admin 给他人设置系统权限 → 403（防提权）", adGrant.status === 403, `status=${adGrant.status}`);
+  const saGrant = await sa("PATCH", `/user/manage/${usInfo.id}`, { permissions: ["user.manage"] });
+  ok("superadmin 授予 us user.manage → 200", saGrant.status === 200 && JSON.parse(saGrant.json.data.permissions).includes("user.manage"));
+  ok("us 凭 user.manage 访问用户列表 → 200", (await us("GET", "/user/manage")).status === 200);
+  const saRevoke = await sa("PATCH", `/user/manage/${usInfo.id}`, { permissions: [] });
+  ok("superadmin 清空 us 系统权限 → 200", saRevoke.status === 200);
+  ok("us 权限收回后再访用户列表 → 403", (await us("GET", "/user/manage")).status === 403);
+
+  // ── 组织级 ──
+  const orgR = await sa("POST", "/org/info", { name: `__RBAC_${stamp}__`, description: "RBAC 专用" });
+  rbacOrgId = orgR.json?.data?.id ?? "";
+  const ruR = await sa("POST", "/org/manage/user", { orgId: rbacOrgId, name: "乙", userId: usInfo.id });
+  const ruId = ruR.json?.data?.id ?? "";
+  ok("RBAC 测试组织 + 绑定成员就绪", !!rbacOrgId && !!ruId);
+
+  ok("us 无组织权限读成员列表 → 403", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 403);
+  const usSelfGrant = await us("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.member.manage"] });
+  ok("us 无权限时不可自授组织权限 → 403", usSelfGrant.status === 403, `status=${usSelfGrant.status}`);
+
+  const ownerGrant = await sa("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.member.manage"] });
+  ok("owner 给成员授 member.manage → 200", ownerGrant.status === 200);
+  ok("us 凭 member.manage 读成员列表 → 200", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 200);
+  const usEsc = await us("PATCH", `/org/manage/user/${ruId}`, { permissions: [...Array(15).keys()].map(() => "org.member.manage") });
+  ok("member.manage 持有者编辑权限 → 403（仅 owner 可授权）", usEsc.status === 403, `status=${usEsc.status}`);
+  ok("us 无 point.log 读流水 → 403", (await us("GET", `/org/manage/point/log?orgId=${rbacOrgId}`)).status === 403);
+
+  // auditor 模板：audit.view + stats.view
+  const tplGrant = await sa("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.audit.view", "org.stats.view"] });
+  ok("owner 套用审计查看模板 → 200", tplGrant.status === 200);
+  ok("us 凭 audit.view 读组织审计 → 200", (await us("GET", `/audit?orgId=${rbacOrgId}`)).status === 200);
+  ok("权限覆盖后 us 再读成员列表 → 403", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 403);
+
+  // member.export：可读列表 + CSV 导出
+  await sa("PATCH", `/org/manage/user/${ruId}`, { permissions: ["org.member.export"] });
+  const listUs = await us("GET", `/org/manage/user?orgId=${rbacOrgId}`);
+  ok("us 凭 member.export 读成员列表 → 200", listUs.status === 200 && listUs.json?.data?.total === 1, `status=${listUs.status} total=${listUs.json?.data?.total}`);
+  const expUs = await fetch(`${BASE}/org/manage/user/export?orgId=${rbacOrgId}`, { headers: { Cookie: us._cookie() } });
+  const expTxt = await expUs.text();
+  ok("us 凭 member.export 导出成员 CSV → 200", expUs.status === 200 && expTxt.length > 30 && expTxt.includes("乙,user@example.com"), `status=${expUs.status} len=${expTxt.length}`);
+}
+
 /* ============================ 8. 登出 ============================ */
 console.log("\n── 登出 ──");
 {
@@ -1013,6 +1071,10 @@ console.log("\n── 清理 ──");
       if (userCreatedOrgId) {
         await prisma.org.delete({ where: { id: userCreatedOrgId } });
         console.log(`  🧹 user 创建的测试组织已删除`);
+      }
+      if (rbacOrgId) {
+        await prisma.org.delete({ where: { id: rbacOrgId } }).catch(() => {});
+        console.log(`  🧹 RBAC 测试组织已删除`);
       }
     } catch (e) {
       console.log(`  ⚠️ 测试组织清理失败: ${e.message}`);

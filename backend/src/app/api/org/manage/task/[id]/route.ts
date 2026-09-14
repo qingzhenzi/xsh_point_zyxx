@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg, canWriteOrg } from "@/lib/org";
+import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
@@ -14,7 +14,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const { id } = await params;
     const task = await prisma.scheduledTask.findUnique({ where: { id }, include: taskInclude });
     if (!task) return fail("任务不存在", 404);
-    if (!(await canManageOrg(auth.user, task.orgId))) return fail("无权查看该任务", 403);
+    if (!(await canReadOrg(auth.user, task.orgId, ["org.task.manage"]))) return fail("无权查看该任务", 403);
     return ok(task);
   } catch (e) {
     return handleError(e, "org/manage/task/[id]");
@@ -33,7 +33,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const task = await prisma.scheduledTask.findUnique({ where: { id } });
     if (!task) return fail("任务不存在", 404);
-    const wr = await canWriteOrg(auth.user, task.orgId);
+    const wr = await canWriteOrg(auth.user, task.orgId, "org.task.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const triggerError = validateTaskTriggerAction(data);

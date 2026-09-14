@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canReadOrg } from "@/lib/org";
 import { ok, fail, handleError } from "@/lib/response";
 
 /**
@@ -23,7 +23,7 @@ export async function GET(
       include: { point: true, user: { select: { email: true } } },
     });
     if (!user) return fail("组织用户不存在", 404);
-    if (!(await canManageOrg(auth.user, user.orgId))) return fail("无权操作该组织", 403);
+    if (!(await canReadOrg(auth.user, user.orgId, ["org.member.manage", "org.stats.view"]))) return fail("无权操作该组织", 403);
 
     const logs = await prisma.pointLog.findMany({
       where: { orgUserId: id },

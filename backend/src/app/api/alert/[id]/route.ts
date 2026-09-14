@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireRole, hasRole, ROLES } from "@/lib/auth";
+import { requireAccess, hasRole, ROLES } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
@@ -12,7 +12,7 @@ const updateSchema = z.object({
 /** 更新公告 */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const auth = await requireRole("admin");
+    const auth = await requireAccess("alert.manage", "admin", "无权管理系统公告");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const { id } = await params;
@@ -56,7 +56,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 /** 删除公告 */
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const auth = await requireRole("admin");
+    const auth = await requireAccess("alert.manage", "admin", "无权管理系统公告");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const { id } = await params;

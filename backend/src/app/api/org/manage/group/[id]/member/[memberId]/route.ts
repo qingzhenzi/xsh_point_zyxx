@@ -26,7 +26,7 @@ export async function PATCH(
     const { memberId } = await params;
     const member = await prisma.groupMember.findUnique({ where: { id: memberId } });
     if (!member) return fail("组成员记录不存在", 404);
-    const wr = await canWriteOrg(auth.user, member.orgId);
+    const wr = await canWriteOrg(auth.user, member.orgId, "org.group.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const body = await req.json().catch(() => null);
@@ -135,7 +135,7 @@ export async function DELETE(
     const { memberId } = await params;
     const member = await prisma.groupMember.findUnique({ where: { id: memberId } });
     if (!member) return fail("组成员不存在", 404);
-    const wr = await canWriteOrg(auth.user, member.orgId);
+    const wr = await canWriteOrg(auth.user, member.orgId, "org.group.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     await prisma.groupMember.delete({ where: { id: memberId } });

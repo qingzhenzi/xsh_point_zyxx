@@ -30,6 +30,7 @@ const routes: RouteRecordRaw[] = [
       { path: "users", component: () => import("@/views/UsersView.vue"), meta: { title: "用户管理", role: "admin", icon: "User" } },
       { path: "alerts", component: () => import("@/views/AlertsView.vue"), meta: { title: "系统公告", role: "admin", icon: "Bell" } },
       { path: "system", component: () => import("@/views/SystemView.vue"), meta: { title: "系统配置", role: "admin", icon: "Setting" } },
+      { path: "system/permissions", component: () => import("@/views/SystemPermissionsView.vue"), meta: { title: "用户权限", role: "superadmin", icon: "Key" } },
     ],
   },
   { path: "/:pathMatch(.*)*", redirect: "/dashboard" },
