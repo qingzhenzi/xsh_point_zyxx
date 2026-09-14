@@ -76,6 +76,7 @@ model Org {
   description String?
   ownerUserId String   @map("owner_user_id")
   active      Boolean  @default(true)
+  archiveReason String? @map("archive_reason")
   publicStats Boolean  @default(false) @map("public_stats")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")

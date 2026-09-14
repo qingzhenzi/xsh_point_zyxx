@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canManageOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
@@ -61,7 +61,8 @@ export async function PATCH(
     const { id } = await params;
     const log = await prisma.pointLog.findUnique({ where: { id } });
     if (!log) return fail("流水不存在", 404);
-    if (!(await canManageOrg(auth.user, log.orgId))) return fail("无权操作该组织流水", 403);
+    const wr = await canWriteOrg(auth.user, log.orgId);
+    if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织流水
 
     const { active, archiveReason } = parsed.data;
     if (!active && !archiveReason) return fail("归档必须填写原因", 400);

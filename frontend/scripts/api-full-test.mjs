@@ -190,6 +190,53 @@ let testOrgId = "";
   ok("关键词过滤命中本轮测试组织", filtered.json?.data?.total === 1 && filtered.json.data.list[0]?.name === `__测试组织_${stamp}__`, JSON.stringify(filtered.json?.error));
   const detailBypass = await sa("GET", `/org/info?id=${filtered.json?.data?.list?.[0]?.id}`);
   ok("超管直读非本人组织详情（旁路）", detailBypass.json?.ok === true && detailBypass.json.data.ownerUserId !== "", JSON.stringify(detailBypass.json?.error));
+
+  /* ---- 组织归档/还原/批量归档 ---- */
+  {
+    const aorg = (await ad("POST", "/org/info", { name: `__归档测试_${stamp}__` })).json.data;
+    const aid = aorg.id;
+    // 预置：成员（绑 us 会话）+ 时段 + 日程 → 用于成员侧拦截验证
+    const m = (await ad("POST", "/org/manage/user", { orgId: aid, name: "乙", userId: (await us("GET", "/user/info")).json.data.id })).json.data;
+    const slot = (await ad("POST", "/org/manage/timeslot", { orgId: aid, name: "上午", startTime: "09:00", endTime: "12:00" })).json.data;
+    const sched = await ad("POST", "/org/manage/schedule", { orgId: aid, title: "归档前日程", timeSlotId: slot.id, orgUserId: m.id });
+    ok("归档前可建日程", sched.json?.ok === true, JSON.stringify(sched.json?.error));
+    const schedId = sched.json?.data?.list?.[0]?.id;
+
+    const noReason = await ad("PATCH", `/org/info?id=${aid}`, { active: false });
+    ok("归档未填原因 → 400", noReason.status === 400);
+    const archived = await ad("PATCH", `/org/info?id=${aid}`, { active: false, archiveReason: "E2E 归档演练" });
+    ok("归档成功（原因写入）", archived.json?.ok === true && archived.json.data.active === false && archived.json.data.archiveReason === "E2E 归档演练", JSON.stringify(archived.json?.error));
+
+    const addMember = await ad("POST", "/org/manage/user", { orgId: aid, name: "新人" });
+    ok("归档组织添加成员 → 400 已归档", addMember.status === 400 && (addMember.json?.error || "").includes("已归档"), JSON.stringify(addMember.json));
+    const exec = await ad("POST", "/org/manage/point/exec", { orgId: aid, orgUserId: m.id, point: 1, content: "x", action: "add" });
+    ok("归档组织发分 → 400 已归档", exec.status === 400 && (exec.json?.error || "").includes("已归档"), JSON.stringify(exec.json));
+    const apply = await us("POST", `/org/schedule/${schedId}/request`, { targetType: "done", content: "完成了" });
+    ok("归档组织成员申请 → 400 已归档", apply.status === 400 && (apply.json?.error || "").includes("已归档"), JSON.stringify(apply.json));
+    const read = await ad("GET", `/org/manage/user?orgId=${aid}`);
+    ok("归档组织仍可查看成员列表（读放行）", read.json?.ok === true, JSON.stringify(read.json?.error));
+
+    const restored = await ad("PATCH", `/org/info?id=${aid}`, { active: true });
+    ok("还原成功（原因清除）", restored.json?.ok === true && restored.json.data.active === true && restored.json.data.archiveReason === null, JSON.stringify(restored.json?.error));
+    const reAdd = await ad("POST", "/org/manage/user", { orgId: aid, name: "新人" });
+    ok("还原后恢复可操作", reAdd.json?.ok === true, JSON.stringify(reAdd.json?.error));
+
+    // 批量归档/还原（仅超管）
+    const b2 = (await ad("POST", "/org/info", { name: `__批量A_${stamp}__` })).json.data.id;
+    const b3 = (await ad("POST", "/org/info", { name: `__批量B_${stamp}__` })).json.data.id;
+    const batchDenied = await ad("POST", "/org/all/batch", { ids: [b2], action: "archive", archiveReason: "x" });
+    ok("admin 批量归档 → 403", batchDenied.status === 403);
+    const noReasonBatch = await sa("POST", "/org/all/batch", { ids: [b2], action: "archive" });
+    ok("批量归档未填原因 → 400", noReasonBatch.status === 400);
+    const batchArch = await sa("POST", "/org/all/batch", { ids: [b2, b3], action: "archive", archiveReason: "批量演练" });
+    ok("批量归档 2 个成功", batchArch.json?.data?.succeeded === 2, JSON.stringify(batchArch.json));
+    const chk = await sa("GET", `/org/all?keyword=${encodeURIComponent(`__批量A_${stamp}__`)}`);
+    ok("批量归档后状态/原因正确", chk.json?.data?.list?.every((o) => o.active === false && o.archiveReason === "批量演练"), JSON.stringify(chk.json?.data?.list?.map((o) => [o.name, o.active, o.archiveReason])));
+    const batchRestore = await sa("POST", "/org/all/batch", { ids: [b2, b3], action: "restore" });
+    ok("批量还原 2 个成功且原因清除", batchRestore.json?.data?.succeeded === 2, JSON.stringify(batchRestore.json));
+    const chk2 = await sa("GET", `/org/all?keyword=${encodeURIComponent(`__批量A_${stamp}__`)}`);
+    ok("还原后原因已清除", chk2.json?.data?.list?.every((o) => o.active === true && o.archiveReason === null), JSON.stringify(chk2.json?.error));
+  }
 }
 
 /* ---- 组织公告 ---- */

@@ -108,6 +108,8 @@ const updateSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().nullable().optional(),
   active: z.boolean().optional(),
+  /** 归档原因（active=false 时必填，≤100 字；还原时服务端自动清除） */
+  archiveReason: z.string().trim().min(1, "归档原因不能为空").max(100, "归档原因不能超过 100 字").optional(),
   publicStats: z.boolean().optional(), // 是否公开完整分析页（公示）
 });
 
@@ -126,14 +128,20 @@ export async function PATCH(req: Request) {
     const body = await req.json().catch(() => null);
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
+    const { name, description, active, archiveReason, publicStats } = parsed.data;
+
+    // 归档/还原语义：active=false 必填归档原因；还原自动清除
+    const archiving = active === false;
+    if (archiving && !archiveReason) return fail("归档必须填写归档原因", 400);
 
     const org = await prisma.org.update({
       where: { id },
       data: {
-        ...(parsed.data.name !== undefined && { name: parsed.data.name }),
-        ...(parsed.data.description !== undefined && { description: parsed.data.description }),
-        ...(parsed.data.active !== undefined && { active: parsed.data.active }),
-        ...(parsed.data.publicStats !== undefined && { publicStats: parsed.data.publicStats }),
+        ...(name !== undefined && { name }),
+        ...(description !== undefined && { description }),
+        ...(active !== undefined && { active }),
+        ...(active !== undefined && { archiveReason: active ? null : archiveReason! }),
+        ...(publicStats !== undefined && { publicStats }),
       },
     });
 
@@ -141,11 +149,17 @@ export async function PATCH(req: Request) {
       ...userOperator(auth.user),
       orgId: org.id,
       scope: "org",
-      action: "update",
+      action: archiving ? "archive" : active === true ? "restore" : "update",
       targetType: "组织",
       targetId: org.id,
       targetLabel: org.name,
-      detail: briefDetail({ ...parsed.data }),
+      detail: briefDetail({
+        ...(name !== undefined && { name }),
+        ...(description !== undefined && { description }),
+        ...(active !== undefined && { active }),
+        archiveReason: active === true ? null : archiveReason ?? null,
+        ...(publicStats !== undefined && { publicStats }),
+      }),
     });
 
     return ok(org);

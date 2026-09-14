@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, issueTemplatePoints } from "@/lib/schedule";
@@ -36,7 +36,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       include: { schedule: true },
     });
     if (!request) return fail("申请不存在", 404);
-    if (!(await canManageOrg(auth.user, request.orgId))) return fail("无权操作该组织", 403);
+    const wr = await canWriteOrg(auth.user, request.orgId);
+    if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!request.active) return fail("已归档申请不可审核", 400);
     if (request.status !== "open") return fail("该申请已关闭", 400);
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canWriteOrg } from "@/lib/org";
 import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
@@ -52,7 +52,8 @@ export async function POST(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { orgId, orgUserId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
-    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    const wr = await canWriteOrg(auth.user, orgId);
+    if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     if (point === 0) return fail("积分变动不能为 0", 400);
 

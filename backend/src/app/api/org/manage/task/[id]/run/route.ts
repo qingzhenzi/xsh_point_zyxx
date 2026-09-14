@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { runTaskNow } from "@/lib/scheduler";
@@ -13,7 +13,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const { id } = await params;
     const task = await prisma.scheduledTask.findUnique({ where: { id } });
     if (!task) return fail("任务不存在", 404);
-    if (!(await canManageOrg(auth.user, task.orgId))) return fail("无权操作该组织", 403);
+    const wr = await canWriteOrg(auth.user, task.orgId);
+    if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!task.active) return fail("已归档任务不可执行", 400);
 
     const { run, nextRunAt } = await runTaskNow(id, { id: auth.user.id, name: auth.user.name });

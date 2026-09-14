@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canManageOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
@@ -33,7 +33,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const task = await prisma.scheduledTask.findUnique({ where: { id } });
     if (!task) return fail("任务不存在", 404);
-    if (!(await canManageOrg(auth.user, task.orgId))) return fail("无权操作该组织", 403);
+    const wr = await canWriteOrg(auth.user, task.orgId);
+    if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const triggerError = validateTaskTriggerAction(data);
     if (triggerError) return fail(triggerError, 400);

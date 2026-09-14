@@ -85,7 +85,7 @@ watch(
 /* 编辑组织 */
 const editVisible = ref(false);
 const editRef = ref<FormInstance>();
-const editForm = reactive({ name: "", description: "", active: true, publicStats: false });
+const editForm = reactive({ name: "", description: "", active: true, publicStats: false, archiveReason: "" });
 
 async function load() {
   loading.value = true;
@@ -120,6 +120,7 @@ function openEdit() {
   editForm.name = org.value.name;
   editForm.description = org.value.description ?? "";
   editForm.active = org.value.active;
+  editForm.archiveReason = "";
   editForm.publicStats = org.value.publicStats;
   editVisible.value = true;
 }
@@ -127,11 +128,17 @@ function openEdit() {
 async function saveEdit() {
   const valid = await editRef.value?.validate().catch(() => false);
   if (!valid) return;
+  // 归档（启用 → 停用）必须填原因
+  if (editForm.active === false && org.value?.active && !editForm.archiveReason.trim()) {
+    ElMessage.warning("归档必须填写归档原因");
+    return;
+  }
   try {
     org.value = await orgApi.update(orgId, {
       name: editForm.name.trim(),
       description: editForm.description.trim() || null,
       active: editForm.active,
+      ...(editForm.active === false && org.value?.active ? { archiveReason: editForm.archiveReason.trim() } : {}),
       publicStats: editForm.publicStats,
     });
     ElMessage.success("已保存");
@@ -168,7 +175,10 @@ onMounted(load);
           <div class="org-head-meta">
             <div class="org-head-name-row">
               <h2 class="org-head-name">{{ org.name }}</h2>
-              <el-tag :type="org.active ? 'success' : 'info'" effect="light">
+              <el-tooltip v-if="!org.active && org.archiveReason" :content="`归档原因：${org.archiveReason}`" placement="top">
+                <el-tag type="danger" effect="light">已归档</el-tag>
+              </el-tooltip>
+              <el-tag v-else :type="org.active ? 'success' : 'info'" effect="light">
                 {{ org.active ? "启用" : "停用" }}
               </el-tag>
               <el-tag v-if="org.publicStats" type="success" effect="plain">公示中</el-tag>
@@ -271,7 +281,17 @@ onMounted(load);
           <el-input v-model="editForm.description" type="textarea" :rows="3" maxlength="200" show-word-limit />
         </el-form-item>
         <el-form-item label="状态">
-          <el-switch v-model="editForm.active" active-text="启用" inactive-text="停用" />
+          <el-switch v-model="editForm.active" active-text="启用" inactive-text="归档" />
+          <div v-if="editForm.active === false" style="width: 100%; margin-top: 8px">
+            <el-input
+              v-model="editForm.archiveReason"
+              type="textarea"
+              :rows="2"
+              placeholder="归档原因（必填，≤100 字），归档后组织内所有写操作将被禁止"
+              maxlength="100"
+              show-word-limit
+            />
+          </div>
         </el-form-item>
         <el-form-item label="公示完整分析页">
           <div class="public-switch-box">

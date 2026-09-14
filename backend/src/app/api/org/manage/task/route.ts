@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canManageOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
@@ -45,7 +45,8 @@ export async function POST(req: Request) {
     const parsed = taskSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const data = parsed.data;
-    if (!(await canManageOrg(auth.user, data.orgId))) return fail("无权操作该组织", 403);
+    const wr = await canWriteOrg(auth.user, data.orgId);
+    if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const triggerError = validateTaskTriggerAction(data);
     if (triggerError) return fail(triggerError, 400);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage, type FormInstance } from "element-plus";
+import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import { Plus, Search, User, OfficeBuilding } from "@element-plus/icons-vue";
 import { orgApi, type Org } from "@/api";
 import { useAuthStore } from "@/stores/auth";
@@ -74,6 +74,76 @@ async function load() {
 
 function fmtDateTime(d: string) {
   return new Date(d).toLocaleString("zh-CN", { hour12: false });
+}
+
+/* ---------- 批量/单个 归档还原（全部组织页签） ---------- */
+const allSelection = ref<Org[]>([]);
+const archiveDialog = ref(false);
+const archiveFormRef = ref<FormInstance>();
+const archiveRules = {
+  archiveReason: [{ required: true, message: "请填写归档原因", trigger: "blur" }],
+};
+const archiveForm = reactive({ archiveReason: "" });
+
+async function doBatch(action: "archive" | "restore", reason?: string) {
+  const targets = allSelection.value.filter((o) => (action === "archive" ? o.active : !o.active));
+  if (!targets.length) {
+    ElMessage.warning(action === "archive" ? "请选择启用中的组织" : "请选择已归档的组织");
+    return;
+  }
+  try {
+    const res = await orgApi.batchOrgs({ ids: targets.map((o) => o.id), action, archiveReason: reason });
+    if (res.failed.length) ElMessage.error(`${res.succeeded} 个成功，${res.failed.length} 个失败`);
+    else ElMessage.success(`${action === "archive" ? "批量归档" : "批量还原"}完成，共 ${res.succeeded} 个`);
+    allSelection.value = [];
+    await loadAll();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
+/** 批量归档：弹原因对话框（必填 ≤100 字） */
+function batchArchive() {
+  if (!allSelection.value.filter((o) => o.active).length) {
+    ElMessage.warning("请先勾选要归档的启用中组织");
+    return;
+  }
+  archiveForm.archiveReason = "";
+  archiveDialog.value = true;
+}
+
+async function submitArchive() {
+  const valid = await archiveFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
+  archiveDialog.value = false;
+  doBatch("archive", archiveForm.archiveReason.trim());
+}
+
+/** 批量还原：确认后执行 */
+function batchRestore() {
+  if (!allSelection.value.filter((o) => !o.active).length) {
+    ElMessage.warning("请先勾选要还原的已归档组织");
+    return;
+  }
+  ElMessageBox.confirm(`确认还原选中的 ${allSelection.value.filter((o) => !o.active).length} 个组织？还原后可正常操作。`, "批量还原", {
+    type: "warning",
+    confirmButtonText: "还原",
+  })
+    .then(() => doBatch("restore"))
+    .catch(() => {});
+}
+
+/** 单个归档 */
+function archiveOne(row: Org) {
+  allSelection.value = [row];
+  archiveForm.archiveReason = "";
+  archiveDialog.value = true;
+}
+
+/** 单个还原 */
+function restoreOne(row: Org) {
+  allSelection.value = [row];
+  batchRestore();
 }
 
 function search() {
@@ -199,12 +269,16 @@ onMounted(load);
             <el-option label="仅启用" value="1" />
             <el-option label="仅停用" value="0" />
           </el-select>
+          <div style="flex: 1"></div>
+          <el-button type="danger" plain :disabled="!allSelection.length" @click="batchArchive">批量归档</el-button>
+          <el-button type="success" plain :disabled="!allSelection.length" @click="batchRestore">批量还原</el-button>
         </div>
       </div>
 
       <div class="page-card" v-loading="allLoading">
-        <el-table :data="allList" style="width: 100%">
-          <el-table-column label="组织名称" min-width="200">
+        <el-table :data="allList" style="width: 100%" @selection-change="allSelection = $event">
+          <el-table-column type="selection" width="45" />
+          <el-table-column label="组织名称" min-width="180">
             <template #default="{ row }">
               <el-link type="primary" @click="router.push(`/orgs/${row.id}`)">{{ row.name }}</el-link>
             </template>
@@ -218,9 +292,12 @@ onMounted(load);
           <el-table-column label="成员数" width="90" align="center">
             <template #default="{ row }">{{ row._count?.orgUsers ?? 0 }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="80" align="center">
+          <el-table-column label="状态" width="120" align="center">
             <template #default="{ row }">
-              <el-tag :type="row.active ? 'success' : 'info'" size="small">{{ row.active ? "启用" : "停用" }}</el-tag>
+              <el-tooltip v-if="!row.active && row.archiveReason" :content="`归档原因：${row.archiveReason}`" placement="top">
+                <el-tag type="danger" size="small">已归档</el-tag>
+              </el-tooltip>
+              <el-tag v-else :type="row.active ? 'success' : 'info'" size="small">{{ row.active ? "启用" : "停用" }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column label="公示" width="80" align="center">
@@ -232,9 +309,11 @@ onMounted(load);
           <el-table-column label="创建时间" width="170">
             <template #default="{ row }">{{ fmtDateTime(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="110" fixed="right">
+          <el-table-column label="操作" width="150" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="router.push(`/orgs/${row.id}`)">进入管理</el-button>
+              <el-button v-if="row.active" link type="danger" @click="archiveOne(row)">归档</el-button>
+              <el-button v-else link type="success" @click="restoreOne(row)">还原</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -263,6 +342,27 @@ onMounted(load);
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" @click="create">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 归档原因对话框（批量/单个共用） -->
+    <el-dialog v-model="archiveDialog" :title="`归档 ${allSelection.filter((o) => o.active).length} 个组织`" width="460px">
+      <el-form ref="archiveFormRef" :model="archiveForm" :rules="archiveRules" label-position="top" @submit.prevent="submitArchive">
+        <el-form-item label="归档原因" prop="archiveReason">
+          <el-input
+            v-model="archiveForm.archiveReason"
+            type="textarea"
+            :rows="3"
+            placeholder="必填，如：项目已结项停止使用（≤100 字）"
+            maxlength="100"
+            show-word-limit
+          />
+        </el-form-item>
+      </el-form>
+      <p class="archive-tip">归档后组织内所有写操作将被禁止（成员/积分/日程等），查看不受影响；还原后恢复正常。</p>
+      <template #footer>
+        <el-button @click="archiveDialog = false">取消</el-button>
+        <el-button type="danger" @click="submitArchive">确认归档</el-button>
       </template>
     </el-dialog>
   </div>
@@ -343,5 +443,11 @@ onMounted(load);
 .org-enter {
   color: var(--el-color-primary);
   font-weight: 500;
+}
+.archive-tip {
+  margin: 0;
+  color: #909399;
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 </style>

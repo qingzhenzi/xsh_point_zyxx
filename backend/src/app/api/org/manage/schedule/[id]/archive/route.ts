@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg } from "@/lib/org";
+import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator } from "@/lib/audit";
 
@@ -23,7 +23,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const schedule = await prisma.schedule.findUnique({ where: { id } });
     if (!schedule) return fail("日程不存在", 404);
-    if (!(await canManageOrg(auth.user, schedule.orgId))) return fail("无权操作该组织", 403);
+    const wr = await canWriteOrg(auth.user, schedule.orgId);
+    if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!active && !archiveReason) return fail("归档必须填写归档原因", 400);
 
     const updated = await prisma.schedule.update({

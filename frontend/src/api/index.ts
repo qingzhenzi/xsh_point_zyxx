@@ -82,6 +82,8 @@ export interface Org {
   description: string | null;
   ownerUserId: string;
   active: boolean;
+  /** 归档原因（归档时必填，还原时清除） */
+  archiveReason?: string | null;
   /** 是否公开完整分析页（公示） */
   publicStats: boolean;
   createdAt: string;
@@ -546,11 +548,18 @@ export const orgApi = {
   /** 全部组织（仅 superadmin；关键词/状态筛选，分页） */
   allOrgs: (params?: { keyword?: string; active?: "1" | "0"; page?: number; pageSize?: number }) =>
     request<Paged<Org>>({ method: "GET", url: "/org/all", params }),
+  /** 组织批量归档/还原（仅 superadmin）：逐个执行，返回成功数与失败明细 */
+  batchOrgs: (data: { ids: string[]; action: "archive" | "restore"; archiveReason?: string }) =>
+    request<{ total: number; succeeded: number; failed: { id: string; error: string }[] }>({
+      method: "POST",
+      url: "/org/all/batch",
+      data,
+    }),
   /** 组织详情（owner / superadmin / 组织成员可见，含统计） */
   detail: (id: string) => request<Org>({ method: "GET", url: "/org/info", params: { id } }),
   create: (name: string, description?: string) =>
     request<Org>({ method: "POST", url: "/org/info", data: { name, description } }),
-  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; publicStats?: boolean }) =>
+  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; archiveReason?: string; publicStats?: boolean }) =>
     request<Org>({ method: "PATCH", url: "/org/info", params: { id }, data }),
   /** 公示分析页（免登录，仅当组织开启 publicStats）；startDate/endDate 可选（不传 = 全部） */
   publicStats: (orgId: string, params?: { startDate?: string; endDate?: string }) =>
