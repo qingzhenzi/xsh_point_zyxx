@@ -1,0 +1,42 @@
+import { defineConfig, type Plugin } from "vite";
+import vue from "@vitejs/plugin-vue";
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * 构建后把 dist/sw.js 的 __SW_VERSION__ 占位符替换为构建时间戳：
+ * sw.js 内容变化 → 浏览器 byte-compare 发现更新 → 新 SW install/activate 并清理旧缓存
+ */
+function swVersion(): Plugin {
+  return {
+    name: "sw-version",
+    closeBundle() {
+      const p = path.resolve(__dirname, "dist/sw.js");
+      if (fs.existsSync(p)) {
+        fs.writeFileSync(
+          p,
+          fs.readFileSync(p, "utf8").replace("__SW_VERSION__", `v${Date.now().toString(36)}`)
+        );
+      }
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [vue(), swVersion()],
+  resolve: {
+    alias: {
+      // 与桌面端共享同一份核心源码（api/stores/utils 及其内部 @/ 引用一并解析过去）
+      "@": path.resolve(__dirname, "../frontend/src"),
+      // 移动端自身代码用 @app
+      "@app": path.resolve(__dirname, "src"),
+    },
+  },
+  server: {
+    port: 5174,
+    // 监听 0.0.0.0：同一局域网内手机可通过 http://<电脑IP>:5174 访问
+    host: true,
+    proxy: { "/api": "http://localhost:3000" },
+  },
+  build: { outDir: "dist" },
+});

@@ -1,0 +1,57 @@
+import { createRouter, createWebHistory } from "vue-router";
+import { useAuthStore } from "@/stores/auth";
+import { useOrgCtx } from "@app/stores/orgctx";
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: "/login", name: "login", component: () => import("@app/views/LoginView.vue"), meta: { public: true } },
+    {
+      path: "/",
+      component: () => import("@app/layouts/TabLayout.vue"),
+      children: [
+        { path: "", redirect: "/home" },
+        { path: "home", name: "home", component: () => import("@app/views/HomeView.vue") },
+        { path: "schedule", name: "schedule", component: () => import("@app/views/ScheduleView.vue") },
+        { path: "schedule/:id", name: "scheduleDetail", component: () => import("@app/views/ScheduleDetailView.vue") },
+        { path: "review", name: "review", component: () => import("@app/views/ReviewView.vue") },
+        { path: "quick-points", name: "quickPoints", component: () => import("@app/views/QuickPointsView.vue") },
+        { path: "org-logs", name: "orgLogs", component: () => import("@app/views/OrgLogsView.vue") },
+        { path: "analytics", name: "analytics", component: () => import("@app/views/AnalyticsView.vue") },
+        { path: "tasks", name: "tasks", component: () => import("@app/views/TasksView.vue") },
+        { path: "members", name: "members", component: () => import("@app/views/MembersView.vue") },
+        { path: "members/:id", name: "memberDetail", component: () => import("@app/views/MemberDetailView.vue") },
+        { path: "audit", name: "audit", component: () => import("@app/views/AuditView.vue") },
+        { path: "notices", name: "notices", component: () => import("@app/views/NoticesView.vue") },
+        { path: "points", name: "points", component: () => import("@app/views/PointsView.vue") },
+        { path: "profile", name: "profile", component: () => import("@app/views/ProfileView.vue") },
+        // ---- 管理端补全 ----
+        { path: "config", name: "config", component: () => import("@app/views/ConfigView.vue") },
+        { path: "schedule-manage", name: "scheduleManage", component: () => import("@app/views/ScheduleManageView.vue") },
+        { path: "archive", name: "archive", component: () => import("@app/views/ArchiveView.vue") },
+        { path: "orgusers", name: "orgusers", component: () => import("@app/views/OrgUsersView.vue") },
+        { path: "orgs", name: "orgs", component: () => import("@app/views/OrgsView.vue") },
+        { path: "system", name: "system", component: () => import("@app/views/SystemView.vue") },
+      ],
+    },
+    // ---- 免登录页 ----
+    { path: "/reset-password", name: "resetPassword", component: () => import("@app/views/ResetPasswordView.vue"), meta: { public: true } },
+    { path: "/public/org/:orgId", name: "publicStats", component: () => import("@app/views/PublicStatsView.vue"), meta: { public: true } },
+    { path: "/:pathMatch(.*)*", redirect: "/home" },
+  ],
+});
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore();
+  if (!auth.loaded) await auth.fetchInfo();
+  if (!to.meta.public && !auth.user) return { path: "/login", query: { redirect: to.fullPath } };
+  if (to.path === "/login" && auth.user) return { path: "/home" };
+  // 进入主框架前确保组织上下文就绪（失败静默：页面各自处理空态）
+  if (!to.meta.public && auth.user) {
+    const ctx = useOrgCtx();
+    await ctx.load().catch(() => {});
+  }
+  return true;
+});
+
+export default router;

@@ -43,6 +43,8 @@ function nextDayStart(d: Date): Date {
  */
 export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null {
   const tolerance = from.getTime() - 1000;
+  // 条件任务（member_created）：由“新成员加入”事件触发，不走时间调度
+  if (task.triggerType === "member_created") return null;
   if (task.triggerType === "once") {
     return task.onceAt && task.onceAt.getTime() > tolerance ? task.onceAt : null;
   }
@@ -96,7 +98,7 @@ export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null
 /** 执行一个任务（不写记录），返回结果与明细 */
 async function executeTask(
   task: {
-    id: string; orgId: string; name: string; actionType: string; targetType: string;
+    id: string; orgId: string; name: string; triggerType?: string | null; actionType: string; targetType: string;
     targetUserId?: string | null; targetGroupId?: string | null;
     title?: string | null; content?: string | null; timeSlotId?: string | null;
     /** 任务多时段（子表，创建日程时展开） */
@@ -108,16 +110,20 @@ async function executeTask(
   },
   scheduledAt: Date,
   /** 手动执行时传入触发用户；定时调度传空 → 流水操作人记为“系统” */
-  operator?: { id?: string | null; name?: string | null } | null
+  operator?: { id?: string | null; name?: string | null } | null,
+  /** 条件任务直传目标成员（如 member_created：新加入的成员），跳过目标解析 */
+  forceMemberIds?: string[]
 ): Promise<{ result: "success" | "error"; detail: Record<string, unknown> }> {
   try {
-    // 多目标池（成员+动态组混合）→ 成员列表 + 逐成员模板覆盖；空则回落旧单目标字段
-    const { orgMemberIds, overrides } = await resolveTaskTargets(task.orgId, {
-      targetType: task.targetType,
-      targetUserId: task.targetUserId,
-      targetGroupId: task.targetGroupId,
-      targets: task.targets as Parameters<typeof resolveTaskTargets>[1]["targets"],
-    });
+    // 条件任务直传目标；否则多目标池（成员+动态组混合）→ 成员列表 + 逐成员模板覆盖；空则回落旧单目标字段
+    const { orgMemberIds, overrides } = forceMemberIds?.length
+      ? { orgMemberIds: [...new Set(forceMemberIds)], overrides: {} }
+      : await resolveTaskTargets(task.orgId, {
+          targetType: task.targetType,
+          targetUserId: task.targetUserId,
+          targetGroupId: task.targetGroupId,
+          targets: task.targets as Parameters<typeof resolveTaskTargets>[1]["targets"],
+        });
     if (!orgMemberIds.length) return { result: "error", detail: { error: "目标成员为空（成员/组不存在或均已归档）" } };
 
     if (task.actionType === "schedule") {
@@ -163,7 +169,7 @@ async function executeTask(
             orgId: task.orgId,
             orgMemberId,
             templateId: tplId,
-            note: `定时任务：${task.name}`,
+            note: `${task.triggerType === "member_created" ? "条件任务" : "定时任务"}：${task.name}`,
             operator: operator ?? { id: null, name: "系统" },
           })
         );
@@ -237,6 +243,7 @@ export async function runTaskNow(taskId: string, operator?: { id?: string | null
     include: { slots: { select: { timeSlotId: true } }, targets: true },
   });
   if (!task) throw new Error("任务不存在");
+  if (task.triggerType === "member_created") throw new Error("条件任务由新成员加入事件自动触发，无固定目标，不可手动执行");
   const now = new Date();
   const { result, detail } = await executeTask({ ...task, slotIds: task.slots.map((s) => s.timeSlotId) }, now, operator);
   const next = computeNextRun(task, new Date(now.getTime() + 1000));
@@ -254,6 +261,54 @@ export async function runTaskNow(taskId: string, operator?: { id?: string | null
     prisma.scheduledTask.update({ where: { id: task.id }, data: { nextRunAt: next } }),
   ]);
   return { run, nextRunAt: next };
+}
+
+/**
+ * 条件任务触发：新成员加入时执行该组织内所有启用的 member_created 任务。
+ * 目标 = 本次新加入的成员；每个任务各写一条执行记录（scheduledAt = 实际触发时间）。
+ * 返回执行的任务数；单任务失败不影响其他任务，也不影响成员创建本身。
+ */
+export async function runMemberCreatedTasks(
+  orgId: string,
+  member: { id: string; name: string }
+): Promise<number> {
+  const tasks = await prisma.scheduledTask.findMany({
+    where: { orgId, active: true, triggerType: "member_created" },
+    include: { slots: { select: { timeSlotId: true } }, targets: true },
+  });
+  if (!tasks.length) return 0;
+  const now = new Date();
+  let ran = 0;
+  for (const task of tasks) {
+    ran++;
+    const { result, detail } = await executeTask(
+      { ...task, slotIds: task.slots.map((s) => s.timeSlotId) },
+      now,
+      null,
+      [member.id]
+    );
+    await prisma.scheduledTaskRun.create({
+      data: {
+        orgId,
+        taskId: task.id,
+        scheduledAt: now,
+        executedAt: new Date(),
+        result,
+        detail: { ...detail, trigger: "member_created", memberName: member.name } as Prisma.InputJsonValue,
+      },
+    });
+    await recordAudit({
+      ...SYSTEM_OPERATOR,
+      orgId,
+      scope: "task",
+      action: "system-run",
+      targetType: "定时任务",
+      targetId: task.id,
+      targetLabel: task.name,
+      detail: { trigger: "member_created", memberName: member.name, result },
+    });
+  }
+  return ran;
 }
 
 /** 启动进程内调度循环（instrumentation 调用；构建期/重复注册时跳过） */

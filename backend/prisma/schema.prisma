@@ -526,7 +526,7 @@ model ScheduledTask {
   id          String    @id @default(cuid())
   orgId       String    @map("org_id")
   name        String
-  /// once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年
+  /// once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 / member_created 条件：新成员加入时触发
   triggerType String    @map("trigger_type")
   /// 触发时刻 HH:MM（服务器本地时区；once 可空）
   runTime     String?   @map("run_time")

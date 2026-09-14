@@ -2,12 +2,12 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { validateScheduleRefs } from "@/lib/schedule";
 
-/** 定时任务创建/编辑共用 schema */
+/** 定时/条件任务创建/编辑共用 schema */
 export const taskSchema = z.object({
   orgId: z.string().min(1),
   name: z.string().trim().min(1, "请输入任务名称").max(50),
-  /** once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 */
-  triggerType: z.enum(["once", "daily", "weekly", "monthly", "yearly"]),
+  /** once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 / member_created 条件：新成员加入时 */
+  triggerType: z.enum(["once", "daily", "weekly", "monthly", "yearly", "member_created"]),
   /** 触发时刻 HH:MM（once 可空） */
   runTime: z.string().regex(/^\d{1,2}:\d{2}$/, "触发时刻格式为 HH:MM").nullish(),
   /** weekly：0=周日 … 6=周六 */
@@ -56,6 +56,12 @@ export type TaskInput = z.infer<typeof taskSchema>;
 
 /** 按触发类型/动作类型补全校验，返回错误文案或 null */
 export function validateTaskTriggerAction(data: TaskInput): string | null {
+  // 条件任务：新成员加入时触发，无时刻/星期等时间配置，目标 = 触发时新加入的成员
+  if (data.triggerType === "member_created") {
+    if (data.actionType === "schedule" && !data.title) return "请填写生成的日程标题";
+    if (data.actionType === "point" && !data.pointTemplateId) return "请选择积分模板";
+    return null;
+  }
   if (data.triggerType !== "once" && !data.runTime) return "请填写触发时刻";
   if (data.triggerType === "once") {
     if (!data.onceAt) return "请填写触发时间";
@@ -89,38 +95,41 @@ export function validateTaskTriggerAction(data: TaskInput): string | null {
 
 /** 校验任务目标与引用归属，返回错误文案或 null */
 export async function validateTaskRefs(orgId: string, data: TaskInput): Promise<string | null> {
-  if (data.targets?.length) {
-    const memberIds = data.targets.filter((t) => t.kind === "member" && t.orgMemberId).map((t) => t.orgMemberId!);
-    if (memberIds.length) {
-      const found = await prisma.orgMember.findMany({ where: { id: { in: memberIds }, orgId }, select: { id: true, active: true } });
-      if (found.length !== memberIds.length) return "目标成员不存在";
-      if (found.some((u) => !u.active)) return "目标成员已归档";
-    }
-    const groupIds = data.targets.filter((t) => t.kind === "group" && t.groupId).map((t) => t.groupId!);
-    if (groupIds.length) {
-      const found = await prisma.groupPreset.count({ where: { id: { in: groupIds }, orgId } });
-      if (found !== groupIds.length) return "目标组不存在";
-    }
-    // 逐目标模板覆盖校验
-    const workOv = [...new Set(data.targets.filter((t) => t.workTemplateId).map((t) => t.workTemplateId!))];
-    const pointOv = [...new Set(data.targets.flatMap((t) => [t.pointTemplateId, t.failPointTemplateId].filter(Boolean) as string[]))];
-    if (workOv.length) {
-      const cnt = await prisma.workTemplate.count({ where: { id: { in: workOv }, orgId } });
-      if (cnt !== workOv.length) return "覆盖工作模板不存在";
-    }
-    if (pointOv.length) {
-      const cnt = await prisma.pointTemplate.count({ where: { id: { in: pointOv }, orgId } });
-      if (cnt !== pointOv.length) return "覆盖积分模板不存在";
-    }
-  } else {
-    if (data.targetType === "user" && data.targetUserId) {
-      const u = await prisma.orgMember.findFirst({ where: { id: data.targetUserId, orgId } });
-      if (!u) return "目标成员不存在";
-      if (!u.active) return "目标成员已归档";
-    }
-    if (data.targetType === "group" && data.targetGroupId) {
-      const g = await prisma.groupPreset.findFirst({ where: { id: data.targetGroupId, orgId } });
-      if (!g) return "目标组不存在";
+  // 条件任务：目标 = 触发时新加入的成员，无需校验目标；时段/模板引用照常校验
+  if (data.triggerType !== "member_created") {
+    if (data.targets?.length) {
+      const memberIds = data.targets.filter((t) => t.kind === "member" && t.orgMemberId).map((t) => t.orgMemberId!);
+      if (memberIds.length) {
+        const found = await prisma.orgMember.findMany({ where: { id: { in: memberIds }, orgId }, select: { id: true, active: true } });
+        if (found.length !== memberIds.length) return "目标成员不存在";
+        if (found.some((u) => !u.active)) return "目标成员已归档";
+      }
+      const groupIds = data.targets.filter((t) => t.kind === "group" && t.groupId).map((t) => t.groupId!);
+      if (groupIds.length) {
+        const found = await prisma.groupPreset.count({ where: { id: { in: groupIds }, orgId } });
+        if (found !== groupIds.length) return "目标组不存在";
+      }
+      // 逐目标模板覆盖校验
+      const workOv = [...new Set(data.targets.filter((t) => t.workTemplateId).map((t) => t.workTemplateId!))];
+      const pointOv = [...new Set(data.targets.flatMap((t) => [t.pointTemplateId, t.failPointTemplateId].filter(Boolean) as string[]))];
+      if (workOv.length) {
+        const cnt = await prisma.workTemplate.count({ where: { id: { in: workOv }, orgId } });
+        if (cnt !== workOv.length) return "覆盖工作模板不存在";
+      }
+      if (pointOv.length) {
+        const cnt = await prisma.pointTemplate.count({ where: { id: { in: pointOv }, orgId } });
+        if (cnt !== pointOv.length) return "覆盖积分模板不存在";
+      }
+    } else {
+      if (data.targetType === "user" && data.targetUserId) {
+        const u = await prisma.orgMember.findFirst({ where: { id: data.targetUserId, orgId } });
+        if (!u) return "目标成员不存在";
+        if (!u.active) return "目标成员已归档";
+      }
+      if (data.targetType === "group" && data.targetGroupId) {
+        const g = await prisma.groupPreset.findFirst({ where: { id: data.targetGroupId, orgId } });
+        if (!g) return "目标组不存在";
+      }
     }
   }
   // 多时段校验（含单个 timeSlotId 兼容）
@@ -140,6 +149,33 @@ export async function validateTaskRefs(orgId: string, data: TaskInput): Promise<
 /** 由校验后的输入组装落库字段（触发无关字段置空）；多目标池时 targetType 存聚合值（user/group/mixed）供列表展示 */
 export function buildTaskData(data: TaskInput, orgId: string) {
   const onceAt = data.triggerType === "once" && data.onceAt ? new Date(data.onceAt) : null;
+  // 条件任务（member_created）：目标 = 触发时新加入的成员，落库占位（user + 空 id）供列表展示
+  if (data.triggerType === "member_created") {
+    return {
+      orgId,
+      name: data.name,
+      triggerType: data.triggerType,
+      runTime: null,
+      weekday: null,
+      dayOfMonth: null,
+      month: null,
+      onceAt: null,
+      actionType: data.actionType,
+      targetType: "user",
+      targetUserId: null,
+      targetGroupId: null,
+      title: data.actionType === "schedule" ? data.title ?? null : null,
+      content: data.actionType === "schedule" ? data.content ?? null : null,
+      timeSlotId:
+        data.actionType === "schedule"
+          ? ([...new Set([...(data.timeSlotIds ?? []), ...(data.timeSlotId ? [data.timeSlotId] : [])].filter(Boolean))][0] ?? null)
+          : null,
+      workTemplateId: data.actionType === "schedule" ? data.workTemplateId ?? null : null,
+      pointTemplateId: data.pointTemplateId ?? null,
+      failPointTemplateId: data.actionType === "schedule" ? data.failPointTemplateId ?? null : null,
+      expireHours: data.actionType === "schedule" ? data.expireHours ?? null : null,
+    };
+  }
   const useTargets = !!data.targets?.length;
   const hasMember = useTargets && data.targets!.some((t) => t.kind === "member");
   const hasGroup = useTargets && data.targets!.some((t) => t.kind === "group");

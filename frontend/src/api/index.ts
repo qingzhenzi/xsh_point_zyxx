@@ -257,6 +257,7 @@ export interface PointLog {
   snapshot?: PointLogSnapshot | null;
   createdAt: string;
   updatedAt: string;
+  orgMember?: { id: string; name: string } | null;
   orgUser?: { id: string; name: string };
   pointTemplate?: { id: string; name: string; point: number } | null;
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
@@ -425,7 +426,7 @@ export interface ScheduledTask {
   id: string;
   orgId: string;
   name: string;
-  triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly";
+  triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly" | "member_created";
   runTime: string | null;
   weekday: number | null;
   dayOfMonth: number | null;
@@ -477,7 +478,7 @@ export interface ScheduledTaskRun {
   scheduledAt: string;
   executedAt: string;
   result: "success" | "error";
-  detail: { action?: string; created?: number; issued?: number; total?: number; errors?: string[]; error?: string } | null;
+  detail: { action?: string; created?: number; issued?: number; total?: number; errors?: string[]; error?: string; trigger?: string; memberName?: string } | null;
   active: boolean;
   archiveReason: string | null;
   createdAt: string;
@@ -591,6 +592,12 @@ export interface AnalyzeResult {
 // ===== 组织 =====
 export const orgApi = {
   /** 我相关的组织（我是 owner 或成员） */
+  /** 当前用户在各组织的管理权限快照：owner/superadmin → perms=["*"]；组织用户 → 授权键数组 */
+  myPerms: () =>
+    request<{ superadmin: boolean; orgs: Record<string, { owner: boolean; perms: string[] }> }>({
+      method: "GET",
+      url: "/org/my/perms",
+    }),
   myOrgs: (params?: { page?: number; pageSize?: number }) =>
     request<Paged<Org>>({ method: "GET", url: "/org/info", params }),
   /** 全部组织（仅 superadmin；关键词/状态筛选，分页） */
@@ -667,6 +674,13 @@ export const orgApi = {
     userId?: string | null;
     active?: boolean;
   }) => request<OrgMember>({ method: "POST", url: "/org/manage/user", data }),
+  /** 批量添加成员（姓名用空格/换行分隔，后端再去重/跳重）；返回创建与跳过明细 */
+  createUsersBatch: (data: { orgId: string; names: string[]; description?: string; active?: boolean }) =>
+    request<{ created: { id: string; name: string }[]; skipped: { name: string; reason: string }[] }>({
+      method: "POST",
+      url: "/org/manage/user/batch",
+      data,
+    }),
   updateUser: (
     id: string,
     data: {
@@ -1137,7 +1151,7 @@ export interface TaskTargetInput {
 
 export interface TaskPayload {
   name: string;
-  triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly";
+  triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly" | "member_created";
   runTime?: string | null;
   weekday?: number | null;
   dayOfMonth?: number | null;

@@ -1,0 +1,324 @@
+<script setup lang="ts">
+/** 成员详情：余额/统计/发分/编辑/绑定/流水（含归档恢复） */
+import { computed, onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { showConfirmDialog, showToast } from "vant";
+import { orgApi, type PointTemplate, type PointLog } from "@/api";
+import { useOrgCtx } from "@app/stores/orgctx";
+
+const route = useRoute();
+const router = useRouter();
+const ctx = useOrgCtx();
+const memberId = route.params.id as string;
+
+/** stats.user 组装的轻量档案（单成员获取走 stats 接口） */
+interface MemberProfile { id: string; name: string; description: string | null; active: boolean; boundEmail: string | null }
+const member = ref<MemberProfile | null>(null);
+const stats = ref<Awaited<ReturnType<typeof orgApi.memberStats>> | null>(null);
+const loading = ref(true);
+const active = ref(true); // 流水已归档过滤
+
+async function load() {
+  loading.value = true;
+  try {
+    const s = await orgApi.memberStats(memberId);
+    stats.value = s;
+    member.value = {
+      id: s.user.id,
+      name: s.user.name,
+      description: s.user.description,
+      active: s.user.active,
+      boundEmail: s.user.boundEmail,
+    };
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+  } finally {
+    loading.value = false;
+  }
+}
+
+/* ---------- 发分 ---------- */
+const showIssue = ref(false);
+const templates = ref<PointTemplate[]>([]);
+const issueForm = ref({ tplId: "", point: undefined as number | undefined, note: "" });
+const issueSaving = ref(false);
+
+async function openIssue() {
+  if (!templates.value.length) {
+    try {
+      const d = await orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true });
+      templates.value = d.list;
+    } catch {
+      /* ignore */
+    }
+  }
+  issueForm.value = { tplId: "", point: undefined, note: "" };
+  showIssue.value = true;
+}
+
+const tplMeta = (id: string) => templates.value.find((t) => t.id === id);
+const needCustom = computed(() => {
+  const t = tplMeta(issueForm.value.tplId);
+  return !!t && (t.minPoint != null || t.maxPoint != null) && issueForm.value.point == null;
+});
+
+async function doIssue() {
+  const t = tplMeta(issueForm.value.tplId);
+  if (!t && !issueForm.value.point) return showToast("请选择模板或填写分值");
+  if (needCustom.value) return showToast("该模板为范围模板，需填写分值");
+  if (issueForm.value.point === 0) return showToast("分值不能为 0");
+  issueSaving.value = true;
+  try {
+    await orgApi.execPoint({
+      orgId: ctx.orgId!,
+      orgMemberId: memberId,
+      action: (issueForm.value.point ?? t!.point) > 0 ? "add" : "sub",
+      point: Math.abs(issueForm.value.point ?? t!.point),
+      note: issueForm.value.note.trim() || undefined,
+      pointTemplateId: issueForm.value.tplId || undefined,
+    });
+    navigator.vibrate?.(20);
+    showToast({ type: "success", message: "发放成功" });
+    showIssue.value = false;
+    load();
+    loadLogs(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "发放失败");
+  } finally {
+    issueSaving.value = false;
+  }
+}
+
+/* ---------- 编辑 / 归档 ---------- */
+const showEdit = ref(false);
+const editForm = ref({ name: "", description: "" });
+function openEdit() {
+  if (!member.value) return;
+  editForm.value = { name: member.value.name, description: member.value.description ?? "" };
+  showEdit.value = true;
+}
+async function saveEdit() {
+  if (!editForm.value.name.trim()) return showToast("请输入姓名");
+  try {
+    await orgApi.updateUser(memberId, {
+      orgId: ctx.orgId!,
+      name: editForm.value.name.trim(),
+      description: editForm.value.description.trim() || undefined,
+    });
+    showToast({ type: "success", message: "已保存" });
+    showEdit.value = false;
+    load();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  }
+}
+
+async function toggleArchive() {
+  if (!member.value) return;
+  const toActive = !member.value.active;
+  try {
+    await showConfirmDialog({ title: toActive ? "恢复成员" : "归档成员", message: toActive ? `恢复「${member.value.name}」？` : `归档「${member.value.name}」？` });
+  } catch {
+    return;
+  }
+  try {
+    await orgApi.updateUser(memberId, { orgId: ctx.orgId!, active: toActive, archiveReason: toActive ? undefined : "手动归档" });
+    showToast({ type: "success", message: toActive ? "已恢复" : "已归档" });
+    load();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
+/* ---------- 流水 ---------- */
+const logs = ref<PointLog[]>([]);
+const logPage = ref(1);
+const logLoading = ref(false);
+const logFinished = ref(false);
+
+async function loadLogs(reset = false) {
+  if (reset) {
+    logPage.value = 1;
+    logFinished.value = false;
+  }
+  logLoading.value = true;
+  try {
+    const d = await orgApi.listPointLogs(ctx.orgId!, {
+      page: logPage.value,
+      pageSize: 20,
+      orgMemberId: memberId,
+      active: active.value || undefined,
+    });
+    logs.value = reset ? d.list : [...logs.value, ...d.list];
+    if (logs.value.length >= d.total || d.list.length < 20) logFinished.value = true;
+    else logPage.value += 1;
+  } catch {
+    logFinished.value = true;
+  } finally {
+    logLoading.value = false;
+  }
+}
+
+async function archiveLog(id: string, cur: boolean) {
+  try {
+    await showConfirmDialog({ title: cur ? "归档流水" : "恢复流水", message: cur ? "归档后默认列表不显示" : "恢复到默认列表" });
+  } catch {
+    return;
+  }
+  try {
+    await orgApi.archivePointLog(id, !cur, cur ? "手动归档" : undefined);
+    showToast({ type: "success", message: cur ? "已归档" : "已恢复" });
+    loadLogs(true);
+    load();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
+onMounted(() => {
+  load();
+  loadLogs(true);
+});
+</script>
+
+<template>
+  <div>
+    <van-nav-bar title="成员详情" left-arrow fixed placeholder @click-left="router.back()">
+      <template #right>
+        <van-icon name="edit" size="18" @click="openEdit" />
+      </template>
+    </van-nav-bar>
+
+    <van-skeleton v-if="loading" title :row="4" class="pg-pad" />
+
+    <template v-else-if="member">
+      <!-- 基本信息 -->
+      <div class="m-card profile-card">
+        <div class="avatar" :class="{ inactive: !member.active }">{{ member.name.slice(0, 1) }}</div>
+        <div class="p-info">
+          <div class="p-name">{{ member.name }}<van-tag v-if="!member.active" type="default">已归档</van-tag></div>
+          <div class="p-desc">{{ member.description ?? "暂无描述" }}</div>
+          <div v-if="member.boundEmail" class="p-desc">绑定：{{ member.boundEmail }}</div>
+        </div>
+      </div>
+
+      <!-- 余额 -->
+      <div class="m-card balance-card">
+        <div class="bal-num" :class="{ neg: (stats?.balance ?? 0) < 0 }">{{ stats?.balance ?? 0 }}</div>
+        <div class="bal-label">当前积分</div>
+      </div>
+
+      <!-- 统计 -->
+      <div class="stat-grid">
+        <div class="stat-cell"><b>{{ stats?.summary.earned ?? 0 }}</b><span>累计获得</span></div>
+        <div class="stat-cell"><b>{{ stats?.summary.spent ?? 0 }}</b><span>累计扣除</span></div>
+        <div class="stat-cell"><b>{{ stats?.summary.logCount ?? 0 }}</b><span>流水数</span></div>
+        <div class="stat-cell"><b>{{ stats?.summary.activeDays ?? 0 }}</b><span>活跃天数</span></div>
+      </div>
+
+      <!-- 模板统计 -->
+      <div v-if="stats?.templateStats?.length" class="m-card">
+        <div class="sec-title">模板统计</div>
+        <div v-for="t in stats.templateStats" :key="t.id ?? 'none'" class="tpl-row">
+          <span class="tpl-name">{{ t.name }}</span>
+          <span class="tpl-count">{{ t.count }} 次</span>
+          <span class="tpl-sum" :class="{ minus: t.earned - t.spent < 0 }">{{ t.earned - t.spent > 0 ? "+" : "" }}{{ t.earned - t.spent }}</span>
+        </div>
+      </div>
+
+      <!-- 操作 -->
+      <div class="actions-row">
+        <van-button round type="primary" icon="plus" :disabled="!member.active" @click="openIssue">发分</van-button>
+        <van-button round :type="member.active ? 'danger' : 'success'" plain @click="toggleArchive">{{ member.active ? "归档成员" : "恢复成员" }}</van-button>
+      </div>
+
+      <!-- 流水 -->
+      <div class="sec-title log-title">积分流水</div>
+      <van-tabs v-model:active="active" @change="() => loadLogs(true)">
+        <van-tab :name="true" title="在用" />
+        <van-tab :name="false" title="已归档" />
+      </van-tabs>
+      <van-list v-model:loading="logLoading" :finished="logFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
+        <van-swipe-cell v-for="l in logs" :key="l.id">
+          <div class="log-row">
+            <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
+            <span class="log-note">{{ l.note || l.pointTemplate?.name || "积分变动" }}</span>
+            <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
+          </div>
+          <template #right>
+            <van-button square :type="l.active ? 'danger' : 'success'" :text="l.active ? '归档' : '恢复'" class="sq" @click="archiveLog(l.id, l.active)" />
+          </template>
+        </van-swipe-cell>
+        <van-empty v-if="logFinished && !logs.length" description="暂无流水" :image-size="60" />
+      </van-list>
+    </template>
+
+    <!-- 发分弹层 -->
+    <van-popup v-model:show="showIssue" position="bottom" round>
+      <div class="popup-title">发放积分 · {{ member?.name }}</div>
+      <van-cell-group inset>
+        <van-field label="模板">
+          <template #input>
+            <van-radio-group v-model="issueForm.tplId" direction="horizontal">
+              <van-radio name="">自定义</van-radio>
+              <van-radio v-for="t in templates" :key="t.id" :name="t.id">{{ t.name }}</van-radio>
+            </van-radio-group>
+          </template>
+        </van-field>
+        <van-field v-model.number="issueForm.point" label="分值" type="number" :placeholder="issueForm.tplId ? `默认 ${tplMeta(issueForm.tplId)?.point}` : '正=奖励 负=扣除'" />
+        <van-field v-model="issueForm.note" label="备注" placeholder="选填" maxlength="50" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showIssue = false">取消</van-button>
+        <van-button block round type="primary" :loading="issueSaving" @click="doIssue">确认发放</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 编辑弹层 -->
+    <van-popup v-model:show="showEdit" position="bottom" round>
+      <div class="popup-title">编辑成员</div>
+      <van-cell-group inset>
+        <van-field v-model="editForm.name" label="姓名" maxlength="20" />
+        <van-field v-model="editForm.description" label="描述" maxlength="50" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showEdit = false">取消</van-button>
+        <van-button block round type="primary" @click="saveEdit">保存</van-button>
+      </div>
+    </van-popup>
+  </div>
+</template>
+
+<style scoped>
+.profile-card { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.avatar { width: 52px; height: 52px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 22px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.avatar.inactive { background: #c8c9cc; }
+.p-info { flex: 1; min-width: 0; }
+.p-name { font-size: 17px; font-weight: 600; color: #323233; display: flex; gap: 8px; align-items: center; }
+.p-desc { font-size: 12px; color: #969799; margin-top: 3px; }
+.balance-card { text-align: center; padding: 18px; }
+.bal-num { font-size: 32px; font-weight: 700; color: #1989fa; }
+.bal-num.neg { color: #ee0a24; }
+.bal-label { font-size: 12px; color: #969799; margin-top: 2px; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 0 12px; }
+.stat-cell { background: #fff; border-radius: 10px; padding: 10px 4px; text-align: center; }
+.stat-cell b { display: block; font-size: 16px; color: #323233; }
+.stat-cell span { font-size: 11px; color: #969799; }
+.sec-title { font-size: 14px; font-weight: 600; color: #323233; padding: 14px 16px 8px; }
+.log-title { padding-top: 18px; }
+.tpl-row { display: flex; align-items: center; padding: 9px 16px; font-size: 13px; border-bottom: 1px solid #f7f8fa; }
+.tpl-name { flex: 1; color: #323233; }
+.tpl-count { color: #969799; margin-right: 12px; }
+.tpl-sum { font-weight: 600; color: #07c160; }
+.tpl-sum.minus { color: #ee0a24; }
+.actions-row { display: flex; gap: 12px; padding: 16px; }
+.actions-row .van-button { flex: 1; }
+.log-row { display: flex; align-items: center; gap: 10px; background: #fff; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; }
+.log-point { font-weight: 700; font-size: 16px; color: #07c160; min-width: 44px; }
+.log-point.minus { color: #ee0a24; }
+.log-note { flex: 1; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-time { font-size: 11px; color: #c8c9cc; }
+.sq { height: 100%; }
+.popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+</style>

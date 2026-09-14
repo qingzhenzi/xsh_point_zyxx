@@ -1,0 +1,206 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
+import { showToast } from "vant";
+import { useAuthStore } from "@/stores/auth";
+import { useOrgCtx } from "@app/stores/orgctx";
+import { myApi } from "@app/api/my";
+import { onMounted } from "vue";
+
+const router = useRouter();
+const auth = useAuthStore();
+const ctx = useOrgCtx();
+
+const summary = ref<Awaited<ReturnType<typeof myApi.summary>> | null>(null);
+const loading = ref(false);
+
+async function loadSummary() {
+  if (!ctx.orgId) return;
+  loading.value = true;
+  try {
+    summary.value = await myApi.summary(ctx.orgId);
+  } catch {
+    summary.value = null;
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(async () => {
+  await ctx.load().catch(() => {});
+  loadSummary();
+});
+
+const greeting = computed(() => {
+  const h = new Date().getHours();
+  if (h < 6) return "夜深了";
+  if (h < 12) return "早上好";
+  if (h < 14) return "中午好";
+  if (h < 18) return "下午好";
+  return "晚上好";
+});
+
+interface GridItem {
+  icon: string;
+  text: string;
+  to?: string;
+  show: boolean;
+}
+/** 基础区（所有成员可见） */
+const basicItems = computed<GridItem[]>(() => [
+  { icon: "calendar-o", text: "我的日程", to: "/schedule", show: true },
+  { icon: "gold-coin-o", text: "我的积分", to: "/points", show: true },
+  { icon: "edit", text: "提交申请", to: "/schedule", show: true },
+  { icon: "volume-o", text: "组织公告", to: "/notices", show: true },
+]);
+
+/** 管理区（按组织级 RBAC 权限渲染，后端仍会兑底校验） */
+const manageItems = computed<GridItem[]>(() => [
+  { icon: "records", text: "日程审核", to: "/review", show: ctx.perm("org.schedule.review") },
+  { icon: "balance-o", text: "快速发分", to: "/quick-points", show: ctx.perm("org.point.exec") },
+  { icon: "friends-o", text: "成员管理", to: "/members", show: ctx.perm("org.member.manage") || ctx.perm("org.member.export") },
+  { icon: "bill-o", text: "积分流水", to: "/org-logs", show: ctx.perm("org.point.log") },
+  { icon: "chart-trending-o", text: "流水分析", to: "/analytics", show: ctx.perm("org.stats.view") },
+  { icon: "tosend", text: "日程管理", to: "/schedule-manage", show: ctx.perm("org.schedule.manage") || ctx.perm("org.schedule.submit") },
+  { icon: "clock-o", text: "定时任务", to: "/tasks", show: ctx.perm("org.task.manage") },
+  { icon: "setting-o", text: "组织配置", to: "/config", show: ctx.perm("org.timeslot.manage") || ctx.perm("org.point.template") || ctx.perm("org.work.manage") || ctx.perm("org.group.manage") },
+  { icon: "shield-o", text: "操作审计", to: "/audit", show: ctx.perm("org.audit.view") },
+  { icon: "box", text: "归档数据", to: "/archive", show: ctx.canManage },
+  { icon: "manager", text: "组织用户", to: "/orgusers", show: ctx.canManage },
+  { icon: "apps-o", text: "组织管理", to: "/orgs", show: ctx.canManage },
+  { icon: "warning-o", text: "系统管理", to: "/system", show: auth.isSuperadmin },
+].filter((i) => i.show));
+
+function onTap(item: GridItem) {
+  if (item.to) router.push(item.to);
+}
+
+async function refresh() {
+  await ctx.load(true).catch(() => {});
+  await loadSummary();
+  navigator.vibrate?.(10);
+}
+</script>
+
+<template>
+  <div class="page">
+    <van-pull-refresh model-value="false" :disabled="false" @refresh="refresh">
+      <!-- 顶部问候 -->
+      <div class="m-card hero">
+        <div class="hero-row">
+          <div>
+            <div class="hello">{{ greeting }}，{{ auth.user?.name ?? "同学" }}</div>
+            <div class="org-name" @click="router.push('/profile')">
+              <van-icon name="shop-o" />
+              {{ ctx.org?.name ?? "未加入组织" }}
+              <van-icon name="arrow" />
+            </div>
+          </div>
+          <van-button size="small" round icon="replay" @click="refresh" />
+        </div>
+      </div>
+
+      <!-- 我的概要（成员视角） -->
+      <div v-if="summary" class="m-card stats">
+        <div class="stat">
+          <div class="stat-num">{{ summary.member.balance }}</div>
+          <div class="stat-label">当前余额</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num warn">{{ summary.member.pendingSchedules }}</div>
+          <div class="stat-label">待处理日程</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num">{{ summary.member.logCount }}</div>
+          <div class="stat-label">累计流水</div>
+        </div>
+      </div>
+
+      <!-- 基础入口 -->
+      <div class="m-card">
+        <van-grid :column-num="4" :border="false">
+          <van-grid-item v-for="item in basicItems" :key="item.text" @click="onTap(item)">
+            <van-icon :name="item.icon" size="26" color="#1989fa" />
+            <span class="grid-text">{{ item.text }}</span>
+          </van-grid-item>
+        </van-grid>
+      </div>
+
+      <!-- 管理入口（按权限） -->
+      <template v-if="manageItems.length">
+        <div class="sec-title">管理功能</div>
+        <div class="m-card">
+          <van-grid :column-num="4" :border="false">
+            <van-grid-item v-for="item in manageItems" :key="item.text" @click="onTap(item)">
+              <van-icon :name="item.icon" size="26" color="#1989fa" />
+              <span class="grid-text">{{ item.text }}</span>
+            </van-grid-item>
+          </van-grid>
+        </div>
+      </template>
+
+      <div class="foot-hint">功能与桌面端一致 · 移动端持续完善中</div>
+    </van-pull-refresh>
+  </div>
+</template>
+
+<style scoped>
+.hero {
+  background: linear-gradient(135deg, #1989fa, #3ea6ff);
+  color: #fff;
+}
+.hero-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.hello {
+  font-size: 20px;
+  font-weight: 600;
+}
+.org-name {
+  margin-top: 6px;
+  font-size: 13px;
+  opacity: 0.92;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.stats {
+  display: flex;
+  justify-content: space-around;
+  padding: 18px 8px;
+}
+.stat {
+  text-align: center;
+}
+.stat-num {
+  font-size: 26px;
+  font-weight: 700;
+  color: #1989fa;
+}
+.stat-num.warn {
+  color: #ee9c01;
+}
+.stat-label {
+  font-size: 12px;
+  color: #969799;
+  margin-top: 4px;
+}
+.sec-title {
+  font-size: 13px;
+  color: #969799;
+  padding: 14px 20px 6px;
+}
+.grid-text {
+  font-size: 12px;
+  margin-top: 6px;
+  color: #323233;
+}
+.foot-hint {
+  text-align: center;
+  font-size: 12px;
+  color: #c8c9cc;
+  padding: 16px 0;
+}
+</style>

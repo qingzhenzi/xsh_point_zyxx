@@ -1,0 +1,405 @@
+<script setup lang="ts">
+/** 组织配置：时段 / 积分模板 / 工作模板 / 分组（含组员管理）——对齐桌面 OrgConfig 四个 tab */
+import { onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
+import { showConfirmDialog, showToast } from "vant";
+import { orgApi, type GroupPreset, type PointTemplate, type TimeSlot, type WorkTemplate, type OrgMember } from "@/api";
+import { useOrgCtx } from "@app/stores/orgctx";
+
+const router = useRouter();
+const ctx = useOrgCtx();
+const tab = ref(0);
+
+/* ================= 通用 CRUD 状态 ================= */
+const active = ref(true); // true 未归档 / false 已归档
+const loading = ref(false);
+
+async function guard<T>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> {
+  loading.value = true;
+  try {
+    const r = await fn();
+    if (okMsg) showToast({ type: "success", message: okMsg });
+    return r;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+    return null;
+  } finally {
+    loading.value = false;
+  }
+}
+
+function switchActive(v: boolean) {
+  active.value = v;
+  Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]);
+}
+
+/* ================= 时段 ================= */
+const slots = ref<TimeSlot[]>([]);
+async function loadSlots() {
+  if (!ctx.orgId) return;
+  const d = await orgApi.listTimeSlots(ctx.orgId, { page: 1, pageSize: 100, active: active.value }).catch(() => null);
+  slots.value = d?.list ?? [];
+}
+const slotForm = ref<{ id?: string; name: string; startTime: string; endTime: string }>({ name: "", startTime: "", endTime: "" });
+const showSlot = ref(false);
+function openSlot(s?: TimeSlot) {
+  slotForm.value = s ? { id: s.id, name: s.name, startTime: s.startTime ?? "", endTime: s.endTime ?? "" } : { name: "", startTime: "", endTime: "" };
+  showSlot.value = true;
+}
+async function saveSlot() {
+  if (!slotForm.value.name.trim()) return showToast("请输入时段名称");
+  const data = { orgId: ctx.orgId!, name: slotForm.value.name.trim(), startTime: slotForm.value.startTime || null, endTime: slotForm.value.endTime || null };
+  const r = await guard(
+    () => (slotForm.value.id ? orgApi.updateTimeSlot(slotForm.value.id, data) : orgApi.createTimeSlot(data)),
+    slotForm.value.id ? "已保存" : "已创建"
+  );
+  if (r) {
+    showSlot.value = false;
+    loadSlots();
+  }
+}
+async function archiveSlot(s: TimeSlot) {
+  await guard(() => orgApi.updateTimeSlot(s.id, { orgId: ctx.orgId!, active: !s.active, archiveReason: s.active ? "手动归档" : undefined }), s.active ? "已归档" : "已恢复");
+  loadSlots();
+}
+
+/* ================= 积分模板 ================= */
+const tpls = ref<PointTemplate[]>([]);
+async function loadTpls() {
+  if (!ctx.orgId) return;
+  const d = await orgApi.listTemplates(ctx.orgId, { page: 1, pageSize: 100, active: active.value }).catch(() => null);
+  tpls.value = d?.list ?? [];
+}
+const tplForm = ref<{ id?: string; name: string; point: number | undefined; minPoint: number | undefined; maxPoint: number | undefined; description: string }>({ name: "", point: undefined, minPoint: undefined, maxPoint: undefined, description: "" });
+const showTpl = ref(false);
+function openTpl(t?: PointTemplate) {
+  tplForm.value = t
+    ? { id: t.id, name: t.name, point: t.point, minPoint: t.minPoint ?? undefined, maxPoint: t.maxPoint ?? undefined, description: t.description ?? "" }
+    : { name: "", point: undefined, minPoint: undefined, maxPoint: undefined, description: "" };
+  showTpl.value = true;
+}
+async function saveTpl() {
+  if (!tplForm.value.name.trim()) return showToast("请输入模板名称");
+  if (tplForm.value.point == null || tplForm.value.point === 0) return showToast("请输入默认分值（非 0）");
+  const hasRange = tplForm.value.minPoint != null || tplForm.value.maxPoint != null;
+  const data = {
+    orgId: ctx.orgId!,
+    name: tplForm.value.name.trim(),
+    point: tplForm.value.point,
+    ...(hasRange && { minPoint: tplForm.value.minPoint ?? null, maxPoint: tplForm.value.maxPoint ?? null }),
+    ...(tplForm.value.description.trim() && { description: tplForm.value.description.trim() }),
+  };
+  const r = await guard(
+    () => (tplForm.value.id ? orgApi.updateTemplate(tplForm.value.id, data) : orgApi.createTemplate(data)),
+    tplForm.value.id ? "已保存" : "已创建"
+  );
+  if (r) {
+    showTpl.value = false;
+    loadTpls();
+  }
+}
+async function archiveTpl(t: PointTemplate) {
+  await guard(() => orgApi.updateTemplate(t.id, { orgId: ctx.orgId!, active: !t.active, archiveReason: t.active ? "手动归档" : undefined }), t.active ? "已归档" : "已恢复");
+  loadTpls();
+}
+
+/* ================= 工作模板 ================= */
+const works = ref<WorkTemplate[]>([]);
+async function loadWorks() {
+  if (!ctx.orgId) return;
+  const d = await orgApi.listWorks(ctx.orgId, { page: 1, pageSize: 100, active: active.value }).catch(() => null);
+  works.value = d?.list ?? [];
+}
+const workForm = ref<{ id?: string; name: string; description: string }>({ name: "", description: "" });
+const showWork = ref(false);
+function openWork(w?: WorkTemplate) {
+  workForm.value = w ? { id: w.id, name: w.name, description: w.description ?? "" } : { name: "", description: "" };
+  showWork.value = true;
+}
+async function saveWork() {
+  if (!workForm.value.name.trim()) return showToast("请输入名称");
+  const data = { orgId: ctx.orgId!, name: workForm.value.name.trim(), ...(workForm.value.description.trim() && { description: workForm.value.description.trim() }) };
+  const r = await guard(
+    () => (workForm.value.id ? orgApi.updateWork(workForm.value.id, data) : orgApi.createWork(data)),
+    workForm.value.id ? "已保存" : "已创建"
+  );
+  if (r) {
+    showWork.value = false;
+    loadWorks();
+  }
+}
+async function archiveWork(w: WorkTemplate) {
+  await guard(() => orgApi.updateWork(w.id, { orgId: ctx.orgId!, active: !w.active, archiveReason: w.active ? "手动归档" : undefined }), w.active ? "已归档" : "已恢复");
+  loadWorks();
+}
+
+/* ================= 分组 + 组员 ================= */
+const groups = ref<GroupPreset[]>([]);
+async function loadGroups() {
+  if (!ctx.orgId) return;
+  const d = await orgApi.listGroups(ctx.orgId, { page: 1, pageSize: 100, active: active.value }).catch(() => null);
+  groups.value = d?.list ?? [];
+}
+const groupForm = ref<{ id?: string; name: string; description: string }>({ name: "", description: "" });
+const showGroup = ref(false);
+function openGroup(g?: GroupPreset) {
+  groupForm.value = g ? { id: g.id, name: g.name, description: g.description ?? "" } : { name: "", description: "" };
+  showGroup.value = true;
+}
+async function saveGroup() {
+  if (!groupForm.value.name.trim()) return showToast("请输入组名");
+  const data = { orgId: ctx.orgId!, name: groupForm.value.name.trim(), ...(groupForm.value.description.trim() && { description: groupForm.value.description.trim() }) };
+  const r = await guard(
+    () => (groupForm.value.id ? orgApi.updateGroup(groupForm.value.id, data) : orgApi.createGroup(data)),
+    groupForm.value.id ? "已保存" : "已创建"
+  );
+  if (r) {
+    showGroup.value = false;
+    loadGroups();
+  }
+}
+async function archiveGroup(g: GroupPreset) {
+  await guard(() => orgApi.updateGroup(g.id, { orgId: ctx.orgId!, active: !g.active, archiveReason: g.active ? "手动归档" : undefined }), g.active ? "已归档" : "已恢复");
+  loadGroups();
+}
+
+/* ---- 组员管理 ---- */
+const memberTarget = ref<GroupPreset | null>(null);
+const showGm = ref(false);
+const gmSearch = ref("");
+const gmCandidates = ref<OrgMember[]>([]);
+async function openGm(g: GroupPreset) {
+  memberTarget.value = g;
+  showGm.value = true;
+  gmSearch.value = "";
+  loadGmCandidates("");
+}
+async function loadGmCandidates(kw: string) {
+  const d = await orgApi.listUsers(ctx.orgId!, { page: 1, pageSize: 20, active: true, q: kw || undefined }).catch(() => null);
+  gmCandidates.value = d?.list ?? [];
+}
+let gmTimer: ReturnType<typeof setTimeout> | undefined;
+function onGmSearch() {
+  clearTimeout(gmTimer);
+  gmTimer = setTimeout(() => loadGmCandidates(gmSearch.value), 300);
+}
+async function addGm(m: OrgMember) {
+  if (!works.value.length) return showToast("请先创建工作模板");
+  // 默认用第一个工作模板，可在组员行上修改
+  const wtId = works.value[0].id;
+  const r = await guard(() => orgApi.addGroupMember(memberTarget.value!.id, m.id, wtId), `${m.name} 已加入（默认工作模板）`);
+  if (r) {
+    const d = await orgApi.listGroups(ctx.orgId!, { page: 1, pageSize: 100, active: active.value });
+    groups.value = d.list;
+    memberTarget.value = groups.value.find((x) => x.id === memberTarget.value!.id) ?? memberTarget.value;
+  }
+}
+async function removeGm(m: { id: string; orgMember?: { name: string } | null }) {
+  const r = await guard(() => orgApi.removeGroupMember(memberTarget.value!.id, m.id), "已移出");
+  if (r) {
+    const d = await orgApi.listGroups(ctx.orgId!, { page: 1, pageSize: 100, active: active.value });
+    groups.value = d.list;
+    memberTarget.value = groups.value.find((x) => x.id === memberTarget.value!.id) ?? memberTarget.value;
+  }
+}
+async function changeGmWork(m: { id: string; workTemplateId?: string | null }) {
+  // 循环切到下一个工作模板
+  const idx = works.value.findIndex((w) => w.id === m.workTemplateId);
+  const next = works.value[(idx + 1 + works.value.length) % works.value.length];
+  const r = await guard(() => orgApi.updateGroupMember(memberTarget.value!.id, m.id, { workTemplateId: next.id }), `已切到「${next.name}」`);
+  if (r) {
+    const d = await orgApi.listGroups(ctx.orgId!, { page: 1, pageSize: 100, active: active.value });
+    groups.value = d.list;
+    memberTarget.value = groups.value.find((x) => x.id === memberTarget.value!.id) ?? memberTarget.value;
+  }
+}
+
+onMounted(() => Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]));
+</script>
+
+<template>
+  <div>
+    <van-nav-bar title="组织配置" left-arrow fixed placeholder @click-left="router.back()" />
+    <div class="cfg-top">
+      <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="switchActive(active)" />
+    </div>
+    <van-tabs v-model:active="tab" sticky swipeable animated>
+      <!-- 时段 -->
+      <van-tab title="时段">
+        <div class="cfg-list">
+          <van-swipe-cell v-for="s in slots" :key="s.id">
+            <div class="m-card cfg-row" @click="openSlot(s)">
+              <div class="cfg-name">{{ s.name }}</div>
+              <div class="cfg-desc">{{ s.startTime || s.endTime ? `${s.startTime ?? "--:--"} ~ ${s.endTime ?? "--:--"}` : "未设置时间" }}</div>
+            </div>
+            <template #right>
+              <van-button square type="primary" text="编辑" class="sq" @click="openSlot(s)" />
+              <van-button square :type="s.active ? 'danger' : 'success'" :text="s.active ? '归档' : '恢复'" class="sq" @click="archiveSlot(s)" />
+            </template>
+          </van-swipe-cell>
+          <van-empty v-if="!slots.length" :description="active ? '暂无时段' : '暂无归档时段'" :image-size="60" />
+        </div>
+      </van-tab>
+
+      <!-- 积分模板 -->
+      <van-tab title="积分模板">
+        <div class="cfg-list">
+          <van-swipe-cell v-for="t in tpls" :key="t.id">
+            <div class="m-card cfg-row" @click="openTpl(t)">
+              <div class="cfg-name">{{ t.name }}<span class="cfg-point" :class="{ minus: t.point < 0 }">{{ t.point > 0 ? `+${t.point}` : t.point }}</span></div>
+              <div class="cfg-desc">
+                {{ t.minPoint != null || t.maxPoint != null ? `范围 ${t.minPoint ?? "-∞"}~${t.maxPoint ?? "+∞"}` : "固定分" }}
+                <template v-if="t.description"> · {{ t.description }}</template>
+              </div>
+            </div>
+            <template #right>
+              <van-button square type="primary" text="编辑" class="sq" @click="openTpl(t)" />
+              <van-button square :type="t.active ? 'danger' : 'success'" :text="t.active ? '归档' : '恢复'" class="sq" @click="archiveTpl(t)" />
+            </template>
+          </van-swipe-cell>
+          <van-empty v-if="!tpls.length" :description="active ? '暂无积分模板' : '暂无归档模板'" :image-size="60" />
+        </div>
+      </van-tab>
+
+      <!-- 工作模板 -->
+      <van-tab title="工作模板">
+        <div class="cfg-list">
+          <van-swipe-cell v-for="w in works" :key="w.id">
+            <div class="m-card cfg-row" @click="openWork(w)">
+              <div class="cfg-name">{{ w.name }}</div>
+              <div class="cfg-desc">{{ w.description ?? "—" }}</div>
+            </div>
+            <template #right>
+              <van-button square type="primary" text="编辑" class="sq" @click="openWork(w)" />
+              <van-button square :type="w.active ? 'danger' : 'success'" :text="w.active ? '归档' : '恢复'" class="sq" @click="archiveWork(w)" />
+            </template>
+          </van-swipe-cell>
+          <van-empty v-if="!works.length" :description="active ? '暂无工作模板' : '暂无归档模板'" :image-size="60" />
+        </div>
+      </van-tab>
+
+      <!-- 分组 -->
+      <van-tab title="分组">
+        <div class="cfg-list">
+          <van-swipe-cell v-for="g in groups" :key="g.id">
+            <div class="m-card cfg-row" @click="openGm(g)">
+              <div class="cfg-name">{{ g.name }}<van-tag plain type="warning" class="gm-count">{{ g.groupMembers?.length ?? 0 }} 人</van-tag></div>
+              <div class="cfg-desc">{{ g.description ?? "点卡片管理组员" }}</div>
+            </div>
+            <template #right>
+              <van-button square type="primary" text="编辑" class="sq" @click="openGroup(g)" />
+              <van-button square :type="g.active ? 'danger' : 'success'" :text="g.active ? '归档' : '恢复'" class="sq" @click="archiveGroup(g)" />
+            </template>
+          </van-swipe-cell>
+          <van-empty v-if="!groups.length" :description="active ? '暂无分组' : '暂无归档分组'" :image-size="60" />
+        </div>
+      </van-tab>
+    </van-tabs>
+
+    <!-- FAB 新增 -->
+    <van-floating-bubble axis="y" icon="plus" @click="tab === 0 ? openSlot() : tab === 1 ? openTpl() : tab === 2 ? openWork() : openGroup()" />
+
+    <!-- 时段表单 -->
+    <van-popup v-model:show="showSlot" position="bottom" round>
+      <div class="popup-title">{{ slotForm.id ? "编辑时段" : "新建时段" }}</div>
+      <van-cell-group inset>
+        <van-field v-model="slotForm.name" label="名称" placeholder="如：早自习" maxlength="30" />
+        <van-field v-model="slotForm.startTime" label="开始" placeholder="HH:MM（选填）" />
+        <van-field v-model="slotForm.endTime" label="结束" placeholder="HH:MM（选填）" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showSlot = false">取消</van-button>
+        <van-button block round type="primary" :loading="loading" @click="saveSlot">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 积分模板表单 -->
+    <van-popup v-model:show="showTpl" position="bottom" round>
+      <div class="popup-title">{{ tplForm.id ? "编辑积分模板" : "新建积分模板" }}</div>
+      <van-cell-group inset>
+        <van-field v-model="tplForm.name" label="名称" placeholder="如：课堂表现" maxlength="30" />
+        <van-field v-model.number="tplForm.point" label="默认分值" type="number" placeholder="正=奖励 负=扣分" />
+        <van-field v-model.number="tplForm.minPoint" label="下限" type="number" placeholder="选填，填后为范围模板" />
+        <van-field v-model.number="tplForm.maxPoint" label="上限" type="number" placeholder="选填" />
+        <van-field v-model="tplForm.description" label="说明" placeholder="选填" maxlength="100" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showTpl = false">取消</van-button>
+        <van-button block round type="primary" :loading="loading" @click="saveTpl">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 工作模板表单 -->
+    <van-popup v-model:show="showWork" position="bottom" round>
+      <div class="popup-title">{{ workForm.id ? "编辑工作模板" : "新建工作模板" }}</div>
+      <van-cell-group inset>
+        <van-field v-model="workForm.name" label="名称" placeholder="如：值日" maxlength="30" />
+        <van-field v-model="workForm.description" label="说明" placeholder="描述该工作内容" maxlength="100" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showWork = false">取消</van-button>
+        <van-button block round type="primary" :loading="loading" @click="saveWork">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 分组表单 -->
+    <van-popup v-model:show="showGroup" position="bottom" round>
+      <div class="popup-title">{{ groupForm.id ? "编辑分组" : "新建分组" }}</div>
+      <van-cell-group inset>
+        <van-field v-model="groupForm.name" label="组名" placeholder="如：第一组" maxlength="30" />
+        <van-field v-model="groupForm.description" label="说明" placeholder="选填" maxlength="100" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showGroup = false">取消</van-button>
+        <van-button block round type="primary" :loading="loading" @click="saveGroup">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 组员管理 -->
+    <van-popup :show="showGm" position="bottom" round :style="{ height: '75vh' }" @update:show="(v: boolean) => !v && (showGm = false)">
+      <div class="popup-title">组员管理 · {{ memberTarget?.name }}</div>
+      <!-- 组员列表 -->
+      <div class="gm-list">
+        <van-swipe-cell v-for="m in memberTarget?.groupMembers ?? []" :key="m.orgMemberId">
+          <div class="m-card gm-row" @click="changeGmWork(m)">
+            <span class="gm-name">{{ m.orgMember?.name ?? m.orgMemberId }}</span>
+            <van-tag plain type="primary">{{ works.find((w) => w.id === m.workTemplateId)?.name ?? "未设工作" }}</van-tag>
+            <span class="gm-tip">点击换工作模板</span>
+          </div>
+          <template #right>
+            <van-button square type="danger" text="移出" class="sq" @click="removeGm(m)" />
+          </template>
+        </van-swipe-cell>
+        <van-empty v-if="!memberTarget?.groupMembers?.length" description="暂无组员" :image-size="50" />
+      </div>
+      <!-- 添加组员 -->
+      <van-search v-model="gmSearch" placeholder="搜索成员加入" @update:model-value="onGmSearch" />
+      <div class="gm-cands">
+        <div v-for="m in gmCandidates" :key="m.id" class="gm-cand" @click="addGm(m)">
+          <van-icon name="plus" color="#1989fa" /> {{ m.name }}
+        </div>
+      </div>
+    </van-popup>
+  </div>
+</template>
+
+<style scoped>
+.cfg-top { display: flex; justify-content: flex-end; padding: 10px 16px 0; }
+.cfg-list { padding: 10px 0 80px; }
+.cfg-row { display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
+.cfg-name { font-size: 15px; color: #323233; font-weight: 500; display: flex; align-items: center; gap: 8px; }
+.cfg-point { font-weight: 700; color: #07c160; }
+.cfg-point.minus { color: #ee0a24; }
+.cfg-desc { font-size: 12px; color: #969799; }
+.gm-count { transform: scale(0.9); }
+.sq { height: 100%; }
+.popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.gm-list { max-height: 34vh; overflow-y: auto; }
+.gm-row { display: flex; align-items: center; gap: 10px; }
+.gm-name { flex: 1; font-size: 15px; color: #323233; }
+.gm-tip { font-size: 11px; color: #c8c9cc; }
+.gm-cands { max-height: 22vh; overflow-y: auto; }
+.gm-cand { padding: 10px 18px; font-size: 14px; color: #323233; display: flex; align-items: center; gap: 8px; }
+.gm-cand:active { background: #f2f3f5; }
+</style>

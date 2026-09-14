@@ -116,10 +116,15 @@ Schema 已做兼容设计（`DateTime`、`cuid()` 主键），切换只需两步
 | POST | `/api/org/info` | 创建组织 | 登录 |
 | PATCH | `/api/org/info?id=` | 更新组织 | owner |
 | GET | `/api/org/manage/user?orgId=` | 组织用户列表（分页 + `q` 搜索） | owner |
-| POST | `/api/org/manage/user` | 添加组织用户 | owner |
+| POST | `/api/org/manage/user` | 添加组织用户（触发 member_created 条件任务） | owner |
+| POST | `/api/org/manage/user/batch` | 批量添加组织成员（`names[]` 去重/跳重，上限 200/次） | owner |
 | PATCH | `/api/org/manage/user/:id` | 更新组织用户 | owner |
 | DELETE | `/api/org/manage/user/:id` | 删除组织用户 | owner |
 | GET | `/api/org/manage/user/export?orgId=` | 导出成员 + 积分余额 CSV | owner |
+
+> **批量添加请求体**：`{ orgId, names: string[], description?, active? }`（前端按空格/换行拆分后传入数组）。
+> 返回 `{ created, skipped }`：与组织内已有成员（含归档）同名或输入内重复的姓名自动跳过。
+> 每名新成员创建后自动触发组织内启用的 `member_created` 条件任务（见下）。
 
 ### 积分
 | 方法 | 路径 | 说明 | 权限 |
@@ -153,6 +158,19 @@ Schema 已做兼容设计（`DateTime`、`cuid()` 主键），切换只需两步
 |---|---|---|---|
 | GET/PUT | `/api/system/config` | 系统配置（邮件/altcha） | superadmin |
 | GET/PUT | `/api/system/cfg` | 公共配置（站点展示组织等） | 读公开 / 写 admin+ |
+
+### 定时/条件任务
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/api/org/manage/task` | 任务列表 / 创建 |
+| GET/PATCH | `/api/org/manage/task/:id` | 详情 / 编辑 |
+| PATCH | `/api/org/manage/task/:id/archive` | 归档/恢复 |
+| POST | `/api/org/manage/task/:id/run` | 手动立即执行（条件任务不可用） |
+| GET | `/api/org/manage/task/:id/runs` | 执行记录（分页） |
+
+> **触发类型**：`once`/`daily`/`weekly`/`monthly`/`yearly`（时间调度，进程内每 30s 巡检）；
+> `member_created`（条件任务：新成员加入时自动执行，目标 = 该新成员，无固定 `nextRunAt`，不支持手动执行）。
+> 动作：`schedule` 创建日程 / `point` 按模板发积分。
 
 ## 分页与筛选约定
 

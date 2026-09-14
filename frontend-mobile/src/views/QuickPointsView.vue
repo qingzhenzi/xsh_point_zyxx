@@ -1,0 +1,298 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
+import { showConfirmDialog, showToast } from "vant";
+import { orgApi, type OrgMember, type PointTemplate } from "@/api";
+import { useOrgCtx } from "@app/stores/orgctx";
+
+const router = useRouter();
+const ctx = useOrgCtx();
+
+/* ---------- 第一步：选成员（多选） ---------- */
+interface MemberItem {
+  id: string;
+  name: string;
+  description: string | null;
+}
+const members = ref<MemberItem[]>([]);
+const pickedIds = ref<string[]>([]);
+const memberLoading = ref(false);
+const memberFinished = ref(false);
+const memberPage = ref(1);
+const q = ref("");
+
+async function loadMembers(reset = false) {
+  if (!ctx.orgId) return;
+  if (reset) {
+    memberPage.value = 1;
+    memberFinished.value = false;
+  }
+  memberLoading.value = true;
+  try {
+    const data = await orgApi.listUsers(ctx.orgId, {
+      page: memberPage.value,
+      pageSize: 30,
+      active: true,
+      q: q.value || undefined,
+    });
+    const list: MemberItem[] = (data.list as unknown as OrgMember[]).map((m) => ({
+      id: m.id,
+      name: m.name,
+      description: m.description ?? null,
+    }));
+    members.value = reset ? list : [...members.value, ...list];
+    if (members.value.length >= data.total || list.length < 30) memberFinished.value = true;
+    else memberPage.value += 1;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载成员失败");
+    memberFinished.value = true;
+  } finally {
+    memberLoading.value = false;
+  }
+}
+
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+function onSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadMembers(true), 350);
+}
+
+function toggleMember(id: string) {
+  const i = pickedIds.value.indexOf(id);
+  if (i >= 0) pickedIds.value.splice(i, 1);
+  else pickedIds.value.push(id);
+  navigator.vibrate?.(8);
+}
+const pickedNames = computed(() => pickedIds.value.map((id) => members.value.find((m) => m.id === id)?.name ?? "?"));
+
+/* ---------- 第二步：选模板 ---------- */
+const templates = ref<PointTemplate[]>([]);
+const tplLoading = ref(false);
+const tplId = ref<string | null>(null); // null = 自定义分值
+const customPoint = ref<number | undefined>(undefined);
+
+const activeTpl = computed(() => templates.value.find((t) => t.id === tplId.value) ?? null);
+const isRangeTpl = computed(() => !!activeTpl.value && (activeTpl.value.minPoint != null || activeTpl.value.maxPoint != null));
+
+const pointValue = computed<number | null>(() => {
+  if (tplId.value == null) return customPoint.value ?? null;
+  return activeTpl.value?.point ?? null;
+});
+
+function pickTpl(id: string | null) {
+  tplId.value = id;
+  if (id) customPoint.value = undefined;
+}
+
+const STEP = [
+  { title: "选择成员", desc: "支持多选" },
+  { title: "选择模板", desc: "或自定义分值" },
+  { title: "确认发放", desc: "" },
+];
+const step = ref(0);
+
+async function loadTemplates() {
+  if (!ctx.orgId) return;
+  tplLoading.value = true;
+  try {
+    const data = await orgApi.listTemplates(ctx.orgId, { page: 1, pageSize: 100, active: true });
+    templates.value = data.list;
+  } catch {
+    templates.value = [];
+  } finally {
+    tplLoading.value = false;
+  }
+}
+
+onMounted(() => {
+  loadMembers(true);
+  loadTemplates();
+});
+
+/* ---------- 提交 ---------- */
+const submitting = ref(false);
+const note = ref("");
+
+async function doSubmit() {
+  if (!pointValue.value || pointValue.value === 0) return;
+  submitting.value = true;
+  const results = await Promise.allSettled(
+    pickedIds.value.map((mid) =>
+      orgApi.execPoint({
+        orgId: ctx.orgId!,
+        orgMemberId: mid,
+        point: pointValue.value!,
+        ...(tplId.value && { pointTemplateId: tplId.value }),
+        ...(note.value.trim() && { note: note.value.trim() }),
+        action: "add",
+      })
+    )
+  );
+  submitting.value = false;
+  const okCount = results.filter((r) => r.status === "fulfilled").length;
+  const fail = results.find((r) => r.status === "rejected");
+  if (okCount === pickedIds.value.length) {
+    navigator.vibrate?.(30);
+    showToast({ type: "success", message: `已为 ${okCount} 名成员${pointValue.value > 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value)} 分` });
+    // 重置流程
+    step.value = 0;
+    pickedIds.value = [];
+    note.value = "";
+    customPoint.value = undefined;
+    tplId.value = null;
+  } else {
+    const msg = fail && fail.status === "rejected" ? ((fail.reason as Error)?.message ?? "未知错误") : "未知错误";
+    showToast(`成功 ${okCount}/${pickedIds.value.length}，失败：${msg}`);
+  }
+}
+
+async function submit() {
+  if (!pickedIds.value.length) return showToast("请先选择成员");
+  if (pointValue.value == null || pointValue.value === 0) return showToast("请选择模板或填写分值");
+  if (isRangeTpl.value && customPoint.value == null) {
+    // 范围模板需要分值
+    return showToast("请填写发放分值");
+  }
+  try {
+    await showConfirmDialog({
+      title: pointValue.value > 0 ? "确认发分" : "确认扣分",
+      message: `将为 ${pickedNames.value.join("、")} ${pointValue.value > 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value)} 分${note.value.trim() ? `\n备注：${note.value.trim()}` : ""}`,
+    });
+    doSubmit();
+  } catch {
+    /* 取消 */
+  }
+}
+</script>
+
+<template>
+  <div>
+    <van-nav-bar title="快速发分" left-arrow fixed placeholder @click-left="router.back()" />
+
+    <van-steps :active="step" active-color="#1989fa">
+      <van-step v-for="s in STEP" :key="s.title">{{ s.title }}<br /><span class="step-desc">{{ s.desc }}</span></van-step>
+    </van-steps>
+
+    <!-- 第一步：成员 -->
+    <div v-if="step === 0" class="page">
+      <van-search v-model="q" placeholder="搜索成员姓名" @update:model-value="onSearch" />
+      <van-pull-refresh model-value="false">
+        <van-list v-model:loading="memberLoading" :finished="memberFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadMembers()">
+          <div
+            v-for="m in members"
+            :key="m.id"
+            class="m-card member-row"
+            :class="{ picked: pickedIds.includes(m.id) }"
+            @click="toggleMember(m.id)"
+          >
+            <div class="member-check">
+              <van-icon :name="pickedIds.includes(m.id) ? 'checked' : 'circle'" :color="pickedIds.includes(m.id) ? '#1989fa' : '#c8c9cc'" size="22" />
+            </div>
+            <div class="member-info">
+              <div class="member-name">{{ m.name }}</div>
+              <div v-if="m.description" class="member-desc">{{ m.description }}</div>
+            </div>
+          </div>
+          <van-empty v-if="memberFinished && !members.length" description="没有找到成员" />
+        </van-list>
+      </van-pull-refresh>
+      <div class="step-bar safe-bottom">
+        <span class="picked-count">已选 {{ pickedIds.length }} 人{{ pickedNames.length ? `：${pickedNames.join("、")}` : "" }}</span>
+        <van-button type="primary" round :disabled="!pickedIds.length" @click="step = 1">下一步</van-button>
+      </div>
+    </div>
+
+    <!-- 第二步：模板 -->
+    <div v-if="step === 1" class="page">
+      <div class="picked-bar">发给：{{ pickedNames.join("、") }}</div>
+
+      <div class="m-card tpl-card" :class="{ picked: tplId === null }" @click="pickTpl(null)">
+        <van-icon name="edit" size="20" color="#ee9c01" />
+        <div class="tpl-info">
+          <div class="tpl-name">自定义分值</div>
+          <div class="tpl-desc">不挂模板，直接发放</div>
+        </div>
+        <van-field v-if="tplId === null" v-model.number="customPoint" type="number" label="分值" placeholder="正数发放 / 负数扣除" class="tpl-point-input" />
+      </div>
+
+      <div
+        v-for="t in templates"
+        :key="t.id"
+        class="m-card tpl-card"
+        :class="{ picked: tplId === t.id }"
+        @click="pickTpl(t.id)"
+      >
+        <van-icon name="gold-coin-o" size="20" :color="t.point >= 0 ? '#07c160' : '#ee0a24'" />
+        <div class="tpl-info">
+          <div class="tpl-name">{{ t.name }}</div>
+          <div class="tpl-desc">
+            {{ t.minPoint != null || t.maxPoint != null ? `范围 ${t.minPoint ?? "-∞"} ~ ${t.maxPoint ?? "+∞"}` : `固定 ${t.point} 分` }}
+            <template v-if="t.description"> · {{ t.description }}</template>
+          </div>
+        </div>
+        <van-field
+          v-if="tplId === t.id && isRangeTpl"
+          v-model.number="customPoint"
+          type="number"
+          label="分值"
+          :placeholder="`默认 ${t.point}`"
+          class="tpl-point-input"
+        />
+        <span v-else class="tpl-point" :class="{ minus: t.point < 0 }">{{ t.point > 0 ? `+${t.point}` : t.point }}</span>
+      </div>
+
+      <van-field v-model="note" label="备注" placeholder="备注（选填，将记入流水）" class="note-field" />
+
+      <div class="step-bar safe-bottom">
+        <van-button round @click="step = 0">上一步</van-button>
+        <van-button type="primary" round @click="step = 2">下一步</van-button>
+      </div>
+    </div>
+
+    <!-- 第三步：确认 -->
+    <div v-if="step === 2" class="page">
+      <div class="m-card confirm-card">
+        <div class="confirm-row"><span class="confirm-label">成员</span><span>{{ pickedNames.join("、") }}（{{ pickedIds.length }} 人）</span></div>
+        <div class="confirm-row">
+          <span class="confirm-label">模板</span>
+          <span>{{ activeTpl ? activeTpl.name : "自定义分值" }}</span>
+        </div>
+        <div class="confirm-row">
+          <span class="confirm-label">分值</span>
+          <span class="confirm-point" :class="{ minus: (pointValue ?? 0) < 0 }">{{ (pointValue ?? 0) > 0 ? "+" : "" }}{{ pointValue }}</span>
+        </div>
+        <div v-if="note.trim()" class="confirm-row"><span class="confirm-label">备注</span><span>{{ note }}</span></div>
+      </div>
+      <div class="step-bar safe-bottom">
+        <van-button round @click="step = 1">上一步</van-button>
+        <van-button type="primary" round :loading="submitting" @click="submit">确认{{ (pointValue ?? 0) > 0 ? "发放" : "扣除" }}</van-button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.step-desc { font-size: 11px; font-weight: 400; }
+.member-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.member-row.picked { border: 1px solid #1989fa; background: #f0f8ff; }
+.member-name { font-size: 15px; color: #323233; font-weight: 500; }
+.member-desc { font-size: 12px; color: #969799; margin-top: 2px; }
+.picked-count { font-size: 12px; color: #646566; flex: 1; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + var(--safe-bottom)); display: flex; align-items: center; justify-content: flex-end; gap: 10px; z-index: 5; background: rgba(255,255,255,0.9); backdrop-filter: blur(6px); border-radius: 24px; padding: 8px 14px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); }
+.picked-bar { font-size: 12px; color: #1989fa; background: #f0f8ff; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+.tpl-card { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.tpl-card.picked { border: 1px solid #1989fa; background: #f0f8ff; }
+.tpl-info { flex: 1; min-width: 0; }
+.tpl-name { font-size: 15px; color: #323233; font-weight: 500; }
+.tpl-desc { font-size: 12px; color: #969799; margin-top: 2px; }
+.tpl-point { font-size: 18px; font-weight: 700; color: #07c160; }
+.tpl-point.minus { color: #ee0a24; }
+.tpl-point-input { flex: none; width: 150px; padding: 4px 0; }
+.note-field { margin-top: 12px; border-radius: 10px; background: #fff; }
+.confirm-card { padding: 16px; }
+.confirm-row { display: flex; gap: 12px; padding: 8px 0; font-size: 14px; color: #323233; align-items: baseline; }
+.confirm-row + .confirm-row { border-top: 1px dashed #f2f3f5; }
+.confirm-label { flex: none; width: 42px; font-size: 12px; color: #969799; }
+.confirm-point { font-size: 22px; font-weight: 700; color: #07c160; }
+.confirm-point.minus { color: #ee0a24; }
+</style>

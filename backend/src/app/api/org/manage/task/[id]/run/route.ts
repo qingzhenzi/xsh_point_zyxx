@@ -16,6 +16,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const wr = await canWriteOrg(auth.user, task.orgId, "org.task.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!task.active) return fail("已归档任务不可执行", 400);
+    if (task.triggerType === "member_created") return fail("条件任务由新成员加入事件自动触发，无固定目标，不可手动执行", 400);
 
     const { run, nextRunAt } = await runTaskNow(id, { id: auth.user.id, name: auth.user.name });
     await recordAudit({

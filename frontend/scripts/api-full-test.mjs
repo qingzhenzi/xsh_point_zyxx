@@ -920,6 +920,14 @@ console.log("\n── 日程系统 ──");
   const ssAfter = (await ad("GET", `/org/manage/schedule/${ssSch.id}`)).json.data;
   ok("单时段审核 → 直接置 done + 发奖", ssRev.json?.ok === true && ssAfter.status === "done" && (await balOf()) === ssBal + 5, JSON.stringify(ssRev.json?.error));
 
+  // 移动端成员接口（/api/org/my/**）：自身档案/余额/流水，权限隔离
+  const mySum = await us("GET", `/org/my?orgId=${sid}`);
+  ok("成员端我的概要（余额与流水聚合一致）", mySum.json?.ok === true && mySum.json.data.member.name === "乙" && mySum.json.data.member.balance === (await balOf()) && mySum.json.data.member.logCount > 0, JSON.stringify(mySum.json?.data?.member));
+  const myLogs = await us("GET", `/org/my/point-logs?orgId=${sid}&pageSize=5`);
+  ok("成员端个人流水（分页+模板快照）", myLogs.json?.ok === true && myLogs.json.data.total > 0 && typeof myLogs.json.data.list[0]?.point === "number", JSON.stringify(myLogs.json?.error));
+  const myForeign = await ad("GET", `/org/my?orgId=${sid}`);
+  ok("非成员查我的概要 → 404", myForeign.status === 404, `status=${myForeign.status}`);
+
   // 归档页接口（管理端归档视图）
   const reqArchView = await ad("GET", `/org/manage/schedule/request?orgId=${sid}&active=false&status=all`);
   ok("归档申请视图接口", reqArchView.json?.ok === true);

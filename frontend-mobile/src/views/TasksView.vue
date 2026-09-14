@@ -1,0 +1,419 @@
+<script setup lang="ts">
+/** 定时任务管理：创建/编辑/立即执行/归档恢复/执行记录（对齐桌面 OrgScheduleTasks） */
+import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
+import { showConfirmDialog, showToast } from "vant";
+import { orgApi, type ScheduledTask, type ScheduledTaskRun, type TimeSlot, type PointTemplate, type WorkTemplate, type TaskTargetInput } from "@/api";
+import { useOrgCtx } from "@app/stores/orgctx";
+import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
+
+const router = useRouter();
+const ctx = useOrgCtx();
+
+const list = ref<ScheduledTask[]>([]);
+const page = ref(1);
+const loading = ref(false);
+const finished = ref(false);
+const refreshing = ref(false);
+const active = ref(true);
+
+async function loadPage(reset = false) {
+  if (!ctx.orgId) return;
+  if (reset) {
+    page.value = 1;
+    finished.value = false;
+  }
+  loading.value = true;
+  try {
+    const d = await orgApi.task.list(ctx.orgId, { page: page.value, pageSize: 20, active: active.value ? "true" : "false" });
+    list.value = reset ? d.list : [...list.value, ...d.list];
+    if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
+    else page.value += 1;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+    finished.value = true;
+  } finally {
+    loading.value = false;
+  }
+}
+
+const slots = ref<TimeSlot[]>([]);
+const templates = ref<PointTemplate[]>([]);
+const works = ref<WorkTemplate[]>([]);
+async function loadBase() {
+  const [s, t, w] = await Promise.all([
+    orgApi.listTimeSlots(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as TimeSlot[] })),
+    orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as PointTemplate[] })),
+    orgApi.listWorks(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as WorkTemplate[] })),
+  ]);
+  slots.value = s.list;
+  templates.value = t.list;
+  works.value = w.list;
+}
+
+const TRIGGER_TEXT: Record<string, string> = { once: "单次", daily: "每天", weekly: "每周", monthly: "每月", yearly: "每年", member_created: "新成员加入时" };
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function triggerDesc(t: ScheduledTask) {
+  if (t.triggerType === "once") return t.onceAt ? new Date(t.onceAt).toLocaleString() : "未设置";
+  if (t.triggerType === "daily") return `每天 ${t.runTime ?? "--:--"}`;
+  if (t.triggerType === "weekly") return `每${WEEKDAYS[t.weekday ?? 0]} ${t.runTime ?? "--:--"}`;
+  if (t.triggerType === "monthly") return `每月 ${t.dayOfMonth ?? "?"} 日 ${t.runTime ?? "--:--"}`;
+  if (t.triggerType === "yearly") return `每年 ${t.month ?? "?"} 月 ${t.dayOfMonth ?? "?"} 日 ${t.runTime ?? "--:--"}`;
+  return "新成员加入时自动执行";
+}
+
+function targetDesc(t: ScheduledTask) {
+  if (t.targets?.length) {
+    return t.targets
+      .map((x) => (x.kind === "member" ? (x.orgMember?.name ?? "成员") : `${x.group?.name ?? "组"}（动态）`))
+      .slice(0, 4)
+      .join("、") + (t.targets.length > 4 ? ` 等 ${t.targets.length} 个` : "");
+  }
+  if (t.targetType === "all") return "全部成员";
+  if (t.targetType === "group") return t.targetGroup?.name ?? "分组";
+  return t.targetUser?.name ?? "单个成员";
+}
+
+/* ---------- 创建/编辑表单 ---------- */
+const showForm = ref(false);
+const saving = ref(false);
+const editingTask = ref<ScheduledTask | null>(null);
+const form = ref({
+  name: "",
+  triggerType: "daily" as ScheduledTask["triggerType"],
+  runTime: "08:00",
+  weekday: 1,
+  dayOfMonth: 1,
+  month: 1,
+  onceAt: "",
+  actionType: "schedule" as "schedule" | "point",
+  pool: [] as PoolItem[],
+  title: "",
+  content: "",
+  slotIds: [] as string[],
+  workTemplateId: "",
+  pointTemplateId: "",
+  failPointTemplateId: "",
+  expireHours: undefined as number | undefined,
+});
+
+function openCreate() {
+  editingTask.value = null;
+  form.value = { name: "", triggerType: "daily", runTime: "08:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "", actionType: "schedule", pool: [], title: "", content: "", slotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined };
+  showForm.value = true;
+}
+
+function openEdit(t: ScheduledTask) {
+  editingTask.value = t;
+  form.value = {
+    name: t.name,
+    triggerType: t.triggerType,
+    runTime: t.runTime ?? "08:00",
+    weekday: t.weekday ?? 1,
+    dayOfMonth: t.dayOfMonth ?? 1,
+    month: t.month ?? 1,
+    onceAt: t.onceAt ? t.onceAt.slice(0, 16) : "",
+    actionType: t.actionType,
+    pool: (t.targets ?? []).map<TargetPoolItem>((x) =>
+      x.kind === "member"
+        ? { key: `member:${x.orgMemberId}`, kind: "member", orgMemberId: x.orgMemberId, name: x.orgMember?.name ?? "成员", overrides: { workTemplateId: x.workTemplateId ?? "", pointTemplateId: x.pointTemplateId ?? "", failPointTemplateId: x.failPointTemplateId ?? "" } }
+        : { key: `group:${x.groupId}`, kind: "group", groupId: x.groupId, name: x.group?.name ?? "分组", overrides: { workTemplateId: x.workTemplateId ?? "", pointTemplateId: x.pointTemplateId ?? "", failPointTemplateId: x.failPointTemplateId ?? "" } }
+    ),
+    title: t.title ?? "",
+    content: t.content ?? "",
+    slotIds: t.slots?.map((s) => s.timeSlotId) ?? (t.timeSlotId ? [t.timeSlotId] : []),
+    workTemplateId: t.workTemplateId ?? "",
+    pointTemplateId: t.pointTemplateId ?? "",
+    failPointTemplateId: t.failPointTemplateId ?? "",
+    expireHours: t.expireHours ?? undefined,
+  };
+  showForm.value = true;
+}
+type TargetPoolItem = PoolItem;
+
+const tplName = (id: string) => templates.value.find((t) => t.id === id)?.name ?? "";
+const workName = (id: string) => works.value.find((w) => w.id === id)?.name ?? "";
+const pickField = ref<"" | "workTemplateId" | "pointTemplateId" | "failPointTemplateId">("");
+const pickOptions = computed(() => {
+  if (pickField.value === "workTemplateId") return works.value.map((w) => ({ id: w.id, name: w.name }));
+  return templates.value.map((t) => ({ id: t.id, name: t.name }));
+});
+function setTemplate(id: string) {
+  if (pickField.value) form.value = { ...form.value, [pickField.value]: id };
+  pickField.value = "";
+}
+
+function buildPayload() {
+  const f = form.value;
+  const targets: TaskTargetInput[] = f.pool.map((p) => ({
+    kind: p.kind,
+    orgMemberId: p.orgMemberId ?? undefined,
+    groupId: p.groupId ?? undefined,
+    ...(p.overrides && Object.values(p.overrides).some((v) => v) && {
+      workTemplateId: p.overrides.workTemplateId || null,
+      pointTemplateId: p.overrides.pointTemplateId || null,
+      failPointTemplateId: p.overrides.failPointTemplateId || null,
+    }),
+  }));
+  const base = {
+    name: f.name.trim(),
+    triggerType: f.triggerType,
+    runTime: ["daily", "weekly", "monthly", "yearly"].includes(f.triggerType) ? f.runTime : null,
+    weekday: f.triggerType === "weekly" ? f.weekday : null,
+    dayOfMonth: ["monthly", "yearly"].includes(f.triggerType) ? f.dayOfMonth : null,
+    month: f.triggerType === "yearly" ? f.month : null,
+    onceAt: f.triggerType === "once" ? new Date(f.onceAt).toISOString() : null,
+    actionType: f.actionType,
+    ...(targets.length ? { targets } : {}),
+    ...(f.actionType === "schedule" && {
+      title: f.title.trim() || f.name.trim(),
+      content: f.content.trim() || null,
+      timeSlotIds: f.slotIds,
+      expireHours: f.expireHours ?? null,
+    }),
+    workTemplateId: f.workTemplateId || null,
+    pointTemplateId: f.pointTemplateId || null,
+    failPointTemplateId: f.failPointTemplateId || null,
+  };
+  return base;
+}
+
+async function saveForm() {
+  const f = form.value;
+  if (!f.name.trim()) return showToast("请输入任务名称");
+  if (f.triggerType === "once" && !f.onceAt) return showToast("请设置执行时间");
+  if (f.actionType === "schedule") {
+    if (!f.slotIds.length) return showToast("日程任务需至少选择一个时段");
+    if (!f.pool.length) return showToast("请选择目标");
+  }
+  saving.value = true;
+  try {
+    if (editingTask.value) await orgApi.task.update(editingTask.value.id, buildPayload());
+    else await orgApi.task.create({ orgId: ctx.orgId!, ...buildPayload() });
+    navigator.vibrate?.(20);
+    showToast({ type: "success", message: editingTask.value ? "已保存" : "已创建" });
+    showForm.value = false;
+    loadPage(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    saving.value = false;
+  }
+}
+
+/* ---------- 立即执行 / 归档 ---------- */
+async function runNow(t: ScheduledTask) {
+  try {
+    await showConfirmDialog({ title: "立即执行", message: `手动执行「${t.name}」？将按规则立即创建日程/发放积分` });
+  } catch {
+    return;
+  }
+  try {
+    await orgApi.task.runNow(t.id);
+    navigator.vibrate?.(20);
+    showToast({ type: "success", message: "已触发执行" });
+    loadPage(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "执行失败");
+  }
+}
+
+async function archiveTask(t: ScheduledTask) {
+  try {
+    await showConfirmDialog({ title: t.active ? "归档任务" : "恢复任务", message: t.active ? `归档「${t.name}」后不再自动执行` : `恢复「${t.name}」自动执行？` });
+  } catch {
+    return;
+  }
+  try {
+    await orgApi.task.archive(t.id, !t.active, t.active ? "手动归档" : undefined);
+    showToast({ type: "success", message: t.active ? "已归档" : "已恢复" });
+    loadPage(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
+/* ---------- 执行记录 ---------- */
+const runsTarget = ref<ScheduledTask | null>(null);
+const runs = ref<ScheduledTaskRun[]>([]);
+const runsLoading = ref(false);
+async function openRuns(t: ScheduledTask) {
+  runsTarget.value = t;
+  runs.value = [];
+  runsLoading.value = true;
+  try {
+    const d = await orgApi.task.runs(t.id, { page: 1, pageSize: 30 });
+    runs.value = d.list;
+  } catch {
+    /* ignore */
+  } finally {
+    runsLoading.value = false;
+  }
+}
+
+onMounted(async () => {
+  await loadBase();
+  loadPage(true);
+});
+</script>
+
+<template>
+  <div>
+    <van-nav-bar title="定时任务" left-arrow fixed placeholder @click-left="router.back()" />
+    <div class="switch-row">
+      <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage(true)" />
+    </div>
+
+    <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); loadPage(true); }">
+      <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
+        <van-swipe-cell v-for="t in list" :key="t.id">
+          <div class="m-card task-row" @click="openRuns(t)">
+            <div class="t-top">
+              <span class="t-name">{{ t.name }}</span>
+              <van-tag plain :type="t.actionType === 'schedule' ? 'primary' : 'success'">{{ t.actionType === "schedule" ? "生成日程" : "发积分" }}</van-tag>
+              <van-tag v-if="!t.active" type="default">已归档</van-tag>
+            </div>
+            <div class="t-meta">
+              <span>{{ TRIGGER_TEXT[t.triggerType] }} · {{ triggerDesc(t) }}</span>
+            </div>
+            <div class="t-meta">目标：{{ targetDesc(t) }}</div>
+            <div v-if="t.nextRunAt && t.active" class="t-next">下次执行：{{ new Date(t.nextRunAt).toLocaleString() }}</div>
+          </div>
+          <template #right>
+            <van-button square type="primary" text="编辑" class="sq" @click="openEdit(t)" />
+            <van-button square type="warning" text="执行" class="sq" @click="runNow(t)" />
+            <van-button square :type="t.active ? 'danger' : 'success'" :text="t.active ? '归档' : '恢复'" class="sq" @click="archiveTask(t)" />
+          </template>
+        </van-swipe-cell>
+        <van-empty v-if="finished && !list.length" :description="active ? '暂无定时任务' : '暂无归档任务'" />
+      </van-list>
+    </van-pull-refresh>
+
+    <van-floating-bubble axis="y" icon="plus" @click="openCreate" />
+
+    <!-- 创建/编辑 -->
+    <van-popup v-model:show="showForm" position="bottom" round :style="{ height: '94vh' }">
+      <div class="popup-title">{{ editingTask ? "编辑任务" : "新建任务" }}</div>
+      <div class="form-scroll">
+        <van-cell-group inset>
+          <van-field v-model="form.name" label="任务名称" maxlength="30" placeholder="如：每日早自习检查" />
+        </van-cell-group>
+
+        <div class="form-sec">触发规则</div>
+        <div class="chips">
+          <span v-for="(label, key) in TRIGGER_TEXT" :key="key" class="chip" :class="{ on: form.triggerType === key }" @click="form.triggerType = key">{{ label }}</span>
+        </div>
+        <van-cell-group inset>
+          <van-field v-if="form.triggerType === 'once'" v-model="form.onceAt" label="执行时间" type="datetime-local" />
+          <van-field v-if="['daily', 'weekly', 'monthly', 'yearly'].includes(form.triggerType)" v-model="form.runTime" label="执行时刻" type="time" />
+          <van-field v-if="form.triggerType === 'weekly'" label="星期">
+            <template #input>
+              <div class="chips" style="padding: 0">
+                <span v-for="(w, i) in WEEKDAYS" :key="i" class="chip" :class="{ on: form.weekday === i }" @click="form.weekday = i">{{ w }}</span>
+              </div>
+            </template>
+          </van-field>
+          <van-field v-if="form.triggerType === 'monthly' || form.triggerType === 'yearly'" v-model.number="form.dayOfMonth" label="几号" type="digit" />
+          <van-field v-if="form.triggerType === 'yearly'" v-model.number="form.month" label="几月" type="digit" />
+        </van-cell-group>
+
+        <div class="form-sec">动作</div>
+        <div class="chips">
+          <span class="chip" :class="{ on: form.actionType === 'schedule' }" @click="form.actionType = 'schedule'">生成日程</span>
+          <span class="chip" :class="{ on: form.actionType === 'point' }" @click="form.actionType = 'point'">发放积分</span>
+        </div>
+
+        <div class="form-sec">目标（成员固定 / 分组动态展开）</div>
+        <div class="pad-h">
+          <TargetPicker v-model="form.pool" :org-id="ctx.orgId!" mode="task" :works="works" :templates="templates" />
+        </div>
+
+        <template v-if="form.actionType === 'schedule'">
+          <div class="form-sec">日程内容</div>
+          <van-cell-group inset>
+            <van-field v-model="form.title" label="日程标题" maxlength="50" :placeholder="form.name || '默认同任务名'" />
+            <van-field v-model="form.content" label="说明" type="textarea" rows="2" autosize maxlength="200" />
+          </van-cell-group>
+          <div class="form-sec">时段（可多选）</div>
+          <div class="chips">
+            <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: form.slotIds.includes(s.id) }" @click="form.slotIds.includes(s.id) ? form.slotIds.splice(form.slotIds.indexOf(s.id), 1) : form.slotIds.push(s.id)">{{ s.name }}</span>
+            <span v-if="!slots.length" class="chip-empty">请先创建时段</span>
+          </div>
+          <van-cell-group inset>
+            <van-field v-model.number="form.expireHours" label="过期(小时)" type="digit" placeholder="选填，超时未完成标记过期" />
+          </van-cell-group>
+        </template>
+
+        <div class="form-sec">模板</div>
+        <van-cell-group inset>
+          <van-cell title="工作模板" :value="workName(form.workTemplateId) || '不指定'" is-link @click="pickField = 'workTemplateId'" />
+          <van-cell title="奖励模板" :value="tplName(form.pointTemplateId) || '不指定'" is-link @click="pickField = 'pointTemplateId'" />
+          <van-cell title="失败模板" :value="tplName(form.failPointTemplateId) || '不指定'" is-link @click="pickField = 'failPointTemplateId'" />
+        </van-cell-group>
+        <div style="height: 20px" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showForm = false">取消</van-button>
+        <van-button block round type="primary" :loading="saving" @click="saveForm">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 执行记录 -->
+    <van-popup :show="!!runsTarget" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (runsTarget = null)">
+      <div class="popup-title">执行记录 · {{ runsTarget?.name }}</div>
+      <div class="runs-scroll">
+        <van-loading v-if="runsLoading" class="pg-pad" />
+        <div v-for="r in runs" :key="r.id" class="m-card run-row">
+          <div class="r-top">
+            <van-tag :type="r.result === 'success' ? 'success' : 'danger'">{{ r.result === "success" ? "成功" : "失败" }}</van-tag>
+            <span class="r-time">{{ new Date(r.executedAt).toLocaleString() }}</span>
+          </div>
+          <div class="r-detail">
+            <template v-if="r.detail?.action === 'schedule'">创建日程 {{ r.detail.created ?? 0 }} 条 · 发奖 {{ r.detail.issued ?? 0 }} 人</template>
+            <template v-else-if="r.detail?.action === 'point'">发放积分 {{ r.detail.issued ?? 0 }}/{{ r.detail.total ?? 0 }} 人</template>
+            <template v-else-if="r.detail?.trigger === 'member_created'">新成员「{{ r.detail.memberName ?? "" }}」自动加入目标</template>
+            <template v-else>{{ r.detail?.error ?? "—" }}</template>
+          </div>
+          <div v-if="r.detail?.errors?.length" class="r-err">{{ r.detail.errors.slice(0, 2).join("；") }}</div>
+        </div>
+        <van-empty v-if="!runsLoading && !runs.length" description="暂无执行记录" :image-size="60" />
+      </div>
+    </van-popup>
+
+    <!-- 模板选择 -->
+    <van-popup :show="!!pickField" position="bottom" round @update:show="(v: boolean) => !v && (pickField = '')">
+      <div class="popup-title">选择模板</div>
+      <div class="chips" style="padding-bottom: calc(16px + var(--safe-bottom))">
+        <span class="chip" @click="setTemplate('')">不指定</span>
+        <span v-for="o in pickOptions" :key="o.id" class="chip" @click="setTemplate(o.id)">{{ o.name }}</span>
+      </div>
+    </van-popup>
+  </div>
+</template>
+
+<style scoped>
+.switch-row { display: flex; align-items: center; padding: 8px 16px 0; }
+.task-row { display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
+.task-row:active { background: #f2f3f5; }
+.t-top { display: flex; align-items: center; gap: 8px; }
+.t-name { flex: 1; font-size: 15px; font-weight: 500; color: #323233; }
+.t-meta { font-size: 12px; color: #969799; }
+.t-next { font-size: 12px; color: #1989fa; }
+.sq { height: 100%; }
+.popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.form-scroll { overflow-y: auto; max-height: calc(94vh - 110px); }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.pad-h { padding: 0 16px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }
+.chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.chip-empty { font-size: 12px; color: #c8c9cc; }
+.popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+.runs-scroll { overflow-y: auto; max-height: calc(70vh - 60px); padding-bottom: 20px; }
+.run-row { display: flex; flex-direction: column; gap: 5px; }
+.r-top { display: flex; align-items: center; gap: 8px; }
+.r-time { font-size: 12px; color: #969799; }
+.r-detail { font-size: 13px; color: #323233; }
+.r-err { font-size: 12px; color: #ee0a24; }
+</style>

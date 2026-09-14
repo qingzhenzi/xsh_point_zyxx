@@ -115,11 +115,79 @@ function onSortChange({ prop, order }: { prop: string; order: "ascending" | "des
   load();
 }
 
-/* ---------- 添加成员 ---------- */
+/* ---------- 添加成员（单个 / 批量） ---------- */
 const addVisible = ref(false);
 const addRef = ref<FormInstance>();
 const addForm = reactive({ name: "", description: "", userId: null as string | null });
 const addRules = { name: [{ required: true, message: "请输入姓名", trigger: "blur" }] };
+
+/** 批量添加：姓名用空格/换行/制表符分隔，实时解析预览 */
+const addMode = ref<"single" | "batch">("single");
+const batchForm = reactive({ namesText: "", description: "" });
+const batchAdding = ref(false);
+/** 单次批量上限（与后端一致） */
+const BATCH_MAX = 200;
+
+/** 按空白拆分后的姓名列表（去空，保留顺序） */
+const batchNames = computed(() =>
+  batchForm.namesText
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => s.slice(0, 30))
+);
+
+/** 输入内重复的姓名（只展示首个，其余标为重复） */
+const batchDupNames = computed(() => {
+  const seen = new Set<string>();
+  const dups = new Set<string>();
+  for (const n of batchNames.value) {
+    if (seen.has(n)) dups.add(n);
+    seen.add(n);
+  }
+  return dups;
+});
+
+/** 去重后将被提交的姓名数 */
+const batchUniqueCount = computed(() => batchNames.value.length - batchDupNames.value.size);
+
+const batchOverLimit = computed(() => batchUniqueCount.value > BATCH_MAX);
+
+async function submitBatchAdd() {
+  if (!batchNames.value.length) {
+    ElMessage.warning("请输入至少一个成员姓名");
+    return;
+  }
+  if (batchOverLimit.value) {
+    ElMessage.warning(`单次最多添加 ${BATCH_MAX} 名成员，当前去重后 ${batchUniqueCount.value} 个`);
+    return;
+  }
+  batchAdding.value = true;
+  try {
+    const res = await orgApi.createUsersBatch({
+      orgId: props.orgId,
+      names: batchNames.value,
+      description: batchForm.description.trim() || undefined,
+    });
+    const created = res.created.length;
+    const skipped = res.skipped.length;
+    if (created && skipped) ElMessage.warning(`已添加 ${created} 名成员，跳过 ${skipped} 个重复/无效姓名`);
+    else if (created) ElMessage.success(`已添加 ${created} 名成员`);
+    else ElMessage.info("没有添加任何成员：全部姓名与现有成员重复");
+    addVisible.value = false;
+    batchForm.namesText = "";
+    batchForm.description = "";
+    search();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "批量添加失败");
+  } finally {
+    batchAdding.value = false;
+  }
+}
+
+function onAddModeChange() {
+  addRef.value?.clearValidate();
+}
 
 /* ---------- 编辑成员 ---------- */
 const editVisible = ref(false);
@@ -782,9 +850,19 @@ defineExpose({ reload: load });
       />
     </div>
 
-    <!-- 添加成员 -->
-    <el-dialog v-model="addVisible" title="添加成员" width="440px" @closed="addRef?.resetFields()">
-      <el-form ref="addRef" :model="addForm" :rules="addRules" label-position="top" @submit.prevent="addMember">
+    <!-- 添加成员（单个 / 批量） -->
+    <el-dialog
+      v-model="addVisible"
+      :title="addMode === 'single' ? '添加成员' : '批量添加成员'"
+      :width="addMode === 'single' ? '440px' : '560px'"
+      @closed="addRef?.resetFields()"
+    >
+      <el-radio-group v-model="addMode" style="margin-bottom: 14px" @change="onAddModeChange">
+        <el-radio-button value="single">单个添加</el-radio-button>
+        <el-radio-button value="batch">批量添加</el-radio-button>
+      </el-radio-group>
+
+      <el-form v-if="addMode === 'single'" ref="addRef" :model="addForm" :rules="addRules" label-position="top" @submit.prevent="addMember">
         <el-form-item label="姓名" prop="name">
           <el-input v-model="addForm.name" placeholder="成员姓名" maxlength="30" />
         </el-form-item>
@@ -799,9 +877,48 @@ defineExpose({ reload: load });
           </div>
         </el-form-item>
       </el-form>
+
+      <el-form v-else label-position="top" @submit.prevent="submitBatchAdd">
+        <el-form-item label="成员姓名（用空格分隔，也可换行输入）" required>
+          <el-input
+            v-model="batchForm.namesText"
+            type="textarea"
+            :rows="5"
+            placeholder="示例：张三 李四 王五&#10;也可以每行一个姓名，粘贴后自动拆分"
+            maxlength="6000"
+          />
+          <div class="batch-preview">
+            <template v-if="batchNames.length">
+              <div class="batch-preview-head">
+                <span>共 {{ batchNames.length }} 个姓名</span>
+                <span v-if="batchDupNames.size" class="dup-warn">（{{ batchDupNames.size }} 个重复，将自动忽略）</span>
+                <span v-else>，去重后提交 {{ batchUniqueCount }} 个</span>
+              </div>
+              <div class="batch-preview-tags">
+                <el-tag
+                  v-for="(n, i) in batchNames"
+                  :key="`${n}-${i}`"
+                  size="small"
+                  :type="batchDupNames.has(n) ? 'danger' : 'primary'"
+                  effect="plain"
+                >{{ n }}</el-tag>
+              </div>
+            </template>
+            <span v-else class="batch-preview-empty">输入姓名后自动预览；单次最多 {{ BATCH_MAX }} 人</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="统一描述（可选，应用到全部新成员）">
+          <el-input v-model="batchForm.description" maxlength="50" placeholder="如：2025 春季新队员" />
+        </el-form-item>
+        <div class="bind-tip" style="margin-top: -6px">
+          与现有成员（含已归档）同名的姓名将自动跳过；新成员同时触发组织内已配置的「新成员加入」条件任务。
+        </div>
+      </el-form>
+
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
-        <el-button type="primary" @click="addMember">添加</el-button>
+        <el-button v-if="addMode === 'single'" type="primary" @click="addMember">添加</el-button>
+        <el-button v-else type="primary" :loading="batchAdding" @click="submitBatchAdd">批量添加</el-button>
       </template>
     </el-dialog>
 
@@ -1184,6 +1301,28 @@ defineExpose({ reload: load });
   text-align: center;
 }
 .range-sep {
+  color: var(--app-text-muted);
+}
+.batch-preview {
+  width: 100%;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--app-text-muted);
+}
+.batch-preview-head {
+  margin-bottom: 6px;
+}
+.batch-preview-head .dup-warn {
+  color: var(--el-color-danger);
+}
+.batch-preview-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.batch-preview-empty {
   color: var(--app-text-muted);
 }
 </style>

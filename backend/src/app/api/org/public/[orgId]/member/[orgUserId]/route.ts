@@ -32,7 +32,8 @@ export async function GET(
     if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
     if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
 
-    const where = { orgUserId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
+    // URL 参数名保持 orgUserId（历史路径），PointLog 外键字段为 orgMemberId
+    const where = { orgMemberId: orgUserId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
 
     const [total, list] = await Promise.all([
       prisma.pointLog.count({ where }),

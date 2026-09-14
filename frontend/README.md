@@ -32,6 +32,8 @@ npm run dev      # http://localhost:5173
 - **公告**：`GET /alert`、`GET /org/alert` 仅返回启用中的公告，因此 UI 提供「编辑 / 删除」而非停用开关（停用后无法从列表取回该记录）。
 - **组织可见性**：组织详情对 owner / superadmin / 组织成员可见；成员管理、积分、模板、组预设等管理接口仅 owner / superadmin 可调用，前端据此显示只读模式。
 - **组织成员**：支持绑定系统用户（`userId`，需 admin+ 通过用户搜索选择）、编辑、启停；删除成员会级联删除其积分与流水。
+- **批量添加成员**：「添加成员」对话框内切换单个/批量模式；批量模式用空格/换行分隔姓名（实时预览、内重与同名自动跳过），走 `POST /org/manage/user/batch`（单次上限 200）。
+- **条件任务**：任务管理支持 `triggerType=member_created`（新成员加入时自动执行，目标为该新成员，无固定触发时间、不可手动执行），用于新人欢迎积分/报到日程等场景。
 - **积分操作**：`action=add`（point 可正可负）与 `action=archive`（余额归档清零并留档），返回最新 `balance`。
 - **CSV 导出**：成员积分 `/org/manage/user/export`、积分流水 `/org/manage/point/log/export`（支持与列表相同的筛选条件）。
 - **系统配置**：`/system/cfg` 读取公开、写入 admin+；`/system/config` 仅 superadmin。后端无删除接口，UI 仅允许删除未保存的新行。

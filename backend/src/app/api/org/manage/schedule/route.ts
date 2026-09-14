@@ -120,15 +120,16 @@ export async function POST(req: Request) {
     // 逐成员模板覆盖：模板归属校验 + 归一化（空串→null）
     const overrides: Record<string, { workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null }> = {};
     if (memberOverrides) {
-      const tplIds = [...new Set(Object.values(memberOverrides).flatMap((o) => [o.workTemplateId, o.pointTemplateId, o.failPointTemplateId].filter(Boolean) as string[]))];
-      if (tplIds.length) {
-        const workIds = [...new Set(Object.values(memberOverrides).map((o) => o.workTemplateId).filter(Boolean) as string[])];
+      const workIds = [...new Set(Object.values(memberOverrides).map((o) => o.workTemplateId).filter(Boolean) as string[])];
+      // 积分模板：pointTemplateId 与 failPointTemplateId 同表；工作模板单查，避免混入导致 count 不匹配
+      const pointIds = [...new Set(Object.values(memberOverrides).flatMap((o) => [o.pointTemplateId, o.failPointTemplateId]).filter(Boolean) as string[])];
+      if (workIds.length || pointIds.length) {
         const [works, pts] = await Promise.all([
-          prisma.workTemplate.count({ where: { id: { in: workIds }, orgId } }),
-          prisma.pointTemplate.count({ where: { id: { in: tplIds }, orgId } }),
+          workIds.length ? prisma.workTemplate.count({ where: { id: { in: workIds }, orgId } }) : Promise.resolve(0),
+          pointIds.length ? prisma.pointTemplate.count({ where: { id: { in: pointIds }, orgId } }) : Promise.resolve(0),
         ]);
         if (works !== workIds.length) return fail("覆盖工作模板不存在", 400);
-        if (pts !== tplIds.length) return fail("覆盖积分模板不存在", 400);
+        if (pts !== pointIds.length) return fail("覆盖积分模板不存在", 400);
       }
       for (const [k, v] of Object.entries(memberOverrides)) {
         if (v.workTemplateId || v.pointTemplateId || v.failPointTemplateId) {

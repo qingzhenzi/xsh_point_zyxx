@@ -6,6 +6,7 @@ import { getPagination } from "@/lib/pagination";
 import { buildOrgMemberWhere } from "@/lib/org-user";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { runMemberCreatedTasks } from "@/lib/scheduler";
 
 /** 组织用户列表（含积分余额，分页；支持关键词/状态/绑定/组/工作/余额范围筛选与排序） */
 export async function GET(req: Request) {
@@ -85,6 +86,15 @@ export async function POST(req: Request) {
       targetLabel: orgMember.name,
       detail: briefDetail({ ...(userId && { boundUserId: userId }), description, active }),
     });
+
+    // 条件任务：新成员加入触发（member_created）；失败不影响成员创建结果
+    if (orgMember.active) {
+      try {
+        await runMemberCreatedTasks(orgId, { id: orgMember.id, name: orgMember.name });
+      } catch (e) {
+        console.error("[task] member_created 触发失败:", e);
+      }
+    }
 
     return ok(orgMember, 201);
   } catch (e) {

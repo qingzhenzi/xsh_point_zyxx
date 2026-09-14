@@ -17,3 +17,5 @@ docker-compose.override.yml
 # backups / temp
 *.bak
 *.tmp
+frontend-mobile/node_modules/
+frontend-mobile/dist/

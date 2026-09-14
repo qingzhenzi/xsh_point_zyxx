@@ -51,6 +51,7 @@ function triggerText(t: ScheduledTask) {
     case "weekly": return `每周${weekLabels[t.weekday ?? 0]} ${t.runTime}`;
     case "monthly": return `每月 ${t.dayOfMonth} 日 ${t.runTime}`;
     case "yearly": return `每年 ${t.month} 月 ${t.dayOfMonth} 日 ${t.runTime}`;
+    case "member_created": return "新成员加入时（条件）";
     default: return t.triggerType;
   }
 }
@@ -60,6 +61,7 @@ function actionText(t: ScheduledTask) {
 }
 
 function targetText(t: ScheduledTask) {
+  if (t.triggerType === "member_created") return "新加入的成员";
   if (t.targets?.length) {
     const members = t.targets.filter((x) => x.kind === "member");
     const groups2 = t.targets.filter((x) => x.kind === "group");
@@ -102,7 +104,7 @@ const saving = ref(false);
 const editingId = ref<string | null>(null);
 const form = reactive({
   name: "",
-  triggerType: "daily" as "once" | "daily" | "weekly" | "monthly" | "yearly",
+  triggerType: "daily" as "once" | "daily" | "weekly" | "monthly" | "yearly" | "member_created",
   runTime: "09:00",
   weekday: 1,
   dayOfMonth: 1,
@@ -158,7 +160,7 @@ function openEdit(row: ScheduledTask) {
     month: row.month ?? 1,
     onceAt: toLocalInput(row.onceAt),
     actionType: row.actionType,
-    targetAll: !row.targets?.length && row.targetType === "all",
+    targetAll: !row.targets?.length && row.targetType === "all" && row.triggerType !== "member_created",
     title: row.title ?? "",
     content: row.content ?? "",
     timeSlotIds: (row.slots ?? []).map((s) => s.timeSlotId),
@@ -171,26 +173,30 @@ function openEdit(row: ScheduledTask) {
 }
 
 function buildPayload() {
+  // 条件任务（member_created）：无时间配置，目标 = 触发时新加入的成员，无需提交目标
+  const isEvent = form.triggerType === "member_created";
   return {
     orgId: props.orgId,
     name: form.name.trim(),
     triggerType: form.triggerType,
-    runTime: form.triggerType === "once" ? null : form.runTime,
+    runTime: !isEvent && form.triggerType !== "once" ? form.runTime : null,
     weekday: form.triggerType === "weekly" ? form.weekday : null,
     dayOfMonth: ["monthly", "yearly"].includes(form.triggerType) ? form.dayOfMonth : null,
     month: form.triggerType === "yearly" ? form.month : null,
     onceAt: form.triggerType === "once" && form.onceAt ? new Date(form.onceAt).toISOString() : null,
     actionType: form.actionType,
-    ...(form.targetAll
-      ? { targetType: "all" as const }
-      : { targets: targetPool.value.map((p) => ({
-          kind: p.kind,
-          orgMemberId: p.kind === "member" ? p.orgMemberId ?? null : null,
-          groupId: p.kind === "group" ? p.groupId ?? null : null,
-          workTemplateId: p.overrides?.workTemplateId || null,
-          pointTemplateId: p.overrides?.pointTemplateId || null,
-          failPointTemplateId: p.overrides?.failPointTemplateId || null,
-        })) }),
+    ...(isEvent
+      ? {}
+      : form.targetAll
+        ? { targetType: "all" as const }
+        : { targets: targetPool.value.map((p) => ({
+            kind: p.kind,
+            orgMemberId: p.kind === "member" ? p.orgMemberId ?? null : null,
+            groupId: p.kind === "group" ? p.groupId ?? null : null,
+            workTemplateId: p.overrides?.workTemplateId || null,
+            pointTemplateId: p.overrides?.pointTemplateId || null,
+            failPointTemplateId: p.overrides?.failPointTemplateId || null,
+          })) }),
     title: form.actionType === "schedule" ? form.title || null : null,
     content: form.actionType === "schedule" ? form.content || null : null,
     timeSlotIds: form.actionType === "schedule" ? form.timeSlotIds : null,
@@ -203,6 +209,12 @@ function buildPayload() {
 
 function validateForm(): string | null {
   if (!form.name.trim()) return "请输入任务名称";
+  if (form.triggerType === "member_created") {
+    // 条件任务：无时间/目标配置
+    if (form.actionType === "schedule" && !form.title.trim()) return "请填写生成的日程标题";
+    if (form.actionType === "point" && !form.pointTemplateId) return "请选择积分模板";
+    return null;
+  }
   if (form.triggerType === "once" && !form.onceAt) return "请选择触发时间";
   if (form.actionType === "schedule" && !form.title.trim()) return "请填写生成的日程标题";
   if (form.actionType === "point" && !form.pointTemplateId) return "请选择积分模板";
@@ -342,13 +354,14 @@ async function toggleRunArchive(run: ScheduledTaskRun) {
 function runDetailText(run: ScheduledTaskRun) {
   const d = run.detail;
   if (!d) return "-";
-  if (d.action === "schedule") return `创建日程 ${d.created ?? 0} 条`;
+  const prefix = d.trigger === "member_created" && d.memberName ? `新成员「${d.memberName}」加入：` : "";
+  if (d.action === "schedule") return `${prefix}创建日程 ${d.created ?? 0} 条`;
   if (d.action === "point") {
-    let s = `发放 ${d.issued ?? 0}/${d.total ?? 0} 人`;
+    let s = `${prefix}发放 ${d.issued ?? 0}/${d.total ?? 0} 人`;
     if (d.errors?.length) s += `，失败：${d.errors.join("；")}`;
     return s;
   }
-  return d.error ?? "-";
+  return d.error ? `${prefix}${d.error}` : "-";
 }
 
 onMounted(async () => {
@@ -390,7 +403,10 @@ onMounted(async () => {
         <template #default="{ row }">{{ targetText(row) }}</template>
       </el-table-column>
       <el-table-column label="下次触发" width="170">
-        <template #default="{ row }"><span class="td-muted">{{ fmtTime(row.nextRunAt) }}</span></template>
+        <template #default="{ row }">
+          <span v-if="row.triggerType === 'member_created'" class="trigger-text">事件触发</span>
+          <span v-else class="td-muted">{{ fmtTime(row.nextRunAt) }}</span>
+        </template>
       </el-table-column>
       <el-table-column label="状态" width="90">
         <template #default="{ row }">
@@ -404,8 +420,12 @@ onMounted(async () => {
         <template #default="{ row }">
           <el-button size="small" type="primary" plain :icon="Document" @click="openRuns(row)">记录</el-button>
           <el-button
-            v-if="row.active" size="small" type="success" plain :icon="CaretRight"
+            v-if="row.active && row.triggerType !== 'member_created'" size="small" type="success" plain :icon="CaretRight"
             :loading="runningId === row.id" @click="runNow(row)"
+          >执行</el-button>
+          <el-button
+            v-else-if="row.active && row.triggerType === 'member_created'" size="small" type="success" plain
+            :disabled="true" :title="'条件任务由新成员加入事件自动触发'"
           >执行</el-button>
           <el-button v-if="row.active" size="small" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="row.active" size="small" type="warning" plain @click="toggleArchive(row)">归档</el-button>
@@ -437,12 +457,16 @@ onMounted(async () => {
             <el-radio-button value="weekly">每周</el-radio-button>
             <el-radio-button value="monthly">每月</el-radio-button>
             <el-radio-button value="yearly">每年</el-radio-button>
+            <el-radio-button value="member_created">新成员加入</el-radio-button>
           </el-radio-group>
+          <div v-if="form.triggerType === 'member_created'" class="field-hint">
+            条件任务：每当有新成员加入组织（含批量添加）时自动执行一次，目标为该新成员，无需选择时间与目标。
+          </div>
         </el-form-item>
         <el-form-item v-if="form.triggerType === 'once'" label="触发时间" required>
           <el-date-picker v-model="form.onceAt" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" style="width: 100%" />
         </el-form-item>
-        <template v-else>
+        <template v-else-if="form.triggerType !== 'member_created'">
           <el-form-item label="触发时刻" required>
             <el-time-picker v-model="form.runTime" format="HH:mm" placeholder="HH:mm" style="width: 120px" />
           </el-form-item>
@@ -467,7 +491,7 @@ onMounted(async () => {
             <el-radio-button value="point">发放积分</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="目标" required>
+        <el-form-item v-if="form.triggerType !== 'member_created'" label="目标" required>
           <div style="width: 100%">
             <el-checkbox v-model="form.targetAll">全体成员（执行时取当时启用的成员）</el-checkbox>
             <MemberPoolSelect
@@ -482,6 +506,9 @@ onMounted(async () => {
             />
             <div v-if="!form.targetAll" class="field-hint" style="margin-top: 4px">选成员/组混选；点 tag 上的齿轮可为该成员单独指定模板（留空跟随全局）</div>
           </div>
+        </el-form-item>
+        <el-form-item v-else label="目标">
+          <el-text size="small" type="info">新加入的成员（自动，无需选择）</el-text>
         </el-form-item>
 
         <template v-if="form.actionType === 'schedule'">
