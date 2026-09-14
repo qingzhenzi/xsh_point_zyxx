@@ -1,0 +1,135 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { getPagination } from "@/lib/pagination";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { createSchedulesWithEvents, resolveTargetOrgUserIds, validateScheduleRefs } from "@/lib/schedule";
+
+/**
+ * 日程列表（管理端，分页）
+ * 查询：orgId 必填；status=pending|done|failed|error（缺省全部）；
+ *       expired=1 仅未处理且已过期；orgUserId/timeSlotId 过滤；q 标题/内容模糊；
+ *       active=false 查归档
+ */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const orgId = searchParams.get("orgId");
+    if (!orgId) return fail("缺少组织 id", 400);
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+
+    const status = searchParams.get("status") || undefined;
+    const expiredOnly = searchParams.get("expired") === "1";
+    const orgUserId = searchParams.get("orgUserId") || undefined;
+    const timeSlotId = searchParams.get("timeSlotId") || undefined;
+    const q = searchParams.get("q")?.trim() || undefined;
+    const archivedOnly = searchParams.get("active") === "false";
+
+    const where = {
+      orgId,
+      ...(archivedOnly ? { active: false } : { active: true }),
+      ...(status && status !== "all" ? { status } : {}),
+      ...(expiredOnly ? { status: "pending" as const, expireTime: { lte: new Date() } } : {}),
+      ...(orgUserId ? { orgUserId } : {}),
+      ...(timeSlotId ? { timeSlotId } : {}),
+      ...(q ? { OR: [{ title: { contains: q } }, { content: { contains: q } }] } : {}),
+    };
+    const { page, pageSize, skip, take } = getPagination(searchParams);
+    const [total, list] = await Promise.all([
+      prisma.schedule.count({ where }),
+      prisma.schedule.findMany({
+        where,
+        include: {
+          orgUser: { select: { id: true, name: true, active: true } },
+          timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+          pointTemplate: { select: { id: true, name: true, point: true } },
+          failPointTemplate: { select: { id: true, name: true, point: true } },
+          _count: { select: { changeRequests: { where: { status: "open", active: true } } } },
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take,
+      }),
+    ]);
+    return ok({ total, page, pageSize, list });
+  } catch (e) {
+    return handleError(e, "org/manage/schedule");
+  }
+}
+
+const createSchema = z.object({
+  orgId: z.string().min(1),
+  title: z.string().trim().min(1, "请输入日程标题").max(100),
+  content: z.string().trim().max(2000).nullish(),
+  timeSlotId: z.string().nullish(),
+  /** 目标成员与组二选一；组会展开为组内 active 成员每人一条 */
+  orgUserId: z.string().nullish(),
+  groupId: z.string().nullish(),
+  workTemplateId: z.string().nullish(),
+  pointTemplateId: z.string().nullish(),
+  failPointTemplateId: z.string().nullish(),
+  /** ISO 时间字符串；到时未处理仅前端显示过期，不改状态 */
+  expireTime: z.string().nullish(),
+});
+
+/** 创建日程（管理端；目标为组时按组内 active 成员展开） */
+export async function POST(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const parsed = createSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    const { orgId, title, content, timeSlotId, orgUserId, groupId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime } = parsed.data;
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    if (!orgUserId && !groupId) return fail("请选择目标成员或组", 400);
+    if (orgUserId && groupId) return fail("目标成员与组只能二选一", 400);
+
+    const refError = await validateScheduleRefs(orgId, { timeSlotId, workTemplateId, pointTemplateId, failPointTemplateId });
+    if (refError) return fail(refError, 400);
+
+    let expire: Date | null = null;
+    if (expireTime) {
+      expire = new Date(expireTime);
+      if (isNaN(expire.getTime())) return fail("过期时间格式无效", 400);
+    }
+
+    let orgUserIds: string[];
+    if (orgUserId) {
+      const u = await prisma.orgUser.findFirst({ where: { id: orgUserId, orgId } });
+      if (!u) return fail("目标成员不存在", 404);
+      if (!u.active) return fail("目标成员已归档", 400);
+      orgUserIds = [u.id];
+    } else {
+      orgUserIds = await resolveTargetOrgUserIds(orgId, "group", null, groupId);
+      if (!orgUserIds.length) return fail("该组暂无启用中的成员", 400);
+    }
+
+    const ids = await prisma.$transaction((tx) =>
+      createSchedulesWithEvents(tx, {
+        orgId,
+        orgUserIds,
+        content: { title: title.trim(), content, timeSlotId, workTemplateId, pointTemplateId, failPointTemplateId, expireTime: expire },
+        eventType: "create",
+        operatorUserId: auth.user.id,
+        operatorName: auth.user.name,
+      })
+    );
+    const list = await prisma.schedule.findMany({
+      where: { id: { in: ids } },
+      include: {
+        orgUser: { select: { id: true, name: true, active: true } },
+        timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+        pointTemplate: { select: { id: true, name: true, point: true } },
+        failPointTemplate: { select: { id: true, name: true, point: true } },
+      },
+    });
+    return ok({ created: ids.length, list }, 201);
+  } catch (e) {
+    return handleError(e, "org/manage/schedule");
+  }
+}

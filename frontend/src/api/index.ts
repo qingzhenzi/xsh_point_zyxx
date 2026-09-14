@@ -244,6 +244,167 @@ export interface ExecPointResult {
   log: PointLog;
 }
 
+// ===== 日程系统 =====
+
+/** 日程总表（状态靠申请流或管理者推进） */
+export interface Schedule {
+  id: string;
+  orgId: string;
+  status: "pending" | "done" | "failed" | "error";
+  active: boolean;
+  archiveReason: string | null;
+  title: string;
+  content: string | null;
+  timeSlotId: string | null;
+  orgUserId: string | null;
+  workTemplateId: string | null;
+  pointTemplateId: string | null;
+  failPointTemplateId: string | null;
+  expireTime: string | null;
+  createdAt: string;
+  updatedAt: string;
+  orgUser?: { id: string; name: string; active: boolean } | null;
+  timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
+  workTemplate?: { id: string; name: string } | null;
+  pointTemplate?: { id: string; name: string; point: number } | null;
+  failPointTemplate?: { id: string; name: string; point: number } | null;
+  /** 受理中的申请数（列表用） */
+  _count?: { changeRequests: number };
+}
+
+/** 日程事件（创建/修改/状态变更/任务生成的快照流水） */
+export interface ScheduleEvent {
+  id: string;
+  orgId: string;
+  scheduleId: string;
+  type: "create" | "edit" | "status" | "task";
+  title: string;
+  content: string | null;
+  timeSlotId: string | null;
+  orgUserId: string | null;
+  workTemplateId: string | null;
+  pointTemplateId: string | null;
+  failPointTemplateId: string | null;
+  expireTime: string | null;
+  status: string;
+  statusNote: string | null;
+  snapshot: {
+    memberName?: string | null;
+    timeSlotName?: string | null;
+    timeSlotRange?: string | null;
+    workTemplateName?: string | null;
+    pointTemplateName?: string | null;
+    pointTemplatePoint?: number | null;
+    failPointTemplateName?: string | null;
+    failPointTemplatePoint?: number | null;
+  } | null;
+  operatorUserId: string | null;
+  operatorName: string | null;
+  createdAt: string;
+}
+
+/** 日程状态变化事件附件 */
+export interface ScheduleAttachment {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  createdAt: string;
+}
+
+/** 日程状态变化事件（提交 + 审核结论） */
+export interface ScheduleChangeEvent {
+  id: string;
+  orgId: string;
+  requestId: string;
+  /** 申请人主张 */
+  putActive: "done" | "failed";
+  /** 审核结论：done 通过 / failed 驳回 / close 关闭；null 待审核 */
+  getActive: "done" | "failed" | "close" | null;
+  title: string | null;
+  content: string | null;
+  reviewContent: string | null;
+  point: number | null;
+  active: boolean;
+  archiveReason: string | null;
+  submitterUserId: string | null;
+  submitterName: string | null;
+  reviewerUserId: string | null;
+  reviewerName: string | null;
+  createdAt: string;
+  attachments?: ScheduleAttachment[];
+}
+
+/** 日程状态变化申请 */
+export interface ScheduleChangeRequest {
+  id: string;
+  orgId: string;
+  scheduleId: string;
+  status: "open" | "closed";
+  active: boolean;
+  archiveReason: string | null;
+  createdAt: string;
+  schedule?: {
+    id: string;
+    title: string;
+    status: string;
+    content: string | null;
+    expireTime: string | null;
+    orgUser?: { id: string; name: string } | null;
+    timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
+  };
+  events: ScheduleChangeEvent[];
+}
+
+/** 定时触发任务 */
+export interface ScheduledTask {
+  id: string;
+  orgId: string;
+  name: string;
+  triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly";
+  runTime: string | null;
+  weekday: number | null;
+  dayOfMonth: number | null;
+  month: number | null;
+  onceAt: string | null;
+  actionType: "schedule" | "point";
+  targetType: "user" | "group" | "all";
+  targetUserId: string | null;
+  targetGroupId: string | null;
+  title: string | null;
+  content: string | null;
+  timeSlotId: string | null;
+  workTemplateId: string | null;
+  pointTemplateId: string | null;
+  failPointTemplateId: string | null;
+  expireHours: number | null;
+  nextRunAt: string | null;
+  active: boolean;
+  archiveReason: string | null;
+  createdAt: string;
+  targetUser?: { id: string; name: string } | null;
+  targetGroup?: { id: string; name: string } | null;
+  timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
+  workTemplate?: { id: string; name: string } | null;
+  pointTemplate?: { id: string; name: string; point: number } | null;
+  failPointTemplate?: { id: string; name: string; point: number } | null;
+  _count?: { runs: number };
+}
+
+/** 任务执行记录 */
+export interface ScheduledTaskRun {
+  id: string;
+  orgId: string;
+  taskId: string;
+  scheduledAt: string;
+  executedAt: string;
+  result: "success" | "error";
+  detail: { action?: string; created?: number; issued?: number; total?: number; errors?: string[]; error?: string } | null;
+  active: boolean;
+  archiveReason: string | null;
+  createdAt: string;
+}
+
 // ===== 认证 =====
 export const authApi = {
   login: (email: string, password: string, altcha: string) =>
@@ -657,7 +818,203 @@ export const orgApi = {
       url: `/org/manage/group/${groupId}/member/${memberId}`,
       data,
     }),
+
+  // ---- 日程（管理端） ----
+  schedule: {
+    list: (
+      orgId: string,
+      params?: {
+        page?: number;
+        pageSize?: number;
+        status?: string;
+        /** 1 = 仅未处理且已过期 */
+        expired?: string;
+        orgUserId?: string;
+        timeSlotId?: string;
+        q?: string;
+        /** false = 已归档 */
+        active?: string;
+      }
+    ) => request<Paged<Schedule>>({ method: "GET", url: "/org/manage/schedule", params: { orgId, ...params } }),
+    create: (data: {
+      orgId: string;
+      title: string;
+      content?: string | null;
+      timeSlotId?: string | null;
+      orgUserId?: string | null;
+      groupId?: string | null;
+      workTemplateId?: string | null;
+      pointTemplateId?: string | null;
+      failPointTemplateId?: string | null;
+      expireTime?: string | null;
+    }) =>
+      request<{ created: number; list: Schedule[] }>({
+        method: "POST",
+        url: "/org/manage/schedule",
+        data,
+      }),
+    detail: (id: string) =>
+      request<
+        Schedule & { events: ScheduleEvent[]; changeRequests: ScheduleChangeRequest[] }
+      >({ method: "GET", url: `/org/manage/schedule/${id}` }),
+    update: (
+      id: string,
+      data: {
+        title?: string;
+        content?: string | null;
+        timeSlotId?: string | null;
+        orgUserId?: string | null;
+        workTemplateId?: string | null;
+        pointTemplateId?: string | null;
+        failPointTemplateId?: string | null;
+        expireTime?: string | null;
+      }
+    ) => request<Schedule>({ method: "PATCH", url: `/org/manage/schedule/${id}`, data }),
+    archive: (id: string, active: boolean, archiveReason?: string) =>
+      request<Schedule>({ method: "PATCH", url: `/org/manage/schedule/${id}/archive`, data: { active, archiveReason } }),
+    /** 管理者直接标记完成/失败（自提自批） */
+    review: (id: string, data: { targetType: "done" | "failed"; point?: number; content?: string }) =>
+      request<{ schedule: Schedule; issuedPoint: number | null }>({
+        method: "POST",
+        url: `/org/manage/schedule/${id}/review`,
+        data,
+      }),
+  },
+
+  /** 日程状态变化申请（管理端队列） */
+  scheduleRequest: {
+    list: (
+      orgId: string,
+      params?: { page?: number; pageSize?: number; status?: string; active?: string }
+    ) =>
+      request<Paged<ScheduleChangeRequest>>({
+        method: "GET",
+        url: "/org/manage/schedule/request",
+        params: { orgId, ...params },
+      }),
+    /** 审核：done 通过 / failed 驳回 / close 关闭 */
+    review: (
+      id: string,
+      data: { result: "done" | "failed" | "close"; point?: number; content?: string }
+    ) =>
+      request<{
+        action: "done" | "failed" | "close";
+        schedule?: Schedule;
+        issuedPoint?: number | null;
+      }>({ method: "POST", url: `/org/manage/schedule/request/${id}/review`, data }),
+    archive: (id: string, active: boolean, archiveReason?: string) =>
+      request<ScheduleChangeRequest>({
+        method: "PATCH",
+        url: `/org/manage/schedule/request/${id}`,
+        data: { active, archiveReason },
+      }),
+  },
+
+  // ---- 定时任务（管理端） ----
+  scheduleTask: {
+    list: (orgId: string, params?: { page?: number; pageSize?: number; active?: string }) =>
+      request<Paged<ScheduledTask>>({
+        method: "GET",
+        url: "/org/manage/task",
+        params: { orgId, ...params },
+      }),
+    detail: (id: string) =>
+      request<ScheduledTask>({ method: "GET", url: `/org/manage/task/${id}` }),
+    create: (data: Omit<TaskPayload, "orgId"> & { orgId: string }) =>
+      request<ScheduledTask>({ method: "POST", url: "/org/manage/task", data }),
+    update: (id: string, data: TaskPayload) =>
+      request<ScheduledTask>({ method: "PATCH", url: `/org/manage/task/${id}`, data }),
+    archive: (id: string, active: boolean, archiveReason?: string) =>
+      request<ScheduledTask>({
+        method: "PATCH",
+        url: `/org/manage/task/${id}/archive`,
+        data: { active, archiveReason },
+      }),
+    runNow: (id: string) =>
+      request<{ run: ScheduledTaskRun; nextRunAt: string | null }>({
+        method: "POST",
+        url: `/org/manage/task/${id}/run`,
+      }),
+    runs: (id: string, params?: { page?: number; pageSize?: number; active?: string }) =>
+      request<Paged<ScheduledTaskRun>>({
+        method: "GET",
+        url: `/org/manage/task/${id}/runs`,
+        params,
+      }),
+    archiveRun: (taskId: string, runId: string, active: boolean, archiveReason?: string) =>
+      request<ScheduledTaskRun>({
+        method: "PATCH",
+        url: `/org/manage/task/${taskId}/runs/${runId}`,
+        data: { active, archiveReason },
+      }),
+  },
+
+  // ---- 我的日程（成员端） ----
+  mySchedule: {
+    list: (
+      orgId: string,
+      params?: { page?: number; pageSize?: number; status?: string; expired?: string; q?: string }
+    ) =>
+      request<Paged<Schedule> & { memberName: string }>({
+        method: "GET",
+        url: "/org/schedule",
+        params: { orgId, ...params },
+      }),
+    detail: (id: string) =>
+      request<
+        Schedule & { events: ScheduleEvent[]; changeRequests: ScheduleChangeRequest[] }
+      >({ method: "GET", url: `/org/schedule/${id}` }),
+    /** 提交完成/失败申请（带附件时走 multipart） */
+    submit: (
+      id: string,
+      data: { targetType: "done" | "failed"; title?: string; content?: string; point?: number },
+      files?: File[]
+    ) => {
+      if (!files?.length) {
+        return request<ScheduleChangeRequest>({
+          method: "POST",
+          url: `/org/schedule/${id}/request`,
+          data,
+        });
+      }
+      const fd = new FormData();
+      fd.append("data", JSON.stringify(data));
+      for (const f of files) fd.append("files", f);
+      return request<ScheduleChangeRequest>({
+        method: "POST",
+        url: `/org/schedule/${id}/request`,
+        data: fd,
+        timeout: 60000,
+      });
+    },
+  },
+
+  /** 日程申请附件下载/预览地址（管理者/提交人/目标成员可访问） */
+  scheduleAttachmentUrl: (id: string, download = false) =>
+    `/api/org/schedule/attachment/${id}${download ? "?download=1" : ""}`,
 };
+
+/** 定时任务创建/编辑载荷 */
+export interface TaskPayload {
+  name: string;
+  triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly";
+  runTime?: string | null;
+  weekday?: number | null;
+  dayOfMonth?: number | null;
+  month?: number | null;
+  onceAt?: string | null;
+  actionType: "schedule" | "point";
+  targetType: "user" | "group" | "all";
+  targetUserId?: string | null;
+  targetGroupId?: string | null;
+  title?: string | null;
+  content?: string | null;
+  timeSlotId?: string | null;
+  workTemplateId?: string | null;
+  pointTemplateId?: string | null;
+  failPointTemplateId?: string | null;
+  expireHours?: number | null;
+}
 
 // ===== 系统配置 =====
 export const systemApi = {

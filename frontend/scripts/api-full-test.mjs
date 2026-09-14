@@ -26,7 +26,7 @@ function ok(name, cond, extra = "") {
 /** 独立会话（各自 cookie） */
 function session() {
   let cookie = "";
-  return async function req(method, path, body) {
+  async function req(method, path, body) {
     const res = await fetch(`${BASE}${path}`, {
       method,
       headers: {
@@ -39,7 +39,9 @@ function session() {
     if (sc) cookie = sc.split(";")[0];
     const json = await res.json().catch(() => null);
     return { status: res.status, json };
-  };
+  }
+  req._cookie = () => cookie;
+  return req;
 }
 
 async function solveAltcha() {
@@ -540,6 +542,186 @@ console.log("\n── 流水分析 /org/manage/point/analyze ──");
     ok("分析测试组织已清理（prisma 级联）", true);
   } else {
     ok("分析测试组织已清理", false, "prisma 不可用");
+  }
+}
+
+/* ============================ 6.6 日程系统 ============================ */
+console.log("\n── 日程系统 ──");
+{
+  // 独立小组织：甲（无账号）、乙（绑定 us 会话）
+  const org = await ad("POST", "/org/info", { name: "__日程E2E__" });
+  const sid = org.json?.data?.id;
+  const jia = (await ad("POST", "/org/manage/user", { orgId: sid, name: "甲" })).json.data;
+  const yi = (await ad("POST", "/org/manage/user", { orgId: sid, name: "乙", userId: (await us("GET", "/user/info")).json.data.id })).json.data;
+  const slot = (await ad("POST", "/org/manage/timeslot", { orgId: sid, name: "上午", startTime: "09:00", endTime: "12:00" })).json.data;
+  const reward = (await ad("POST", "/org/manage/point/template", { orgId: sid, name: "完成奖", point: 5, minPoint: 2, maxPoint: 10 })).json.data;
+  const punish = (await ad("POST", "/org/manage/point/template", { orgId: sid, name: "失败罚", point: -3 })).json.data;
+  const grp = (await ad("POST", "/org/manage/group", { orgId: sid, name: "值班组" })).json.data;
+  const work = (await ad("POST", "/org/manage/work", { orgId: sid, name: "默认工作" })).json.data;
+  const grpAdd = await ad("POST", `/org/manage/group/${grp.id}/member`, { orgUserId: yi.id, workTemplateId: work.id });
+  ok("添加组员", grpAdd.json?.ok === true, grpAdd.json?.error);
+
+  const balOf = async () => (await ad("GET", `/org/manage/user/${yi.id}/stats`)).json?.data?.balance;
+
+  // ---- 创建 ----
+  const noTarget = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "无目标" });
+  ok("创建不选成员/组 → 400", noTarget.status === 400);
+  const s1 = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "打扫卫生", content: "三楼", timeSlotId: slot.id, orgUserId: jia.id, pointTemplateId: reward.id, failPointTemplateId: punish.id });
+  ok("创建单人日程", s1.json?.ok === true && s1.json.data.created === 1 && s1.json.data.list[0].status === "pending", s1.json?.error);
+  const s2 = await ad("POST", "/org/manage/schedule", { orgId: sid, title: "组任务", groupId: grp.id, pointTemplateId: reward.id });
+  ok("按组展开（组内 1 人 → 1 条）", s2.json?.ok === true && s2.json.data.created === 1, s2.json?.error);
+  const sch1 = s1.json.data.list[0];
+  const sch2 = s2.json.data.list[0];
+
+  // 成员端可见（乙）
+  const mine = await us("GET", `/org/schedule?orgId=${sid}`);
+  ok("成员我的日程列表", mine.json?.ok === true && mine.json.data.total === 1 && mine.json.data.list[0].id === sch2.id, mine.json?.error);
+  const other = await us("GET", `/org/manage/schedule?orgId=${sid}`);
+  ok("成员访问管理列表 → 403", other.status === 403);
+
+  // ---- 编辑 ----
+  const edited = await ad("PATCH", `/org/manage/schedule/${sch2.id}`, { title: "组任务V2", content: "改内容" });
+  ok("编辑日程", edited.json?.ok === true && edited.json.data.title === "组任务V2");
+  const detail2 = await ad("GET", `/org/manage/schedule/${sch2.id}`);
+  ok("详情含 edit 事件", detail2.json?.ok === true && detail2.json.data.events.filter((e) => e.type === "edit").length === 1);
+  const byUser = await us("PATCH", `/org/manage/schedule/${sch2.id}`, { title: "越权" });
+  ok("成员编辑日程 → 403", byUser.status === 403);
+
+  // ---- 申请流：提交 → 驳回（保持 open）→ 重提（带附件）→ 通过（覆盖分） ----
+  const dup = await us("POST", `/org/schedule/${sch2.id}/request`, { targetType: "done" });
+  ok("提交完成申请", dup.json?.ok === true && dup.json.data.status === "open", dup.json?.error);
+  const again = await us("POST", `/org/schedule/${sch2.id}/request`, { targetType: "done" });
+  ok("待审核期间重复提交 → 400", again.status === 400);
+
+  // 队列与驳回
+  const queue = await ad("GET", `/org/manage/schedule/request?orgId=${sid}&status=open`);
+  ok("待审队列", queue.json?.ok === true && queue.json.data.total >= 1);
+  const reqId = queue.json.data.list[0].id;
+  const rejected = await ad("POST", `/org/manage/schedule/request/${reqId}/review`, { result: "failed", content: "证据不足" });
+  ok("驳回申请（保持 open）", rejected.json?.ok === true && rejected.json.data.action === "failed");
+  const queue2 = await ad("GET", `/org/manage/schedule/request?orgId=${sid}&status=open`);
+  ok("驳回后申请仍受理中", queue2.json?.ok === true && queue2.json.data.list.some((r) => r.id === reqId));
+  // 驳回后直接通过 → 拒绝（最新事件非待审提交）
+  const directApprove = await ad("POST", `/org/manage/schedule/request/${reqId}/review`, { result: "done" });
+  ok("驳回后直接通过 → 400", directApprove.status === 400);
+
+  // 带附件重提（multipart）
+  const fd = new FormData();
+  fd.append("data", JSON.stringify({ targetType: "done", title: "已完成", content: "请审核", point: 8 }));
+  fd.append("files", new File(["schedule-attachment-test"], "凭据.txt", { type: "text/plain" }));
+  const resub = await fetch(`${BASE}/org/schedule/${sch2.id}/request`, { method: "POST", headers: { Cookie: us._cookie() }, body: fd });
+  const resubJson = await resub.json().catch(() => null);
+  ok("驳回后带附件重提", resubJson?.ok === true && resubJson.data.events.length === 2 && resubJson.data.events[1].attachments?.length === 1, resubJson?.error);
+
+  // 通过（覆盖 8 分，范围 2~10 内）
+  const bal0 = await balOf();
+  const approved = await ad("POST", `/org/manage/schedule/request/${reqId}/review`, { result: "done", content: "通过" });
+  ok("通过申请并发放覆盖分 8", approved.json?.ok === true && approved.json.data.issuedPoint === 8, approved.json?.error);
+  ok("日程状态变 done 且申请关闭", approved.json?.data?.schedule?.status === "done");
+  ok("余额 +8", (await balOf()) === bal0 + 8);
+  // 审核后的申请不可再审
+  const reReview = await ad("POST", `/org/manage/schedule/request/${reqId}/review`, { result: "done" });
+  ok("重复审核 → 400", reReview.status === 400);
+
+  // 覆盖分越界（50 > max 10）→ 整体回滚
+  const s3 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "越界测试", orgUserId: yi.id, pointTemplateId: reward.id, failPointTemplateId: punish.id })).json.data.list[0];
+  await us("POST", `/org/schedule/${s3.id}/request`, { targetType: "done", point: 50 });
+  const q3 = (await ad("GET", `/org/manage/schedule/request?orgId=${sid}&status=open`)).json.data.list[0];
+  const balBeforeInvalid = await balOf();
+  const invalid = await ad("POST", `/org/manage/schedule/request/${q3.id}/review`, { result: "done" });
+  ok("覆盖分越界 → 400 且不发分", invalid.status === 400 && (await balOf()) === balBeforeInvalid, invalid.json?.error);
+  // 直接关闭越界申请（有待审提交时也允许）
+  const closed = await ad("POST", `/org/manage/schedule/request/${q3.id}/review`, { result: "close" });
+  ok("直接关闭申请（含待审提交）", closed.json?.ok === true && closed.json.data.action === "close", closed.json?.error);
+
+  // ---- 失败申请触发罚分模板 ----
+  const bal1 = await balOf();
+  const failClaim = await us("POST", `/org/schedule/${s3.id}/request`, { targetType: "failed" });
+  ok("提交失败申请", failClaim.json?.ok === true);
+  const q4 = (await ad("GET", `/org/manage/schedule/request?orgId=${sid}&status=open`)).json.data.list[0];
+  const failApproved = await ad("POST", `/org/manage/schedule/request/${q4.id}/review`, { result: "done" });
+  ok("失败申请通过 → 状态 failed + 罚分 -3", failApproved.json?.data?.schedule?.status === "failed" && failApproved.json.data.issuedPoint === -3, failApproved.json?.error);
+  ok("余额 -3", (await balOf()) === bal1 - 3);
+
+  // ---- 直审（自提自批） ----
+  const s4 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "直审测试", orgUserId: yi.id, pointTemplateId: reward.id })).json.data.list[0];
+  const bal2 = await balOf();
+  const direct = await ad("POST", `/org/manage/schedule/${s4.id}/review`, { targetType: "done", content: "管理确认" });
+  ok("管理者直审完成", direct.json?.ok === true && direct.json.data.schedule.status === "done" && direct.json.data.issuedPoint === 5, direct.json?.error);
+  ok("直审后日程不可再编辑", (await ad("PATCH", `/org/manage/schedule/${s4.id}`, { title: "x" })).status === 400);
+  ok("直审发分 +5", (await balOf()) === bal2 + 5);
+
+  // ---- 过期（仅展示，不改状态） ----
+  const pastIso = new Date(Date.now() - 3600e3).toISOString();
+  const s5 = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "已过期日程", orgUserId: yi.id, expireTime: pastIso })).json.data.list[0];
+  const expiredList = (await ad("GET", `/org/manage/schedule?orgId=${sid}&expired=1`)).json.data;
+  ok("expired=1 筛出过期日程", expiredList.list.some((x) => x.id === s5.id));
+  ok("过期不改状态（仍 pending）", expiredList.list.find((x) => x.id === s5.id)?.status === "pending");
+
+  // ---- 归档/恢复 ----
+  const noReason = await ad("PATCH", `/org/manage/schedule/${s5.id}/archive`, { active: false });
+  ok("归档无原因 → 400", noReason.status === 400);
+  const archived = await ad("PATCH", `/org/manage/schedule/${s5.id}/archive`, { active: false, archiveReason: "作废" });
+  ok("归档日程", archived.json?.ok === true && archived.json.data.active === false);
+  const archView = (await ad("GET", `/org/manage/schedule?orgId=${sid}&active=false`)).json.data;
+  ok("归档视图可见", archView.list.some((x) => x.id === s5.id));
+  ok("成员端归档日程不可见/不可开", (await us("GET", `/org/schedule/${s5.id}`)).status === 404);
+  const restored = await ad("PATCH", `/org/manage/schedule/${s5.id}/archive`, { active: true });
+  ok("恢复日程（原因清空）", restored.json?.ok === true && restored.json.data.archiveReason === null);
+
+  // ---- 定时任务 ----
+  const oncePast = await ad("POST", "/org/manage/task", { orgId: sid, name: "过期单次", triggerType: "once", onceAt: pastIso, actionType: "schedule", targetType: "all", title: "x" });
+  ok("once 过去时间 → 400", oncePast.status === 400);
+  const t1 = await ad("POST", "/org/manage/task", { orgId: sid, name: "每日提醒", triggerType: "daily", runTime: "08:00", actionType: "schedule", targetType: "all", title: "今日值日", timeSlotId: slot.id, expireHours: 12 });
+  ok("创建每日任务（含 nextRunAt）", t1.json?.ok === true && !!t1.json.data.nextRunAt, t1.json?.error);
+  const t2 = await ad("POST", "/org/manage/task", { orgId: sid, name: "周报", triggerType: "weekly", runTime: "18:00", weekday: 1, actionType: "point", targetType: "user", targetUserId: yi.id, pointTemplateId: reward.id });
+  ok("创建每周任务", t2.json?.ok === true && !!t2.json.data.nextRunAt);
+  const t3 = await ad("POST", "/org/manage/task", { orgId: sid, name: "月度", triggerType: "monthly", runTime: "09:00", dayOfMonth: 31, actionType: "point", targetType: "group", targetGroupId: grp.id, pointTemplateId: reward.id });
+  ok("月度 31 日任务（滚动不报错）", t3.json?.ok === true && !!t3.json.data.nextRunAt);
+  const t4 = await ad("POST", "/org/manage/task", { orgId: sid, name: "年度", triggerType: "yearly", runTime: "00:00", month: 2, dayOfMonth: 29, actionType: "point", targetType: "all", pointTemplateId: reward.id });
+  ok("年度 2/29 任务", t4.json?.ok === true && !!t4.json.data.nextRunAt);
+
+  // 手动执行（schedule 动作：全体 2 人）
+  const runNow = await ad("POST", `/org/manage/task/${t1.json.data.id}/run`);
+  ok("手动执行日程任务 → 创建 2 条", runNow.json?.ok === true && runNow.json.data.run.result === "success" && runNow.json.data.run.detail.created === 2, JSON.stringify(runNow.json?.data?.run?.detail));
+  ok("执行后 nextRunAt 滚动到未来", runNow.json?.data?.nextRunAt && new Date(runNow.json.data.nextRunAt) > new Date());
+  const runs = await ad("GET", `/org/manage/task/${t1.json.data.id}/runs`);
+  ok("执行记录列表", runs.json?.ok === true && runs.json.data.total >= 1);
+
+  // 手动执行（point 动作：指定乙 +5）
+  const bal3 = await balOf();
+  const runPoint = await ad("POST", `/org/manage/task/${t2.json.data.id}/run`);
+  ok("手动执行积分任务 → 发 5 分", runPoint.json?.ok === true && runPoint.json.data.run.detail.issued === 1, JSON.stringify(runPoint.json?.data?.run?.detail));
+  ok("任务发分余额 +5", (await balOf()) === bal3 + 5);
+
+  // 执行记录归档
+  const runId = runs.json.data.list[0].id;
+  const runArch = await ad("PATCH", `/org/manage/task/${t1.json.data.id}/runs/${runId}`, { active: false, archiveReason: "清理" });
+  ok("执行记录归档", runArch.json?.ok === true && runArch.json.data.active === false);
+
+  // 任务归档 → 停止调度 → 恢复重算
+  const taskArch = await ad("PATCH", `/org/manage/task/${t1.json.data.id}/archive`, { active: false, archiveReason: "暂停" });
+  ok("归档任务", taskArch.json?.ok === true && taskArch.json.data.active === false);
+  const taskRestore = await ad("PATCH", `/org/manage/task/${t1.json.data.id}/archive`, { active: true });
+  ok("恢复任务（重算 nextRunAt）", taskRestore.json?.ok === true && !!taskRestore.json.data.nextRunAt);
+
+  // 权限
+  const taskByUser = await us("POST", `/org/manage/task/${t2.json.data.id}/run`);
+  ok("成员手动执行任务 → 403", taskByUser.status === 403);
+
+  // 归档页接口（管理端归档视图）
+  const reqArchView = await ad("GET", `/org/manage/schedule/request?orgId=${sid}&active=false&status=all`);
+  ok("归档申请视图接口", reqArchView.json?.ok === true);
+
+  // 清理
+  const { PrismaClient } = await import("file:////path/to/project/backend/node_modules/@prisma/client/index.js").catch(() => ({}));
+  if (PrismaClient) {
+    const p3 = new PrismaClient();
+    await p3.org.delete({ where: { id: sid } }).catch(() => {});
+    await p3.$disconnect();
+    ok("日程测试组织已清理（prisma 级联）", true);
+  } else {
+    ok("日程测试组织已清理", false, "prisma 不可用");
   }
 }
 

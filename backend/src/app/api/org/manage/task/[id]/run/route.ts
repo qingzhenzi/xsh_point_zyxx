@@ -1,0 +1,23 @@
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { ok, fail, handleError } from "@/lib/response";
+import { runTaskNow } from "@/lib/scheduler";
+
+/** 手动立即执行一次任务（管理端测试/补发用；写入执行记录并滚动下一次触发时间） */
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const { id } = await params;
+    const task = await prisma.scheduledTask.findUnique({ where: { id } });
+    if (!task) return fail("任务不存在", 404);
+    if (!(await canManageOrg(auth.user, task.orgId))) return fail("无权操作该组织", 403);
+    if (!task.active) return fail("已归档任务不可执行", 400);
+
+    const { run, nextRunAt } = await runTaskNow(id);
+    return ok({ run, nextRunAt });
+  } catch (e) {
+    return handleError(e, "org/manage/task/[id]/run");
+  }
+}

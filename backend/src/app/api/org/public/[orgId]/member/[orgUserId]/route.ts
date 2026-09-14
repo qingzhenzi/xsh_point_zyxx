@@ -29,8 +29,8 @@ export async function GET(
     const startDate = searchParams.get("startDate") || undefined;
     const endDate = searchParams.get("endDate") || undefined;
     const createdAt: { gte?: Date; lte?: Date } = {};
-    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00.000Z`);
-    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999Z`);
+    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
+    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
 
     const where = { orgUserId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
 

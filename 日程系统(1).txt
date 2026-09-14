@@ -1,0 +1,78 @@
+原本是值日的
+但是我觉得为日程系统吧
+部分中文表名实际使用英文
+
+
+日程总表数据库
+id
+org_id
+active 状态 pending 工作中 true/false 成功失败 error 错误 archive归档
+和默认的created_at updated_at,如下也是
+
+
+日程事件表
+id
+timestamps 事件时间
+org_id
+日程_id
+target_timeslot_id 目标时间段
+title 新内容
+centent 新内容
+target_user_id变动成员日程(变动只能为用户或者组)
+target_group_id 变动组日程(变动只能为用户或者组)
+target_work_id 变动预设工作
+target_template_point_id 完成时的奖励模板
+target_false_template_point_id 未完成触发的模板
+active状态
+active_centent 状态自定义内容
+expire_time过期时间 时间戳 仅active为pending前端显示过期(用于获取没有处理的日程>
+created_at
+updated_at
+
+创建日程会创建日程总表并且生成一条提交的基础pending事件
+或者target再单独一个表?
+
+可以创建日程，依靠事件修改日程
+然后可以搜索存在的各种状态日程的成员
+然后特定用户可以查询自己的日程
+
+日程状态变化申请表
+id
+timestamps
+org_id
+日程_id
+active 支持true/false archive
+
+日程状态变化事件表
+提交申请
+id
+日程状态变化_id
+title
+centent
+put_active(提交状态申请)完成/失败_通常用于申请人的事件，完成与不完成
+get_active(提交申请状态)完成/失败_通常用于审核员的事件返回失败依然维持日程变化不会关闭，close为不接受进一步提交申请
+active 支持true/false archive
+
+变化事件表支持附件(我不知道怎么加字段，参考已有)
+
+
+
+
+
+
+
+
+每个组织支持设置
+支持特定时间，周一到周日，每天，每月，每年触发
+这个类似触发任务(闹钟)
+支持设置目标(系统操作，特定用户，特定组)
+支持设置基础操作(日程<特定用户，特定组，全体日程创建设定>,特定目标流水任务<为指定用户，组，全体触发积分模板>)暂时没有系统(比如定时公开组织)
+可以设置多个这样的任务，类似闹钟
+
+然后根据设置规则创建
+
+并且存在一个任务执行记录表
+
+任务和任务事件只可以归档，不可删除，依旧可以查到归档的任务详细，参照现有类似查询恢复处理方式
+
+

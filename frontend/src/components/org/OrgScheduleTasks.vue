@@ -1,0 +1,559 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from "vue";
+import { CaretRight, Document, Plus, Refresh } from "@element-plus/icons-vue";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { orgApi, type GroupPreset, type PointTemplate, type ScheduledTask, type ScheduledTaskRun, type TimeSlot, type WorkTemplate } from "@/api";
+import MemberSelect from "./MemberSelect.vue";
+
+const props = defineProps<{ orgId: string }>();
+
+/* ---------- 列表 ---------- */
+const list = ref<ScheduledTask[]>([]);
+const total = ref(0);
+const loading = ref(false);
+const query = reactive({ page: 1, pageSize: 20, type: "" as "" | "active" | "archive" });
+
+async function load() {
+  loading.value = true;
+  try {
+    const data = await orgApi.scheduleTask.list(props.orgId, {
+      page: query.page,
+      pageSize: query.pageSize,
+      active: (query.type === "archive" ? "false" : undefined) as string | undefined,
+    });
+    list.value = data.list;
+    total.value = data.total;
+  } finally {
+    loading.value = false;
+  }
+}
+
+defineExpose({ reload: load });
+
+function fmtTime(d?: string | null) {
+  return d ? new Date(d).toLocaleString("zh-CN", { hour12: false }) : "-";
+}
+
+/** 存储的 UTC 瞬时 → 日期选择器用的本地时间串（直接 slice 会展示成 UTC，相差时区） */
+function toLocalInput(d?: string | null) {
+  if (!d) return "";
+  const dt = new Date(d);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+}
+
+const weekLabels = ["日", "一", "二", "三", "四", "五", "六"];
+
+function triggerText(t: ScheduledTask) {
+  switch (t.triggerType) {
+    case "once": return `一次性 · ${fmtTime(t.onceAt)}`;
+    case "daily": return `每天 ${t.runTime}`;
+    case "weekly": return `每周${weekLabels[t.weekday ?? 0]} ${t.runTime}`;
+    case "monthly": return `每月 ${t.dayOfMonth} 日 ${t.runTime}`;
+    case "yearly": return `每年 ${t.month} 月 ${t.dayOfMonth} 日 ${t.runTime}`;
+    default: return t.triggerType;
+  }
+}
+
+function actionText(t: ScheduledTask) {
+  return t.actionType === "schedule" ? `建日程「${t.title ?? "-"}」` : `发积分「${t.pointTemplate?.name ?? "-"}」`;
+}
+
+function targetText(t: ScheduledTask) {
+  if (t.targetType === "user") return t.targetUser?.name ?? "指定成员";
+  if (t.targetType === "group") return `组：${t.targetGroup?.name ?? "-"}`;
+  return "全体成员";
+}
+
+/* ---------- 基础选项 ---------- */
+const timeSlots = ref<TimeSlot[]>([]);
+const templates = ref<PointTemplate[]>([]);
+const works = ref<WorkTemplate[]>([]);
+const groups = ref<GroupPreset[]>([]);
+
+async function loadOptions() {
+  const [slots, tpls, wk, gs] = await Promise.all([
+    orgApi.listTimeSlots(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
+    orgApi.listTemplates(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
+    orgApi.listWorks(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
+    orgApi.listGroups(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
+  ]);
+  timeSlots.value = slots?.list ?? [];
+  templates.value = tpls?.list ?? [];
+  works.value = wk?.list ?? [];
+  groups.value = gs?.list ?? [];
+}
+
+function slotLabel(s: TimeSlot) {
+  return s.startTime && s.endTime ? `${s.name}（${s.startTime}~${s.endTime}）` : s.name;
+}
+
+/* ---------- 创建/编辑 ---------- */
+const dialogVisible = ref(false);
+const saving = ref(false);
+const editingId = ref<string | null>(null);
+const form = reactive({
+  name: "",
+  triggerType: "daily" as "once" | "daily" | "weekly" | "monthly" | "yearly",
+  runTime: "09:00",
+  weekday: 1,
+  dayOfMonth: 1,
+  month: 1,
+  onceAt: "",
+  actionType: "schedule" as "schedule" | "point",
+  targetType: "user" as "user" | "group" | "all",
+  targetUserId: "",
+  targetGroupId: "",
+  title: "",
+  content: "",
+  timeSlotId: "",
+  workTemplateId: "",
+  pointTemplateId: "",
+  failPointTemplateId: "",
+  expireHours: undefined as number | undefined,
+});
+
+function openCreate() {
+  editingId.value = null;
+  Object.assign(form, {
+    name: "", triggerType: "daily", runTime: "09:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "",
+    actionType: "schedule", targetType: "user", targetUserId: "", targetGroupId: "",
+    title: "", content: "", timeSlotId: "", workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined,
+  });
+  dialogVisible.value = true;
+}
+
+function openEdit(row: ScheduledTask) {
+  editingId.value = row.id;
+  Object.assign(form, {
+    name: row.name,
+    triggerType: row.triggerType,
+    runTime: row.runTime ?? "09:00",
+    weekday: row.weekday ?? 1,
+    dayOfMonth: row.dayOfMonth ?? 1,
+    month: row.month ?? 1,
+    onceAt: toLocalInput(row.onceAt),
+    actionType: row.actionType,
+    targetType: row.targetType,
+    targetUserId: row.targetUserId ?? "",
+    targetGroupId: row.targetGroupId ?? "",
+    title: row.title ?? "",
+    content: row.content ?? "",
+    timeSlotId: row.timeSlotId ?? "",
+    workTemplateId: row.workTemplateId ?? "",
+    pointTemplateId: row.pointTemplateId ?? "",
+    failPointTemplateId: row.failPointTemplateId ?? "",
+    expireHours: row.expireHours ?? undefined,
+  });
+  dialogVisible.value = true;
+}
+
+function buildPayload() {
+  return {
+    orgId: props.orgId,
+    name: form.name.trim(),
+    triggerType: form.triggerType,
+    runTime: form.triggerType === "once" ? null : form.runTime,
+    weekday: form.triggerType === "weekly" ? form.weekday : null,
+    dayOfMonth: ["monthly", "yearly"].includes(form.triggerType) ? form.dayOfMonth : null,
+    month: form.triggerType === "yearly" ? form.month : null,
+    onceAt: form.triggerType === "once" && form.onceAt ? new Date(form.onceAt).toISOString() : null,
+    actionType: form.actionType,
+    targetType: form.targetType,
+    targetUserId: form.targetType === "user" ? form.targetUserId || null : null,
+    targetGroupId: form.targetType === "group" ? form.targetGroupId || null : null,
+    title: form.actionType === "schedule" ? form.title || null : null,
+    content: form.actionType === "schedule" ? form.content || null : null,
+    timeSlotId: form.actionType === "schedule" ? form.timeSlotId || null : null,
+    workTemplateId: form.actionType === "schedule" ? form.workTemplateId || null : null,
+    pointTemplateId: form.pointTemplateId || null,
+    failPointTemplateId: form.actionType === "schedule" ? form.failPointTemplateId || null : null,
+    expireHours: form.actionType === "schedule" ? form.expireHours ?? null : null,
+  };
+}
+
+function validateForm(): string | null {
+  if (!form.name.trim()) return "请输入任务名称";
+  if (form.triggerType === "once" && !form.onceAt) return "请选择触发时间";
+  if (form.actionType === "schedule" && !form.title.trim()) return "请填写生成的日程标题";
+  if (form.actionType === "point" && !form.pointTemplateId) return "请选择积分模板";
+  if (form.targetType === "user" && !form.targetUserId) return "请选择目标成员";
+  if (form.targetType === "group" && !form.targetGroupId) return "请选择目标组";
+  return null;
+}
+
+async function submitForm() {
+  const err = validateForm();
+  if (err) return ElMessage.warning(err);
+  saving.value = true;
+  try {
+    if (editingId.value) {
+      const { orgId: _o, ...payload } = buildPayload();
+      await orgApi.scheduleTask.update(editingId.value, payload);
+      ElMessage.success("已保存");
+    } else {
+      await orgApi.scheduleTask.create(buildPayload());
+      ElMessage.success("任务已创建");
+    }
+    dialogVisible.value = false;
+    load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    saving.value = false;
+  }
+}
+
+/* ---------- 归档/恢复 ---------- */
+async function toggleArchive(row: ScheduledTask) {
+  const toArchive = row.active;
+  let archiveReason: string | undefined;
+  if (toArchive) {
+    try {
+      const { value } = await ElMessageBox.prompt("归档后任务停止执行，可随时恢复。请填写归档原因：", "归档任务", {
+        type: "warning",
+        confirmButtonText: "确定归档",
+        cancelButtonText: "取消",
+        inputPlaceholder: "必填，1~100 字",
+        inputValidator: (v: string) => (v?.trim() ? true : "归档原因不能为空"),
+      });
+      archiveReason = value?.trim();
+    } catch {
+      return;
+    }
+  }
+  try {
+    await orgApi.scheduleTask.archive(row.id, !toArchive, archiveReason);
+    ElMessage.success(toArchive ? "已归档" : "已恢复");
+    load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
+/* ---------- 立即执行 ---------- */
+const runningId = ref<string | null>(null);
+
+async function runNow(row: ScheduledTask) {
+  runningId.value = row.id;
+  try {
+    const { run } = await orgApi.scheduleTask.runNow(row.id);
+    if (run.result === "success") {
+      const d = run.detail ?? {};
+      ElMessage.success(d.action === "schedule" ? `已创建 ${d.created ?? 0} 条日程` : `已为 ${d.issued ?? 0}/${d.total ?? 0} 人发放积分`);
+    } else {
+      const errs = run.detail?.errors?.length ? `：${run.detail.errors[0]}` : `：${run.detail?.error ?? "未知错误"}`;
+      ElMessage.error(`执行失败${errs}`);
+    }
+    load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "执行失败");
+  } finally {
+    runningId.value = null;
+  }
+}
+
+/* ---------- 执行记录 ---------- */
+const runsVisible = ref(false);
+const runsLoading = ref(false);
+const runsTask = ref<ScheduledTask | null>(null);
+const runs = ref<ScheduledTaskRun[]>([]);
+const runsTotal = ref(0);
+const runsPage = ref(1);
+const runsArchived = ref(false);
+
+async function openRuns(row: ScheduledTask) {
+  runsTask.value = row;
+  runsVisible.value = true;
+  runsArchived.value = false;
+  await loadRuns();
+}
+
+async function loadRuns() {
+  if (!runsTask.value) return;
+  runsLoading.value = true;
+  try {
+    const data = await orgApi.scheduleTask.runs(runsTask.value.id, {
+      page: runsPage.value,
+      pageSize: 20,
+      active: (runsArchived.value ? "false" : undefined) as string | undefined,
+    });
+    runs.value = data.list;
+    runsTotal.value = data.total;
+  } finally {
+    runsLoading.value = false;
+  }
+}
+
+async function toggleRunArchive(run: ScheduledTaskRun) {
+  const toArchive = run.active;
+  let archiveReason: string | undefined;
+  if (toArchive) {
+    try {
+      const { value } = await ElMessageBox.prompt("请填写归档原因：", "归档执行记录", {
+        type: "warning",
+        confirmButtonText: "确定归档",
+        cancelButtonText: "取消",
+        inputPlaceholder: "必填，1~100 字",
+        inputValidator: (v: string) => (v?.trim() ? true : "归档原因不能为空"),
+      });
+      archiveReason = value?.trim();
+    } catch {
+      return;
+    }
+  }
+  try {
+    await orgApi.scheduleTask.archiveRun(runsTask.value!.id, run.id, !toArchive, archiveReason);
+    ElMessage.success(toArchive ? "已归档" : "已恢复");
+    loadRuns();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
+function runDetailText(run: ScheduledTaskRun) {
+  const d = run.detail;
+  if (!d) return "-";
+  if (d.action === "schedule") return `创建日程 ${d.created ?? 0} 条`;
+  if (d.action === "point") {
+    let s = `发放 ${d.issued ?? 0}/${d.total ?? 0} 人`;
+    if (d.errors?.length) s += `，失败：${d.errors.join("；")}`;
+    return s;
+  }
+  return d.error ?? "-";
+}
+
+onMounted(async () => {
+  await loadOptions();
+  load();
+});
+</script>
+
+<template>
+  <div class="org-tasks">
+    <div class="toolbar">
+      <el-radio-group v-model="query.type" @change="() => { query.page = 1; load(); }">
+        <el-radio-button value="">正常</el-radio-button>
+        <el-radio-button value="archive">归档</el-radio-button>
+      </el-radio-group>
+      <div class="toolbar-space" />
+      <el-button :icon="Refresh" @click="load" />
+      <el-button type="primary" :icon="Plus" @click="openCreate">新建任务</el-button>
+    </div>
+
+    <el-table :data="list" v-loading="loading" border stripe>
+      <el-table-column label="任务名称" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.name }}</template>
+      </el-table-column>
+      <el-table-column label="触发规则" width="180">
+        <template #default="{ row }">
+          <span class="trigger-text">{{ triggerText(row) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="动作" min-width="160" show-overflow-tooltip>
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.actionType === 'schedule' ? 'primary' : 'success'" effect="plain">
+            {{ row.actionType === "schedule" ? "创建日程" : "发放积分" }}
+          </el-tag>
+          <span class="action-text">{{ actionText(row) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="目标" width="130">
+        <template #default="{ row }">{{ targetText(row) }}</template>
+      </el-table-column>
+      <el-table-column label="下次触发" width="170">
+        <template #default="{ row }"><span class="td-muted">{{ fmtTime(row.nextRunAt) }}</span></template>
+      </el-table-column>
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">
+          <el-tag :type="row.active ? 'success' : 'info'" size="small" effect="light">{{ row.active ? "启用" : "归档" }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="执行次数" width="90" align="center">
+        <template #default="{ row }"><span class="td-muted">{{ row._count?.runs ?? 0 }}</span></template>
+      </el-table-column>
+      <el-table-column label="操作" width="270" fixed="right">
+        <template #default="{ row }">
+          <el-button size="small" type="primary" plain :icon="Document" @click="openRuns(row)">记录</el-button>
+          <el-button
+            v-if="row.active" size="small" type="success" plain :icon="CaretRight"
+            :loading="runningId === row.id" @click="runNow(row)"
+          >执行</el-button>
+          <el-button v-if="row.active" size="small" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="row.active" size="small" type="warning" plain @click="toggleArchive(row)">归档</el-button>
+          <el-button v-else size="small" type="success" plain @click="toggleArchive(row)">恢复</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <div class="pager">
+      <el-pagination
+        layout="total, prev, pager, next"
+        :total="total"
+        :page-size="query.pageSize"
+        v-model:current-page="query.page"
+        @current-change="load"
+      />
+    </div>
+
+    <!-- 创建/编辑任务 -->
+    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑任务' : '新建任务'" width="680px" destroy-on-close>
+      <el-form label-width="120px">
+        <el-form-item label="任务名称" required>
+          <el-input v-model="form.name" maxlength="50" placeholder="如：每日值班提醒" />
+        </el-form-item>
+        <el-form-item label="触发规则" required>
+          <el-radio-group v-model="form.triggerType">
+            <el-radio-button value="once">单次</el-radio-button>
+            <el-radio-button value="daily">每天</el-radio-button>
+            <el-radio-button value="weekly">每周</el-radio-button>
+            <el-radio-button value="monthly">每月</el-radio-button>
+            <el-radio-button value="yearly">每年</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="form.triggerType === 'once'" label="触发时间" required>
+          <el-date-picker v-model="form.onceAt" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" style="width: 100%" />
+        </el-form-item>
+        <template v-else>
+          <el-form-item label="触发时刻" required>
+            <el-time-picker v-model="form.runTime" format="HH:mm" placeholder="HH:mm" style="width: 120px" />
+          </el-form-item>
+          <el-form-item v-if="form.triggerType === 'weekly'" label="星期" required>
+            <el-select v-model="form.weekday" style="width: 120px">
+              <el-option v-for="(w, i) in weekLabels" :key="i" :label="`周${w}`" :value="i" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="['monthly', 'yearly'].includes(form.triggerType)" label="日期" required>
+            <el-input-number v-model="form.dayOfMonth" :min="1" :max="31" />
+            <span class="field-hint" style="margin-left: 8px">超出当月天数时按当月最后一天触发</span>
+          </el-form-item>
+          <el-form-item v-if="form.triggerType === 'yearly'" label="月份" required>
+            <el-select v-model="form.month" style="width: 120px">
+              <el-option v-for="m in 12" :key="m" :label="`${m} 月`" :value="m" />
+            </el-select>
+          </el-form-item>
+        </template>
+        <el-form-item label="动作" required>
+          <el-radio-group v-model="form.actionType">
+            <el-radio-button value="schedule">创建日程</el-radio-button>
+            <el-radio-button value="point">发放积分</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="目标" required>
+          <el-radio-group v-model="form.targetType">
+            <el-radio-button value="user">指定成员</el-radio-button>
+            <el-radio-button value="group">指定组</el-radio-button>
+            <el-radio-button value="all">全体成员</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="form.targetType === 'user'" label="成员" required>
+          <MemberSelect :org-id="orgId" width="100%" v-model="form.targetUserId" />
+        </el-form-item>
+        <el-form-item v-if="form.targetType === 'group'" label="组" required>
+          <el-select v-model="form.targetGroupId" filterable style="width: 100%">
+            <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" />
+          </el-select>
+        </el-form-item>
+
+        <template v-if="form.actionType === 'schedule'">
+          <el-divider content-position="left">生成的日程内容</el-divider>
+          <el-form-item label="日程标题" required>
+            <el-input v-model="form.title" maxlength="100" />
+          </el-form-item>
+          <el-form-item label="日程内容">
+            <el-input v-model="form.content" type="textarea" :rows="2" maxlength="2000" />
+          </el-form-item>
+          <el-form-item label="时段">
+            <el-select v-model="form.timeSlotId" clearable filterable style="width: 100%">
+              <el-option v-for="s in timeSlots" :key="s.id" :label="slotLabel(s)" :value="s.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="工作模板">
+            <el-select v-model="form.workTemplateId" clearable filterable style="width: 100%">
+              <el-option v-for="w in works" :key="w.id" :label="w.name" :value="w.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="完成奖励">
+            <el-select v-model="form.pointTemplateId" clearable filterable style="width: 100%">
+              <el-option v-for="t in templates" :key="t.id" :label="`${t.name}（${t.point}分）`" :value="t.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="失败触发">
+            <el-select v-model="form.failPointTemplateId" clearable filterable style="width: 100%">
+              <el-option v-for="t in templates" :key="t.id" :label="`${t.name}（${t.point}分）`" :value="t.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="过期时长">
+            <el-input-number v-model="form.expireHours" :min="1" :max="8760" placeholder="小时" />
+            <span class="field-hint" style="margin-left: 8px">触发后 N 小时过期（选填）</span>
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-divider content-position="left">发放设置</el-divider>
+          <el-form-item label="积分模板" required>
+            <el-select v-model="form.pointTemplateId" filterable style="width: 100%">
+              <el-option v-for="t in templates" :key="t.id" :label="`${t.name}（${t.point}分）`" :value="t.id" />
+            </el-select>
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitForm">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 执行记录抽屉 -->
+    <el-drawer v-model="runsVisible" :title="`执行记录 - ${runsTask?.name ?? ''}`" size="560px">
+      <div class="runs-toolbar">
+        <el-radio-group v-model="runsArchived" size="small" @change="() => { runsPage = 1; loadRuns(); }">
+          <el-radio-button :value="false">正常</el-radio-button>
+          <el-radio-button :value="true">归档</el-radio-button>
+        </el-radio-group>
+        <el-button size="small" :icon="Refresh" @click="loadRuns" />
+      </div>
+      <el-table :data="runs" v-loading="runsLoading" border size="small">
+        <el-table-column label="计划触发" width="165">
+          <template #default="{ row }"><span class="td-muted">{{ fmtTime(row.scheduledAt) }}</span></template>
+        </el-table-column>
+        <el-table-column label="实际执行" width="165">
+          <template #default="{ row }"><span class="td-muted">{{ fmtTime(row.executedAt) }}</span></template>
+        </el-table-column>
+        <el-table-column label="结果" min-width="180">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.result === 'success' ? 'success' : 'danger'" effect="light">
+              {{ row.result === "success" ? "成功" : "失败" }}
+            </el-tag>
+            <div class="run-detail">{{ runDetailText(row) }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="row.active" size="small" type="warning" plain @click="toggleRunArchive(row)">归档</el-button>
+            <el-button v-else size="small" type="success" plain @click="toggleRunArchive(row)">恢复</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="pager">
+        <el-pagination
+          layout="total, prev, pager, next" small
+          :total="runsTotal" :page-size="20"
+          v-model:current-page="runsPage" @current-change="loadRuns"
+        />
+      </div>
+    </el-drawer>
+  </div>
+</template>
+
+<style scoped>
+.org-tasks { display: flex; flex-direction: column; gap: 12px; }
+.toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.toolbar-space { flex: 1; }
+.pager { display: flex; justify-content: flex-end; margin-top: 10px; }
+.td-muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.trigger-text { font-size: 13px; }
+.action-text { font-size: 12px; color: var(--el-text-color-secondary); margin-left: 6px; }
+.field-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.4; margin-top: 2px; }
+.runs-toolbar { display: flex; justify-content: space-between; margin-bottom: 10px; }
+.run-detail { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px; word-break: break-all; }
+</style>

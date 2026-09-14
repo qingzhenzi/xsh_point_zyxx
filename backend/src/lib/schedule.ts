@@ -1,0 +1,251 @@
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { prisma } from "./prisma";
+import { BizError } from "./response";
+
+type Client = Prisma.TransactionClient | PrismaClient;
+
+/** 日程内容（创建/修改/快照共用） */
+export interface ScheduleContent {
+  title: string;
+  content?: string | null;
+  timeSlotId?: string | null;
+  orgUserId?: string | null;
+  workTemplateId?: string | null;
+  pointTemplateId?: string | null;
+  failPointTemplateId?: string | null;
+  expireTime?: Date | null;
+}
+
+/** 解析任务/创建目标为组织成员 id 列表（user 单人 / group 组内 active 成员 / all 全体 active 成员） */
+export async function resolveTargetOrgUserIds(
+  orgId: string,
+  targetType: string,
+  targetUserId?: string | null,
+  targetGroupId?: string | null
+): Promise<string[]> {
+  if (targetType === "user") {
+    if (!targetUserId) return [];
+    const u = await prisma.orgUser.findFirst({ where: { id: targetUserId, orgId }, select: { id: true } });
+    return u ? [u.id] : [];
+  }
+  if (targetType === "group") {
+    if (!targetGroupId) return [];
+    const members = await prisma.groupMember.findMany({
+      where: { groupId: targetGroupId, orgId, orgUser: { active: true } },
+      select: { orgUserId: true },
+    });
+    return [...new Set(members.map((m) => m.orgUserId))];
+  }
+  if (targetType === "all") {
+    const all = await prisma.orgUser.findMany({ where: { orgId, active: true }, select: { id: true } });
+    return all.map((u) => u.id);
+  }
+  return [];
+}
+
+/**
+ * 校验日程关联字段归属与状态（不属于该组织/已归档则返回错误文案，否则返回 null）。
+ * checkActive=true 时额外要求模板/时段处于启用中。
+ */
+export async function validateScheduleRefs(
+  orgId: string,
+  refs: {
+    timeSlotId?: string | null;
+    workTemplateId?: string | null;
+    pointTemplateId?: string | null;
+    failPointTemplateId?: string | null;
+  },
+  opts?: { checkActive?: boolean }
+): Promise<string | null> {
+  const active = opts?.checkActive ?? true;
+  if (refs.timeSlotId) {
+    const slot = await prisma.timeSlot.findFirst({ where: { id: refs.timeSlotId, orgId } });
+    if (!slot) return "时段不存在";
+    if (active && !slot.active) return "时段已归档";
+  }
+  if (refs.workTemplateId) {
+    const work = await prisma.workTemplate.findFirst({ where: { id: refs.workTemplateId, orgId } });
+    if (!work) return "工作模板不存在";
+    if (active && !work.active) return "工作模板已归档";
+  }
+  for (const [key, label] of [
+    ["pointTemplateId", "奖励积分模板"],
+    ["failPointTemplateId", "失败积分模板"],
+  ] as const) {
+    const id = refs[key];
+    if (!id) continue;
+    const tpl = await prisma.pointTemplate.findFirst({ where: { id, orgId } });
+    if (!tpl) return `${label}不存在`;
+    if (active && !tpl.active) return `${label}已归档`;
+  }
+  return null;
+}
+
+/** 收集日程展示快照（成员/时段/模板名，审计不受后续改名影响） */
+export async function buildScheduleSnapshot(
+  client: Client,
+  data: {
+    orgUserId?: string | null;
+    timeSlotId?: string | null;
+    workTemplateId?: string | null;
+    pointTemplateId?: string | null;
+    failPointTemplateId?: string | null;
+  }
+) {
+  const [user, slot, work, tpl, failTpl] = await Promise.all([
+    data.orgUserId
+      ? client.orgUser.findFirst({ where: { id: data.orgUserId }, select: { name: true } })
+      : Promise.resolve(null),
+    data.timeSlotId
+      ? client.timeSlot.findFirst({ where: { id: data.timeSlotId }, select: { name: true, startTime: true, endTime: true } })
+      : Promise.resolve(null),
+    data.workTemplateId
+      ? client.workTemplate.findFirst({ where: { id: data.workTemplateId }, select: { name: true } })
+      : Promise.resolve(null),
+    data.pointTemplateId
+      ? client.pointTemplate.findFirst({ where: { id: data.pointTemplateId }, select: { name: true, point: true } })
+      : Promise.resolve(null),
+    data.failPointTemplateId
+      ? client.pointTemplate.findFirst({ where: { id: data.failPointTemplateId }, select: { name: true, point: true } })
+      : Promise.resolve(null),
+  ]);
+  return {
+    memberName: user?.name ?? null,
+    timeSlotName: slot?.name ?? null,
+    timeSlotRange: slot?.startTime && slot?.endTime ? `${slot.startTime}~${slot.endTime}` : null,
+    workTemplateName: work?.name ?? null,
+    pointTemplateName: tpl?.name ?? null,
+    pointTemplatePoint: tpl?.point ?? null,
+    failPointTemplateName: failTpl?.name ?? null,
+    failPointTemplatePoint: failTpl?.point ?? null,
+  };
+}
+
+/**
+ * 为一批成员创建日程 + 基础 pending 事件（应在事务内调用）。
+ * 目标成员已提前解析（组/全体展开由调用方完成）。
+ */
+export async function createSchedulesWithEvents(
+  client: Client,
+  args: {
+    orgId: string;
+    orgUserIds: string[];
+    content: ScheduleContent;
+    /** create 手动创建 / task 定时任务生成 */
+    eventType?: "create" | "task";
+    operatorUserId?: string | null;
+    operatorName?: string | null;
+  }
+): Promise<string[]> {
+  const created: string[] = [];
+  for (const orgUserId of args.orgUserIds) {
+    const schedule = await client.schedule.create({
+      data: {
+        orgId: args.orgId,
+        title: args.content.title,
+        content: args.content.content ?? null,
+        timeSlotId: args.content.timeSlotId ?? null,
+        orgUserId,
+        workTemplateId: args.content.workTemplateId ?? null,
+        pointTemplateId: args.content.pointTemplateId ?? null,
+        failPointTemplateId: args.content.failPointTemplateId ?? null,
+        expireTime: args.content.expireTime ?? null,
+        status: "pending",
+      },
+    });
+    const snapshot = await buildScheduleSnapshot(client, { ...args.content, orgUserId });
+    await client.scheduleEvent.create({
+      data: {
+        orgId: args.orgId,
+        scheduleId: schedule.id,
+        type: args.eventType ?? "create",
+        title: args.content.title,
+        content: args.content.content ?? null,
+        timeSlotId: args.content.timeSlotId ?? null,
+        orgUserId,
+        workTemplateId: args.content.workTemplateId ?? null,
+        pointTemplateId: args.content.pointTemplateId ?? null,
+        failPointTemplateId: args.content.failPointTemplateId ?? null,
+        expireTime: args.content.expireTime ?? null,
+        status: "pending",
+        snapshot: snapshot as unknown as Prisma.InputJsonValue,
+        operatorUserId: args.operatorUserId ?? null,
+        operatorName: args.operatorName ?? null,
+      },
+    });
+    created.push(schedule.id);
+  }
+  return created;
+}
+
+/**
+ * 按模板发放积分（走模板流程：流水带模板/时段/组快照，余额同步）。
+ * amountOverride 覆盖模板分值时需在模板 min/max 范围内（范围分适配）。
+ * 应在事务内调用；失败抛错回滚。
+ */
+export async function issueTemplatePoints(
+  client: Client,
+  args: {
+    orgId: string;
+    orgUserId: string;
+    templateId: string;
+    amountOverride?: number | null;
+    note?: string | null;
+    timeSlotId?: string | null;
+  }
+): Promise<{ point: number; logId: string }> {
+  const tpl = await client.pointTemplate.findFirst({ where: { id: args.templateId, orgId: args.orgId } });
+  if (!tpl) throw new BizError("积分模板不存在");
+  if (!tpl.active) throw new BizError("积分模板已归档，无法发放");
+  const delta = args.amountOverride ?? tpl.point;
+  if (delta === 0) throw new BizError("积分变动不能为 0");
+  if (tpl.minPoint != null && delta < tpl.minPoint) throw new BizError(`分值 ${delta} 低于模板下限 ${tpl.minPoint}`);
+  if (tpl.maxPoint != null && delta > tpl.maxPoint) throw new BizError(`分值 ${delta} 超过模板上限 ${tpl.maxPoint}`);
+
+  const orgUser = await client.orgUser.findFirst({ where: { id: args.orgUserId, orgId: args.orgId } });
+  if (!orgUser) throw new BizError("组织成员不存在");
+  if (!orgUser.active) throw new BizError("成员已归档，无法发放积分");
+
+  // 快照：成员当时的组及组内工作（含已归档组，记录历史事实）
+  const groupMembers = await client.groupMember.findMany({
+    where: { orgUserId: args.orgUserId },
+    include: { groupPreset: { select: { name: true } }, workTemplate: { select: { name: true } } },
+  });
+  const slot = args.timeSlotId
+    ? await client.timeSlot.findFirst({ where: { id: args.timeSlotId }, select: { name: true, startTime: true, endTime: true } })
+    : null;
+
+  const current = await client.point.findUnique({ where: { orgUserId: args.orgUserId } });
+  const balance = current?.point ?? 0;
+
+  const snapshot = {
+    memberName: orgUser.name,
+    groups: groupMembers.map((gm) => ({ name: gm.groupPreset.name, work: gm.workTemplate?.name ?? null })),
+    templateName: tpl.name,
+    templatePoint: tpl.point,
+    ...(slot && {
+      timeSlotName: slot.name,
+      ...(slot.startTime && slot.endTime && { timeSlotRange: `${slot.startTime}~${slot.endTime}` }),
+    }),
+    balanceBefore: balance,
+    balanceAfter: balance + delta,
+  };
+  const log = await client.pointLog.create({
+    data: {
+      orgId: args.orgId,
+      orgUserId: args.orgUserId,
+      point: delta,
+      note: args.note ?? null,
+      active: true,
+      snapshot: snapshot as unknown as Prisma.InputJsonValue,
+      pointTemplateId: tpl.id,
+      ...(args.timeSlotId && { timeSlotId: args.timeSlotId }),
+    },
+  });
+  await client.point.upsert({
+    where: { orgUserId: args.orgUserId },
+    create: { orgId: args.orgId, orgUserId: args.orgUserId, point: delta },
+    update: { point: { increment: delta } },
+  });
+  return { point: delta, logId: log.id };
+}

@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { Refresh } from "@element-plus/icons-vue";
-import { orgApi, type OrgUser, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset } from "@/api";
+import { orgApi, type OrgUser, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset, type Schedule, type ScheduleChangeRequest, type ScheduledTask } from "@/api";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -18,7 +18,10 @@ const templates = newSection<PointTemplate>();
 const works = newSection<WorkTemplate>();
 const timeSlots = newSection<TimeSlot>();
 const groups = newSection<GroupPreset>();
-const total = computed(() => members.total + templates.total + works.total + timeSlots.total + groups.total);
+const schedules = newSection<Schedule>();
+const scheduleRequests = newSection<ScheduleChangeRequest>();
+const tasks = newSection<ScheduledTask>();
+const total = computed(() => members.total + templates.total + works.total + timeSlots.total + groups.total + schedules.total + scheduleRequests.total + tasks.total);
 
 const memberTable = ref<TableInstance>();
 const selection = ref<OrgUser[]>([]);
@@ -47,12 +50,24 @@ const loaders = {
     const r = await orgApi.listGroups(props.orgId, { page, pageSize: PAGE_SIZE, active: false });
     Object.assign(groups, { list: r.list, total: r.total, page });
   },
+  schedules: async (page: number) => {
+    const r = await orgApi.schedule.list(props.orgId, { page, pageSize: PAGE_SIZE, active: "false" });
+    Object.assign(schedules, { list: r.list, total: r.total, page });
+  },
+  scheduleRequests: async (page: number) => {
+    const r = await orgApi.scheduleRequest.list(props.orgId, { page, pageSize: PAGE_SIZE, active: "false", status: "all" });
+    Object.assign(scheduleRequests, { list: r.list, total: r.total, page });
+  },
+  tasks: async (page: number) => {
+    const r = await orgApi.scheduleTask.list(props.orgId, { page, pageSize: PAGE_SIZE, active: "false" });
+    Object.assign(tasks, { list: r.list, total: r.total, page });
+  },
 } as const;
 
 type Kind = keyof typeof loaders;
 
 async function loadSection(kind: Kind, page?: number) {
-  const target = { members, templates, works, timeSlots, groups }[kind];
+  const target = { members, templates, works, timeSlots, groups, schedules, scheduleRequests, tasks }[kind];
   const p = page ?? target.page;
   try {
     await loaders[kind](p);
@@ -63,7 +78,7 @@ async function loadSection(kind: Kind, page?: number) {
 
 /** 恢复后重载所在节：当前页取空且不在第一页时回退一页 */
 async function reloadAfterRestore(kind: Kind) {
-  const target = { members, templates, works, timeSlots, groups }[kind];
+  const target = { members, templates, works, timeSlots, groups, schedules, scheduleRequests, tasks }[kind];
   await loadSection(kind);
   if (!target.list.length && target.page > 1) {
     target.page -= 1;
@@ -104,6 +119,21 @@ async function restoreGroup(g: GroupPreset) {
   await orgApi.updateGroup(g.id, { active: true });
   await reloadAfterRestore("groups");
   ElMessage.success(`已恢复组「${g.name}」`);
+}
+async function restoreSchedule(s: Schedule) {
+  await orgApi.schedule.archive(s.id, true);
+  await reloadAfterRestore("schedules");
+  ElMessage.success(`已恢复日程「${s.title}」`);
+}
+async function restoreScheduleRequest(r: ScheduleChangeRequest) {
+  await orgApi.scheduleRequest.archive(r.id, true);
+  await reloadAfterRestore("scheduleRequests");
+  ElMessage.success("已恢复申请");
+}
+async function restoreTask(t: ScheduledTask) {
+  await orgApi.scheduleTask.archive(t.id, true);
+  await reloadAfterRestore("tasks");
+  ElMessage.success(`已恢复任务「${t.name}」`);
 }
 
 async function batchRestore() {
@@ -306,6 +336,115 @@ defineExpose({ reload: loadAll });
         @current-change="(p) => loadSection('groups', p)"
       />
       <p v-else class="empty">无归档组</p>
+    </div>
+
+    <!-- 归档日程 -->
+    <div class="section">
+      <div class="section-title">日程（{{ schedules.total }}）</div>
+      <el-table v-if="schedules.total" :data="schedules.list" size="small" stripe>
+        <el-table-column prop="title" label="标题" min-width="150" show-overflow-tooltip />
+        <el-table-column label="成员" min-width="100">
+          <template #default="{ row }"><span class="muted">{{ row.orgUser?.name ?? "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" effect="light" :type="row.status === 'done' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'">
+              {{ row.status === "done" ? "已完成" : row.status === "failed" ? "未完成" : "进行中" }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="归档原因" min-width="140">
+          <template #default="{ row }"><span class="muted">{{ row.archiveReason || "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button size="small" type="success" plain @click="restoreSchedule(row)">恢复</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        v-if="schedules.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="schedules.total"
+        :page-size="PAGE_SIZE"
+        :current-page="schedules.page"
+        @current-change="(p) => loadSection('schedules', p)"
+      />
+      <p v-else class="empty">无归档日程</p>
+    </div>
+
+    <!-- 归档状态申请 -->
+    <div class="section">
+      <div class="section-title">日程状态申请（{{ scheduleRequests.total }}）</div>
+      <el-table v-if="scheduleRequests.total" :data="scheduleRequests.list" size="small" stripe>
+        <el-table-column label="日程" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.schedule?.title ?? "-" }}</template>
+        </el-table-column>
+        <el-table-column label="成员" min-width="100">
+          <template #default="{ row }"><span class="muted">{{ row.schedule?.orgUser?.name ?? "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" effect="light" :type="row.status === 'open' ? 'warning' : 'info'">
+              {{ row.status === "open" ? "受理中" : "已关闭" }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="归档原因" min-width="140">
+          <template #default="{ row }"><span class="muted">{{ row.archiveReason || "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button size="small" type="success" plain @click="restoreScheduleRequest(row)">恢复</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        v-if="scheduleRequests.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="scheduleRequests.total"
+        :page-size="PAGE_SIZE"
+        :current-page="scheduleRequests.page"
+        @current-change="(p) => loadSection('scheduleRequests', p)"
+      />
+      <p v-else class="empty">无归档申请</p>
+    </div>
+
+    <!-- 归档定时任务 -->
+    <div class="section">
+      <div class="section-title">定时任务（{{ tasks.total }}）</div>
+      <el-table v-if="tasks.total" :data="tasks.list" size="small" stripe>
+        <el-table-column prop="name" label="名称" min-width="140" />
+        <el-table-column label="动作" min-width="120">
+          <template #default="{ row }"><span class="muted">{{ row.actionType === "schedule" ? "创建日程" : "发放积分" }}</span></template>
+        </el-table-column>
+        <el-table-column label="归档原因" min-width="140">
+          <template #default="{ row }"><span class="muted">{{ row.archiveReason || "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button size="small" type="success" plain @click="restoreTask(row)">恢复</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        v-if="tasks.total > PAGE_SIZE"
+        class="pager"
+        small
+        background
+        layout="total, prev, pager, next"
+        :total="tasks.total"
+        :page-size="PAGE_SIZE"
+        :current-page="tasks.page"
+        @current-change="(p) => loadSection('tasks', p)"
+      />
+      <p v-else class="empty">无归档任务</p>
     </div>
   </div>
 </template>

@@ -20,8 +20,8 @@ export async function GET(
     const endDate = searchParams.get("endDate") || undefined;
     // 时间范围（可选，不传 = 全部）：与流水列表同语义的 UTC 日界
     const createdAt: { gte?: Date; lte?: Date } = {};
-    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00.000Z`);
-    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999Z`);
+    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
+    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
     const inRange = Object.keys(createdAt).length > 0;
 
     const now = new Date();

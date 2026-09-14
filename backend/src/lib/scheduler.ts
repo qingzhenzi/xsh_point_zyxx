@@ -1,0 +1,237 @@
+import { Prisma } from "@prisma/client";
+import { prisma } from "./prisma";
+import { createSchedulesWithEvents, issueTemplatePoints, resolveTargetOrgUserIds } from "./schedule";
+
+/** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
+const TICK_INTERVAL = 30_000;
+/** 单轮最多处理的到期任务数（防止重启后积压一次性占满） */
+const BATCH_LIMIT = 20;
+
+export interface TaskTriggerConfig {
+  triggerType: string;
+  runTime?: string | null;
+  weekday?: number | null;
+  dayOfMonth?: number | null;
+  month?: number | null;
+  onceAt?: Date | null;
+}
+
+function parseHM(hm?: string | null): { h: number; m: number } | null {
+  if (!hm || !/^\d{1,2}:\d{2}$/.test(hm)) return null;
+  const [h, m] = hm.split(":").map(Number);
+  if (h > 23 || m > 59) return null;
+  return { h, m };
+}
+
+function at(hm: { h: number; m: number }, y: number, m: number, d: number): Date {
+  return new Date(y, m - 1, d, hm.h, hm.m, 0, 0);
+}
+
+function daysInMonth(y: number, m: number): number {
+  return new Date(y, m, 0).getDate();
+}
+
+/** 下一天 00:00 */
+function nextDayStart(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+}
+
+/**
+ * 计算任务在 from 之后（不含 from 时刻本身，容差 1s）的下一次触发时间。
+ * 服务器本地时区；monthly/yearly 的日期超出当月天数时取当月最后一天。
+ */
+export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null {
+  const tolerance = from.getTime() - 1000;
+  if (task.triggerType === "once") {
+    return task.onceAt && task.onceAt.getTime() > tolerance ? task.onceAt : null;
+  }
+  const hm = parseHM(task.runTime);
+  if (!hm) return null;
+
+  if (task.triggerType === "daily") {
+    let candidate = at(hm, from.getFullYear(), from.getMonth() + 1, from.getDate());
+    if (candidate.getTime() <= tolerance) candidate = at(hm, from.getFullYear(), from.getMonth() + 1, from.getDate() + 1);
+    return candidate;
+  }
+
+  if (task.triggerType === "weekly") {
+    const weekday = task.weekday;
+    if (weekday == null || weekday < 0 || weekday > 6) return null;
+    for (let i = 0; i <= 7; i++) {
+      const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
+      if (d.getDay() !== weekday) continue;
+      const candidate = at(hm, d.getFullYear(), d.getMonth() + 1, d.getDate());
+      if (candidate.getTime() > tolerance) return candidate;
+    }
+    return null;
+  }
+
+  if (task.triggerType === "monthly" || task.triggerType === "yearly") {
+    const day = task.dayOfMonth;
+    if (day == null || day < 1 || day > 31) return null;
+    let y = from.getFullYear();
+    let m = from.getMonth() + 1;
+    for (let i = 0; i < 13; i++) {
+      if (task.triggerType === "yearly") {
+        if (task.month == null || task.month < 1 || task.month > 12) return null;
+        if (m !== task.month) {
+          m++;
+          if (m > 12) { m = 1; y++; }
+          continue;
+        }
+      }
+      const d = Math.min(day, daysInMonth(y, m));
+      const candidate = at(hm, y, m, d);
+      if (candidate.getTime() > tolerance) return candidate;
+      m++;
+      if (m > 12) { m = 1; y++; }
+      if (task.triggerType === "monthly" && i >= 1) break;
+    }
+    return null;
+  }
+  return null;
+}
+
+/** 执行一个任务（不写记录），返回结果与明细 */
+async function executeTask(
+  task: {
+    id: string; orgId: string; name: string; actionType: string; targetType: string;
+    targetUserId?: string | null; targetGroupId?: string | null;
+    title?: string | null; content?: string | null; timeSlotId?: string | null;
+    workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null;
+    expireHours?: number | null;
+  },
+  scheduledAt: Date
+): Promise<{ result: "success" | "error"; detail: Record<string, unknown> }> {
+  try {
+    const orgUserIds = await resolveTargetOrgUserIds(task.orgId, task.targetType, task.targetUserId, task.targetGroupId);
+    if (!orgUserIds.length) return { result: "error", detail: { error: "目标成员为空（成员/组不存在或均已归档）" } };
+
+    if (task.actionType === "schedule") {
+      if (!task.title) return { result: "error", detail: { error: "任务缺少日程标题" } };
+      const expireTime =
+        task.expireHours != null ? new Date(scheduledAt.getTime() + task.expireHours * 3_600_000) : null;
+      const ids = await prisma.$transaction((tx) =>
+        createSchedulesWithEvents(tx, {
+          orgId: task.orgId,
+          orgUserIds,
+          content: {
+            title: task.title!,
+            content: task.content,
+            timeSlotId: task.timeSlotId,
+            workTemplateId: task.workTemplateId,
+            pointTemplateId: task.pointTemplateId,
+            failPointTemplateId: task.failPointTemplateId,
+            expireTime,
+          },
+          eventType: "task",
+          operatorName: "系统",
+        })
+      );
+      return { result: "success", detail: { action: "schedule", created: ids.length } };
+    }
+
+    // actionType === "point"：逐人发放（单人失败不影响其他人，失败明细写入记录）
+    if (!task.pointTemplateId) return { result: "error", detail: { error: "任务缺少积分模板" } };
+    let issued = 0;
+    const errors: string[] = [];
+    for (const orgUserId of orgUserIds) {
+      try {
+        await prisma.$transaction((tx) =>
+          issueTemplatePoints(tx, {
+            orgId: task.orgId,
+            orgUserId,
+            templateId: task.pointTemplateId!,
+            note: `定时任务：${task.name}`,
+          })
+        );
+        issued++;
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : String(e));
+      }
+    }
+    const detail: Record<string, unknown> = { action: "point", total: orgUserIds.length, issued };
+    if (errors.length) detail.errors = errors;
+    return { result: issued === orgUserIds.length ? "success" : "error", detail };
+  } catch (e) {
+    return { result: "error", detail: { error: e instanceof Error ? e.message : String(e) } };
+  }
+}
+
+/**
+ * 巡检到期任务并执行（补跑 + 正常触发共用）。
+ * 原子认领：仅当 nextRunAt 未被其他实例修改时推进，避免并发重复执行。
+ * 错过的触发补跑一次（不逐日回填），下一次触发时间从当前时间滚动计算。
+ */
+export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
+  const now = new Date();
+  const due = await prisma.scheduledTask.findMany({
+    where: { active: true, nextRunAt: { not: null, lte: now } },
+    orderBy: { nextRunAt: "asc" },
+    take: limit,
+  });
+  if (due.length) console.log(`[scheduler] 到期任务 ${due.length} 个`);
+  let ran = 0;
+  for (const task of due) {
+    const scheduledAt = task.nextRunAt as Date;
+    const next = computeNextRun(task, new Date(Math.max(now.getTime(), scheduledAt.getTime() + 1000)));
+    const claimed = await prisma.scheduledTask.updateMany({
+      where: { id: task.id, nextRunAt: scheduledAt },
+      data: { nextRunAt: next },
+    });
+    if (!claimed.count) continue; // 已被其他实例认领
+    ran++;
+    const { result, detail } = await executeTask(task, scheduledAt);
+    await prisma.scheduledTaskRun.create({
+      data: {
+        orgId: task.orgId,
+        taskId: task.id,
+        scheduledAt,
+        executedAt: new Date(),
+        result,
+        detail: detail as Prisma.InputJsonValue,
+      },
+    });
+  }
+  return ran;
+}
+
+/** 手动立即执行一次（管理端测试/重试用），执行后滚动下一次触发时间 */
+export async function runTaskNow(taskId: string) {
+  const task = await prisma.scheduledTask.findUnique({ where: { id: taskId } });
+  if (!task) throw new Error("任务不存在");
+  const now = new Date();
+  const { result, detail } = await executeTask(task, now);
+  const next = computeNextRun(task, new Date(now.getTime() + 1000));
+  const [run] = await prisma.$transaction([
+    prisma.scheduledTaskRun.create({
+      data: {
+        orgId: task.orgId,
+        taskId: task.id,
+        scheduledAt: now,
+        executedAt: now,
+        result,
+        detail: detail as Prisma.InputJsonValue,
+      },
+    }),
+    prisma.scheduledTask.update({ where: { id: task.id }, data: { nextRunAt: next } }),
+  ]);
+  return { run, nextRunAt: next };
+}
+
+/** 启动进程内调度循环（instrumentation 调用；构建期/重复注册时跳过） */
+export function startScheduler() {
+  const g = globalThis as { __scheduleSchedulerStarted?: boolean };
+  if (g.__scheduleSchedulerStarted) return;
+  if (process.env.NEXT_PHASE === "phase-production-build") return;
+  g.__scheduleSchedulerStarted = true;
+  console.log("[scheduler] 日程定时任务调度器已启动（每 30s 巡检）");
+  // 启动 2s 后先补跑一轮错过的触发
+  setTimeout(() => {
+    runDueTasks().catch((e) => console.error("[scheduler] 启动补跑失败:", e));
+  }, 2_000);
+  const timer = setInterval(() => {
+    runDueTasks().catch((e) => console.error("[scheduler] 巡检失败:", e));
+  }, TICK_INTERVAL);
+  if (typeof timer.unref === "function") timer.unref();
+}

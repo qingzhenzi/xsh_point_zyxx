@@ -1,0 +1,80 @@
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { getPagination } from "@/lib/pagination";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { computeNextRun } from "@/lib/scheduler";
+import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude } from "@/lib/task";
+
+/** 定时任务列表（active=false 查归档） */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+
+    const { searchParams } = new URL(req.url);
+    const orgId = searchParams.get("orgId");
+    if (!orgId) return fail("缺少组织 id", 400);
+    if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
+    const archivedOnly = searchParams.get("active") === "false";
+
+    const where = { orgId, ...(archivedOnly ? { active: false } : { active: true }) };
+    const { page, pageSize, skip, take } = getPagination(searchParams);
+    const [total, list] = await Promise.all([
+      prisma.scheduledTask.count({ where }),
+      prisma.scheduledTask.findMany({
+        where,
+        include: { ...taskInclude, _count: { select: { runs: true } } },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take,
+      }),
+    ]);
+    return ok({ total, page, pageSize, list });
+  } catch (e) {
+    return handleError(e, "org/manage/task");
+  }
+}
+
+/** 创建定时任务（保存时即计算下一次触发时间） */
+export async function POST(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const parsed = taskSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+    const data = parsed.data;
+    if (!(await canManageOrg(auth.user, data.orgId))) return fail("无权操作该组织", 403);
+
+    const triggerError = validateTaskTriggerAction(data);
+    if (triggerError) return fail(triggerError, 400);
+    const refError = await validateTaskRefs(data.orgId, data);
+    if (refError) return fail(refError, 400);
+
+    if (data.triggerType === "once") {
+      const onceAt = new Date(data.onceAt!);
+      if (onceAt.getTime() <= Date.now()) return fail("触发时间必须晚于当前时间", 400);
+    }
+
+    const task = await prisma.scheduledTask.create({
+      data: {
+        ...buildTaskData(data, data.orgId),
+        nextRunAt: computeNextRun(
+          {
+            triggerType: data.triggerType,
+            runTime: data.runTime,
+            weekday: data.weekday,
+            dayOfMonth: data.dayOfMonth,
+            month: data.month,
+            onceAt: data.onceAt ? new Date(data.onceAt) : null,
+          },
+          new Date()
+        ),
+      },
+      include: { ...taskInclude, _count: { select: { runs: true } } },
+    });
+    return ok(task, 201);
+  } catch (e) {
+    return handleError(e, "org/manage/task");
+  }
+}

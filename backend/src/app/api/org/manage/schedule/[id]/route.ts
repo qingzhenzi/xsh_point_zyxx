@@ -1,0 +1,151 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { buildScheduleSnapshot, validateScheduleRefs } from "@/lib/schedule";
+import type { Prisma } from "@prisma/client";
+
+const scheduleInclude = {
+  orgUser: { select: { id: true, name: true, active: true, userId: true } },
+  timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+  workTemplate: { select: { id: true, name: true } },
+  pointTemplate: { select: { id: true, name: true, point: true } },
+  failPointTemplate: { select: { id: true, name: true, point: true } },
+} satisfies Prisma.ScheduleInclude;
+
+/** 管理者 OR 日程目标成员（已绑定账号）可查看详情 */
+async function canViewSchedule(userId: string, scheduleId: string) {
+  const schedule = await prisma.schedule.findUnique({ where: { id: scheduleId } });
+  if (!schedule) return { schedule: null, allowed: false, manager: false };
+  const manager = await canManageOrg({ id: userId } as never, schedule.orgId).catch(() => false);
+  if (manager) return { schedule, allowed: true, manager: true };
+  const mine = await prisma.orgUser.findFirst({ where: { orgId: schedule.orgId, userId } });
+  return { schedule, allowed: !!mine && schedule.orgUserId === mine.id, manager: false };
+}
+
+/** 日程详情（事件流 + 状态变化申请线程） */
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const { id } = await params;
+
+    const { schedule, allowed, manager } = await canViewSchedule(auth.user.id, id);
+    if (!schedule) return fail("日程不存在", 404);
+    if (!allowed) return fail("无权查看该日程", 403);
+
+    const full = await prisma.schedule.findUnique({
+      where: { id },
+      include: {
+        ...scheduleInclude,
+        events: { orderBy: { createdAt: "asc" } },
+        changeRequests: {
+          orderBy: { createdAt: "desc" },
+          ...(manager ? {} : { where: { active: true } }),
+          include: {
+            events: {
+              orderBy: { createdAt: "asc" },
+              ...(manager ? {} : { where: { active: true } }),
+              include: { attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } } },
+            },
+          },
+        },
+      },
+    });
+    return ok(full);
+  } catch (e) {
+    return handleError(e, "org/manage/schedule/[id]");
+  }
+}
+
+const patchSchema = z.object({
+  title: z.string().trim().min(1, "标题不能为空").max(100).optional(),
+  content: z.string().trim().max(2000).nullable().optional(),
+  timeSlotId: z.string().nullable().optional(),
+  /** 换绑目标成员 */
+  orgUserId: z.string().nullable().optional(),
+  workTemplateId: z.string().nullable().optional(),
+  pointTemplateId: z.string().nullable().optional(),
+  failPointTemplateId: z.string().nullable().optional(),
+  expireTime: z.string().nullable().optional(),
+});
+
+/**
+ * 编辑日程内容（仅管理者，仅进行中/未归档日程；每次修改追加一条 edit 事件快照）。
+ * undefined = 不变，null = 清空。
+ */
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const parsed = patchSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+    const { id } = await params;
+
+    const schedule = await prisma.schedule.findUnique({ where: { id } });
+    if (!schedule) return fail("日程不存在", 404);
+    if (!(await canManageOrg(auth.user, schedule.orgId))) return fail("无权操作该组织", 403);
+    if (!schedule.active) return fail("已归档日程不可编辑", 400);
+    if (schedule.status !== "pending") return fail("仅进行中的日程可编辑", 400);
+
+    const data = parsed.data;
+    const next = {
+      title: (data.title ?? schedule.title).trim(),
+      content: data.content !== undefined ? data.content : schedule.content,
+      timeSlotId: data.timeSlotId !== undefined ? data.timeSlotId : schedule.timeSlotId,
+      orgUserId: data.orgUserId !== undefined ? data.orgUserId : schedule.orgUserId,
+      workTemplateId: data.workTemplateId !== undefined ? data.workTemplateId : schedule.workTemplateId,
+      pointTemplateId: data.pointTemplateId !== undefined ? data.pointTemplateId : schedule.pointTemplateId,
+      failPointTemplateId: data.failPointTemplateId !== undefined ? data.failPointTemplateId : schedule.failPointTemplateId,
+      expireTime:
+        data.expireTime !== undefined
+          ? data.expireTime
+            ? new Date(data.expireTime)
+            : null
+          : schedule.expireTime,
+    };
+    if (!next.orgUserId) return fail("日程必须绑定目标成员", 400);
+    if (!next.title) return fail("标题不能为空", 400);
+    if (next.expireTime && isNaN(next.expireTime.getTime())) return fail("过期时间格式无效", 400);
+
+    const refError = await validateScheduleRefs(schedule.orgId, {
+      timeSlotId: next.timeSlotId,
+      workTemplateId: next.workTemplateId,
+      pointTemplateId: next.pointTemplateId,
+      failPointTemplateId: next.failPointTemplateId,
+    });
+    if (refError) return fail(refError, 400);
+    const targetUser = await prisma.orgUser.findFirst({ where: { id: next.orgUserId!, orgId: schedule.orgId } });
+    if (!targetUser) return fail("目标成员不存在", 404);
+    if (!targetUser.active) return fail("目标成员已归档", 400);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.schedule.update({ where: { id }, data: next, include: scheduleInclude });
+      const snapshot = await buildScheduleSnapshot(tx, next);
+      await tx.scheduleEvent.create({
+        data: {
+          orgId: schedule.orgId,
+          scheduleId: id,
+          type: "edit",
+          title: next.title,
+          content: next.content,
+          timeSlotId: next.timeSlotId,
+          orgUserId: next.orgUserId,
+          workTemplateId: next.workTemplateId,
+          pointTemplateId: next.pointTemplateId,
+          failPointTemplateId: next.failPointTemplateId,
+          expireTime: next.expireTime,
+          status: row.status,
+          snapshot: snapshot as unknown as Prisma.InputJsonValue,
+          operatorUserId: auth.user.id,
+          operatorName: auth.user.name,
+        },
+      });
+      return row;
+    });
+    return ok(updated);
+  } catch (e) {
+    return handleError(e, "org/manage/schedule/[id]");
+  }
+}

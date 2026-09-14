@@ -14,6 +14,9 @@ import OrgGroups from "@/components/org/OrgGroups.vue";
 import OrgTimeSlots from "@/components/org/OrgTimeSlots.vue";
 import OrgArchived from "@/components/org/OrgArchived.vue";
 import OrgAlerts from "@/components/org/OrgAlerts.vue";
+import OrgSchedule from "@/components/org/OrgSchedule.vue";
+import OrgScheduleTasks from "@/components/org/OrgScheduleTasks.vue";
+import MySchedule from "@/components/org/MySchedule.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -36,6 +39,9 @@ const worksRef = ref<InstanceType<typeof OrgWorks>>();
 const slotsRef = ref<InstanceType<typeof OrgTimeSlots>>();
 const groupsRef = ref<InstanceType<typeof OrgGroups>>();
 const archivedRef = ref<InstanceType<typeof OrgArchived>>();
+const scheduleRef = ref<InstanceType<typeof OrgSchedule>>();
+const scheduleTasksRef = ref<InstanceType<typeof OrgScheduleTasks>>();
+const myScheduleRef = ref<InstanceType<typeof MySchedule>>();
 
 function onTabChange() {
   membersRef.value?.reload?.();
@@ -46,6 +52,9 @@ function onTabChange() {
   slotsRef.value?.reload?.();
   groupsRef.value?.reload?.();
   archivedRef.value?.reload?.();
+  scheduleRef.value?.reload?.();
+  scheduleTasksRef.value?.reload?.();
+  myScheduleRef.value?.reload?.();
 }
 
 /** 是否有管理权（superadmin 或 org owner）——与管理端接口权限一致 */
@@ -230,12 +239,16 @@ onMounted(load);
             <el-tab-pane name="works" label="工作模板" lazy><OrgWorks ref="worksRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="timeslots" label="时段配置" lazy><OrgTimeSlots ref="slotsRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="groups" label="组预设" lazy><OrgGroups ref="groupsRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="schedule" label="日程" lazy><OrgSchedule ref="scheduleRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="scheduleTasks" label="定时任务" lazy><OrgScheduleTasks ref="scheduleTasksRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane name="mySchedule" label="我的日程" lazy><MySchedule ref="myScheduleRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="archived" label="归档数据" lazy><OrgArchived ref="archivedRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="alerts" label="公告" lazy>
               <OrgAlerts :org-id="orgId" :can-manage="canManage" />
             </el-tab-pane>
           </template>
           <template v-else>
+            <el-tab-pane name="mySchedule" label="我的日程" lazy><MySchedule ref="myScheduleRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="alerts" label="组织公告" lazy>
               <OrgAlerts :org-id="orgId" :can-manage="canManage" />
             </el-tab-pane>

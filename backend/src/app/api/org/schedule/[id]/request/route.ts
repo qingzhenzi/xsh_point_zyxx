@@ -1,0 +1,132 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { getMyOrgUser } from "../../route";
+
+const submitSchema = z.object({
+  /** 申请人主张：done 完成 / failed 失败 */
+  targetType: z.enum(["done", "failed"]),
+  /** 状态说明（展示标题） */
+  title: z.string().trim().max(100).optional(),
+  content: z.string().trim().max(2000).optional(),
+  /** 期望发放分值（覆盖模板分值，审核通过时校验模板范围；缺省按模板） */
+  point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
+});
+
+/**
+ * 提交日程完成/失败申请（成员端；支持 multipart 附件：data=JSON 字符串，files=附件）。
+ * 规则：
+ * - 仅本人进行中（pending）且未归档的日程可提交；
+ * - 已有受理中（open）申请时追加事件（若上一条提交尚未审核，则拒绝重复提交）；
+ * - 驳回（getActive=failed）后申请保持 open，可直接再次提交。
+ */
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const { id } = await params;
+
+    let parsedBody: unknown;
+    let form: FormData | null = null;
+    const contentType = req.headers.get("content-type") ?? "";
+    if (contentType.includes("multipart/form-data")) {
+      form = await req.formData();
+      const raw = form.get("data");
+      if (typeof raw !== "string") return fail("缺少 data 字段", 400);
+      try {
+        parsedBody = JSON.parse(raw);
+      } catch {
+        return fail("data 字段必须是合法 JSON", 400);
+      }
+    } else {
+      parsedBody = await req.json().catch(() => null);
+    }
+    const parsed = submitSchema.safeParse(parsedBody);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+    const { targetType, title, content, point } = parsed.data;
+
+    const schedule = await prisma.schedule.findUnique({ where: { id } });
+    if (!schedule) return fail("日程不存在", 404);
+    const mine = await getMyOrgUser(schedule.orgId, auth.user.id);
+    if (!mine || schedule.orgUserId !== mine.id) return fail("无权操作该日程", 403);
+    if (!schedule.active) return fail("该日程已归档", 400);
+    if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
+    if (!mine.active) return fail("成员已归档，无法提交申请", 400);
+
+    // 受理中的申请：存在则追加事件；但有未审核提交时拒绝（避免重复提交刷屏）
+    const openRequest = await prisma.scheduleChangeRequest.findFirst({
+      where: { scheduleId: id, status: "open", active: true },
+      orderBy: { createdAt: "desc" },
+    });
+    if (openRequest) {
+      const pendingCount = await prisma.scheduleChangeEvent.count({
+        where: { requestId: openRequest.id, getActive: null, active: true },
+      });
+      if (pendingCount > 0) return fail("已有待审核的申请，请等待审核结果", 400);
+    }
+
+    const request = await prisma.$transaction(async (tx) => {
+      const req0 =
+        openRequest ??
+        (await tx.scheduleChangeRequest.create({
+          data: { orgId: schedule.orgId, scheduleId: id, status: "open" },
+        }));
+      await tx.scheduleChangeEvent.create({
+        data: {
+          orgId: schedule.orgId,
+          requestId: req0.id,
+          putActive: targetType,
+          title: title ?? null,
+          content: content ?? null,
+          point: point ?? null,
+          submitterUserId: auth.user.id,
+          submitterName: auth.user.name,
+        },
+      });
+      return req0;
+    });
+
+    // 附件（≤5 个、单个 ≤5MB，先校验再落盘，失败清理）
+    let attachments: { fileName: string; fileSize: number; mimeType: string; storageKey: string }[] = [];
+    if (form) {
+      const files = form.getAll("files").filter((f): f is File => f instanceof File);
+      if (files.length) {
+        if (files.length > MAX_ATTACHMENTS_PER_LOG) {
+          return fail(`附件数量不能超过 ${MAX_ATTACHMENTS_PER_LOG} 个`, 400);
+        }
+        for (const f of files) {
+          if (f.size > MAX_ATTACHMENT_SIZE) return fail(`附件「${f.name}」超过 5MB 限制`, 400);
+          if (f.size === 0) return fail(`附件「${f.name}」为空文件`, 400);
+        }
+        const lastEvent = await prisma.scheduleChangeEvent.findFirst({
+          where: { requestId: request.id },
+          orderBy: { createdAt: "desc" },
+        });
+        try {
+          for (const f of files) attachments.push(await saveUpload(schedule.orgId, f));
+          await prisma.scheduleChangeEventAttachment.createMany({
+            data: attachments.map((a) => ({ ...a, orgId: schedule.orgId, eventId: lastEvent!.id })),
+          });
+        } catch (err) {
+          await Promise.allSettled(attachments.map((a) => deleteStoredFile(a.storageKey)));
+          throw err;
+        }
+      }
+    }
+
+    const full = await prisma.scheduleChangeRequest.findUnique({
+      where: { id: request.id },
+      include: {
+        events: {
+          orderBy: { createdAt: "asc" },
+          include: { attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } } },
+        },
+      },
+    });
+    return ok(full, 201);
+  } catch (e) {
+    return handleError(e, "org/schedule/[id]/request");
+  }
+}

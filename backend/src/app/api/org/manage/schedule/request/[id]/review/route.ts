@@ -1,0 +1,157 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { canManageOrg } from "@/lib/org";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { buildScheduleSnapshot, issueTemplatePoints } from "@/lib/schedule";
+import type { Prisma } from "@prisma/client";
+
+const reviewSchema = z.object({
+  /** 审核结论：done 通过（按 putActive 落地）/ failed 驳回（保持 open，可重新提交）/ close 关闭 */
+  result: z.enum(["done", "failed", "close"]),
+  /** 通过且 putActive=done 时的发放分值覆盖（走模板范围校验） */
+  point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
+  /** 审核备注 */
+  content: z.string().trim().max(500).optional(),
+});
+
+/**
+ * 审核日程状态变化申请（管理者）。
+ * done：日程状态改为申请人主张的 putActive，按模板发分（done→pointTemplateId / failed→failPointTemplateId），申请关闭；
+ * failed：驳回本次提交，申请保持 open，成员可重新提交；
+ * close：关闭申请，成员此后不可再提交（管理者不受限）。
+ */
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireUser();
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const parsed = reviewSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+    const { result, point, content } = parsed.data;
+    const { id } = await params;
+
+    const request = await prisma.scheduleChangeRequest.findUnique({
+      where: { id },
+      include: { schedule: true },
+    });
+    if (!request) return fail("申请不存在", 404);
+    if (!(await canManageOrg(auth.user, request.orgId))) return fail("无权操作该组织", 403);
+    if (!request.active) return fail("已归档申请不可审核", 400);
+    if (request.status !== "open") return fail("该申请已关闭", 400);
+
+    // 待审核事件 = 最新一条未审核的提交
+    const pendingEvent = await prisma.scheduleChangeEvent.findFirst({
+      where: { requestId: id, getActive: null, active: true },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (result === "close") {
+      // 直接关闭（有待审提交时先将其标记为已处理，防止队列积压）
+      if (pendingEvent) {
+        await prisma.scheduleChangeEvent.update({
+          where: { id: pendingEvent.id },
+          data: {
+            getActive: "failed",
+            reviewContent: content ?? null,
+            reviewerUserId: auth.user.id,
+            reviewerName: auth.user.name,
+          },
+        });
+      }
+      await prisma.scheduleChangeRequest.update({ where: { id }, data: { status: "closed" } });
+      return ok({ action: "close" });
+    }
+    if (!pendingEvent) return fail("没有待审核的申请", 400);
+
+    const schedule = request.schedule;
+    const putActive = pendingEvent.putActive as "done" | "failed";
+
+    if (result === "failed") {
+      // 驳回：仅记录结论，申请保持 open
+      await prisma.scheduleChangeEvent.update({
+        where: { id: pendingEvent.id },
+        data: {
+          getActive: "failed",
+          reviewContent: content ?? null,
+          reviewerUserId: auth.user.id,
+          reviewerName: auth.user.name,
+        },
+      });
+      return ok({ action: "failed" });
+    }
+
+    // result === "done"：通过并落地（schedule 必须仍是 pending 且未归档）
+    if (!schedule.active) return fail("日程已归档，无法审核", 400);
+    if (schedule.status !== "pending") return fail("该日程已处理，无法审核", 400);
+
+    const issuedPoint = await prisma.$transaction(async (tx) => {
+      await tx.scheduleChangeEvent.update({
+        where: { id: pendingEvent.id },
+        data: {
+          getActive: "done",
+          reviewContent: content ?? null,
+          point: point ?? pendingEvent.point,
+          reviewerUserId: auth.user.id,
+          reviewerName: auth.user.name,
+        },
+      });
+      await tx.scheduleChangeRequest.update({ where: { id }, data: { status: "closed" } });
+      await tx.schedule.update({ where: { id: schedule.id }, data: { status: putActive } });
+      const snapshot = await buildScheduleSnapshot(tx, schedule);
+      await tx.scheduleEvent.create({
+        data: {
+          orgId: schedule.orgId,
+          scheduleId: schedule.id,
+          type: "status",
+          title: schedule.title,
+          content: schedule.content,
+          timeSlotId: schedule.timeSlotId,
+          orgUserId: schedule.orgUserId,
+          workTemplateId: schedule.workTemplateId,
+          pointTemplateId: schedule.pointTemplateId,
+          failPointTemplateId: schedule.failPointTemplateId,
+          expireTime: schedule.expireTime,
+          status: putActive,
+          statusNote: content ?? null,
+          snapshot: snapshot as unknown as Prisma.InputJsonValue,
+          operatorUserId: auth.user.id,
+          operatorName: auth.user.name,
+        },
+      });
+      if (putActive === "done" && schedule.pointTemplateId) {
+        const r = await issueTemplatePoints(tx, {
+          orgId: schedule.orgId,
+          orgUserId: schedule.orgUserId!,
+          templateId: schedule.pointTemplateId,
+          amountOverride: point ?? pendingEvent.point,
+          note: `日程完成：${schedule.title}`,
+          timeSlotId: schedule.timeSlotId,
+        });
+        return r.point;
+      }
+      if (putActive === "failed" && schedule.failPointTemplateId) {
+        const r = await issueTemplatePoints(tx, {
+          orgId: schedule.orgId,
+          orgUserId: schedule.orgUserId!,
+          templateId: schedule.failPointTemplateId,
+          amountOverride: point ?? pendingEvent.point,
+          note: `日程失败：${schedule.title}`,
+          timeSlotId: schedule.timeSlotId,
+        });
+        return r.point;
+      }
+      return null;
+    });
+
+    const updated = await prisma.schedule.findUnique({
+      where: { id: schedule.id },
+      include: {
+        orgUser: { select: { id: true, name: true, active: true } },
+        timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+      },
+    });
+    return ok({ action: "done", schedule: updated, issuedPoint });
+  } catch (e) {
+    return handleError(e, "org/manage/schedule/request/[id]/review");
+  }
+}

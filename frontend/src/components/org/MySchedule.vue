@@ -1,0 +1,376 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from "vue";
+import { Plus, Refresh, View } from "@element-plus/icons-vue";
+import { ElMessage } from "element-plus";
+import { orgApi, type Schedule, type ScheduleChangeRequest, type ScheduleEvent, type TimeSlot } from "@/api";
+
+const props = defineProps<{ orgId: string }>();
+
+/* ---------- 列表 ---------- */
+const list = ref<Schedule[]>([]);
+const total = ref(0);
+const loading = ref(false);
+const bound = ref(true); // 是否已绑定组织成员
+const memberName = ref("");
+const query = reactive({ page: 1, pageSize: 20, status: "", expired: false, q: "" });
+
+async function load() {
+  loading.value = true;
+  try {
+    const data = await orgApi.mySchedule.list(props.orgId, {
+      page: query.page,
+      pageSize: query.pageSize,
+      status: query.status || undefined,
+      expired: query.expired ? "1" : undefined,
+      q: query.q || undefined,
+    });
+    list.value = data.list;
+    total.value = data.total;
+    bound.value = true;
+    memberName.value = data.memberName;
+  } catch (e) {
+    if (e instanceof Error && e.message.includes("未绑定")) {
+      bound.value = false;
+      list.value = [];
+      total.value = 0;
+    } else {
+      throw e;
+    }
+  } finally {
+    loading.value = false;
+  }
+}
+
+function applyFilter() {
+  query.page = 1;
+  load();
+}
+
+defineExpose({ reload: load });
+
+function fmtTime(d?: string | null) {
+  return d ? new Date(d).toLocaleString("zh-CN", { hour12: false }) : "-";
+}
+
+function isExpired(row: Schedule) {
+  return row.status === "pending" && !!row.expireTime && new Date(row.expireTime).getTime() < Date.now();
+}
+
+function expireLeft(row: Schedule) {
+  if (row.status !== "pending" || !row.expireTime) return "";
+  const diff = new Date(row.expireTime).getTime() - Date.now();
+  if (diff <= 0) return "已过期";
+  const h = Math.floor(diff / 3_600_000);
+  if (h >= 24) return `剩 ${Math.floor(h / 24)} 天`;
+  if (h >= 1) return `剩 ${h} 小时`;
+  return `剩 ${Math.max(1, Math.floor(diff / 60_000))} 分钟`;
+}
+
+const statusMap: Record<string, { label: string; type: "warning" | "success" | "danger" | "info" }> = {
+  pending: { label: "进行中", type: "warning" },
+  done: { label: "已完成", type: "success" },
+  failed: { label: "未完成", type: "danger" },
+  error: { label: "异常", type: "info" },
+};
+
+/* ---------- 提交申请 ---------- */
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const submitVisible = ref(false);
+const submitting = ref(false);
+const submitRow = ref<Schedule | null>(null);
+const submitForm = reactive({
+  targetType: "done" as "done" | "failed",
+  title: "",
+  content: "",
+  point: undefined as number | undefined,
+});
+const fileList = ref<never[]>([]);
+
+function openSubmit(row: Schedule) {
+  submitRow.value = row;
+  submitForm.targetType = "done";
+  submitForm.title = "";
+  submitForm.content = "";
+  submitForm.point = undefined;
+  fileList.value = [];
+  submitVisible.value = true;
+}
+
+function onFileChange(file: { raw?: File }) {
+  if (file.raw && file.raw.size > MAX_FILE_SIZE) {
+    ElMessage.warning(`附件「${file.raw.name}」超过 5MB 限制`);
+    fileList.value = fileList.value.filter((f: never) => (f as { uid?: number }).uid !== (file as { uid?: number }).uid) as never;
+  }
+}
+
+function collectFiles(): File[] {
+  return (fileList.value as unknown as { raw?: File }[]).map((f) => f.raw).filter((f): f is File => !!f);
+}
+
+async function submitRequest() {
+  if (!submitRow.value) return;
+  const files = collectFiles();
+  submitting.value = true;
+  try {
+    await orgApi.mySchedule.submit(
+      submitRow.value.id,
+      {
+        targetType: submitForm.targetType,
+        title: submitForm.title || undefined,
+        content: submitForm.content || undefined,
+        ...(submitForm.point != null && { point: submitForm.point }),
+      },
+      files
+    );
+    ElMessage.success("申请已提交，等待管理者审核");
+    submitVisible.value = false;
+    load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "提交失败");
+  } finally {
+    submitting.value = false;
+  }
+}
+
+/* ---------- 详情 ---------- */
+const detailVisible = ref(false);
+const detailLoading = ref(false);
+const detail = ref<(Schedule & { events: ScheduleEvent[]; changeRequests: ScheduleChangeRequest[] }) | null>(null);
+
+async function openDetail(row: Schedule) {
+  detailVisible.value = true;
+  detailLoading.value = true;
+  detail.value = null;
+  try {
+    detail.value = await orgApi.mySchedule.detail(row.id);
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "获取详情失败");
+    detailVisible.value = false;
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+const eventTypeMap: Record<string, string> = { create: "创建", edit: "修改", status: "状态变更", task: "定时生成" };
+
+/** 当前日程是否有待审核的提交（有则不能重复提交） */
+function hasPendingSubmit(reqs: ScheduleChangeRequest[] | undefined) {
+  return !!reqs?.some((r) => r.status === "open" && r.events.some((e) => e.getActive === null && e.active));
+}
+
+const canSubmit = computed(() => {
+  if (!detail.value) return false;
+  const d = detail.value;
+  return d.active && d.status === "pending" && !hasPendingSubmit(d.changeRequests);
+});
+
+function attachmentUrl(id: string, download = false) {
+  return orgApi.scheduleAttachmentUrl(id, download);
+}
+
+function slotLabel(s: TimeSlot) {
+  return s.startTime && s.endTime ? `${s.name}（${s.startTime}~${s.endTime}）` : s.name;
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div class="my-schedule">
+    <template v-if="bound">
+      <div class="toolbar">
+        <el-select v-model="query.status" placeholder="状态" clearable style="width: 120px" @change="applyFilter">
+          <el-option label="进行中" value="pending" />
+          <el-option label="已完成" value="done" />
+          <el-option label="未完成" value="failed" />
+        </el-select>
+        <el-checkbox v-model="query.expired" @change="applyFilter">仅已过期</el-checkbox>
+        <el-input v-model="query.q" placeholder="搜索标题/内容" clearable style="width: 180px" @keyup.enter="applyFilter" @clear="applyFilter" />
+        <div class="toolbar-space" />
+        <el-button :icon="Refresh" @click="load" />
+      </div>
+
+      <el-table :data="list" v-loading="loading" border stripe>
+        <el-table-column label="标题" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="row-title" @click="openDetail(row)">{{ row.title }}</span>
+            <div v-if="row.content" class="row-sub">{{ row.content }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="时段" width="130">
+          <template #default="{ row }"><span class="td-muted">{{ row.timeSlot?.name ?? "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="完成奖励" width="150">
+          <template #default="{ row }">
+            <el-tag v-if="row.pointTemplate" size="small" effect="plain" type="success">{{ row.pointTemplate.name }}（{{ row.pointTemplate.point }}分）</el-tag>
+            <span v-else class="td-muted">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="过期时间" width="200">
+          <template #default="{ row }">
+            <span v-if="row.expireTime" :class="isExpired(row) ? 'expired-text' : 'td-muted'">
+              {{ fmtTime(row.expireTime) }}
+              <el-tag v-if="isExpired(row)" size="small" type="danger" effect="light" style="margin-left: 4px">已过期</el-tag>
+              <span v-else class="left-hint">{{ expireLeft(row) }}</span>
+            </span>
+            <span v-else class="td-muted">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag :type="statusMap[row.status]?.type ?? 'info'" effect="light">{{ statusMap[row.status]?.label ?? row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="170" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" plain :icon="View" @click="openDetail(row)">详情</el-button>
+            <el-button v-if="row.active && row.status === 'pending'" size="small" type="success" :icon="Plus" @click="openSubmit(row)">申请</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="pager">
+        <el-pagination
+          layout="total, prev, pager, next"
+          :total="total"
+          :page-size="query.pageSize"
+          v-model:current-page="query.page"
+          @current-change="load"
+        />
+      </div>
+    </template>
+    <el-empty v-else description="未绑定该组织的成员账号，暂无日程" />
+
+    <!-- 提交申请 -->
+    <el-dialog v-model="submitVisible" :title="`提交申请 - ${submitRow?.title ?? ''}`" width="520px" destroy-on-close>
+      <el-form label-width="90px">
+        <el-form-item label="主张" required>
+          <el-radio-group v-model="submitForm.targetType">
+            <el-radio-button value="done">已完成</el-radio-button>
+            <el-radio-button value="failed">未完成</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="标题">
+          <el-input v-model="submitForm.title" maxlength="100" placeholder="一句话说明（选填）" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="submitForm.content" type="textarea" :rows="3" maxlength="2000" placeholder="详细说明（选填）" />
+        </el-form-item>
+        <el-form-item v-if="submitForm.targetType === 'done' && submitRow?.pointTemplate" label="期望分值">
+          <el-input-number v-model="submitForm.point" :min="1" placeholder="留空按模板分值" />
+          <div class="field-hint">留空按「{{ submitRow.pointTemplate.name }}」的 {{ submitRow.pointTemplate.point }} 分发放，最终以审核为准</div>
+        </el-form-item>
+        <el-form-item label="附件">
+          <el-upload v-model:file-list="fileList" :auto-upload="false" :limit="5" multiple :on-change="onFileChange" :on-exceed="() => ElMessage.warning('最多 5 个附件')">
+            <el-button>选择附件</el-button>
+            <template #tip>
+              <div class="field-hint">任意类型，单个 ≤ 5MB，最多 5 个</div>
+            </template>
+          </el-upload>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="submitVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitRequest">提交申请</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 详情抽屉 -->
+    <el-drawer v-model="detailVisible" :title="detail?.title ?? '日程详情'" size="520px">
+      <div v-loading="detailLoading">
+        <template v-if="detail">
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item label="状态">
+              <el-tag :type="statusMap[detail.status]?.type ?? 'info'" effect="light">{{ statusMap[detail.status]?.label ?? detail.status }}</el-tag>
+              <el-tag v-if="isExpired(detail)" size="small" type="danger" effect="light" style="margin-left: 6px">已过期</el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="内容"><span :class="detail.content ? '' : 'td-muted'">{{ detail.content || "（无）" }}</span></el-descriptions-item>
+            <el-descriptions-item label="时段">{{ detail.timeSlot ? slotLabel(detail.timeSlot as TimeSlot) : "-" }}</el-descriptions-item>
+            <el-descriptions-item label="完成奖励">{{ detail.pointTemplate ? `${detail.pointTemplate.name}（${detail.pointTemplate.point}分）` : "-" }}</el-descriptions-item>
+            <el-descriptions-item label="过期时间">{{ fmtTime(detail.expireTime) }}</el-descriptions-item>
+            <el-descriptions-item label="创建时间">{{ fmtTime(detail.createdAt) }}</el-descriptions-item>
+          </el-descriptions>
+
+          <div class="detail-actions" v-if="canSubmit">
+            <el-button type="success" :icon="Plus" @click="openSubmit(detail)">提交完成/失败申请</el-button>
+          </div>
+          <el-alert
+            v-else-if="detail.status === 'pending' && hasPendingSubmit(detail.changeRequests)"
+            type="warning" :closable="false" show-icon style="margin-top: 12px"
+            title="已有待审核的申请，请等待审核结果"
+          />
+
+          <div class="section-title">变更记录</div>
+          <el-timeline style="padding-left: 4px">
+            <el-timeline-item
+              v-for="ev in detail.events"
+              :key="ev.id"
+              :timestamp="`${fmtTime(ev.createdAt)} · ${ev.operatorName ?? '系统'}`"
+              :type="ev.type === 'create' ? 'primary' : ev.type === 'status' ? (ev.status === 'done' ? 'success' : ev.status === 'failed' ? 'danger' : 'warning') : 'info'"
+            >
+              <div class="ev-head">
+                <el-tag size="small" effect="plain">{{ eventTypeMap[ev.type] ?? ev.type }}</el-tag>
+                <span class="ev-status">{{ ev.statusNote ?? "" }}</span>
+              </div>
+              <div class="ev-body">{{ ev.title }}<template v-if="ev.content"> — {{ ev.content }}</template></div>
+            </el-timeline-item>
+          </el-timeline>
+
+          <div class="section-title">我的申请（{{ detail.changeRequests.length }}）</div>
+          <el-empty v-if="!detail.changeRequests.length" description="暂无申请" :image-size="60" />
+          <div v-for="req in detail.changeRequests" :key="req.id" class="req-card">
+            <div class="req-head">
+              <el-tag :type="req.status === 'open' ? 'warning' : 'info'" size="small" effect="light">
+                {{ req.status === "open" ? "受理中" : "已关闭" }}
+              </el-tag>
+              <span class="td-muted">{{ fmtTime(req.createdAt) }}</span>
+            </div>
+            <div v-for="ev in req.events" :key="ev.id" class="req-event">
+              <div class="req-event-main">
+                <el-tag size="small" :type="ev.getActive === 'done' ? 'success' : ev.getActive === 'failed' ? 'danger' : ev.getActive === 'close' ? 'info' : 'warning'" effect="light">
+                  {{ ev.getActive === null ? "待审核" : ev.getActive === "done" ? "已通过" : ev.getActive === "failed" ? "已驳回" : "已关闭" }}
+                </el-tag>
+                <span>主张「{{ ev.putActive === "done" ? "完成" : "失败" }}」</span>
+                <span v-if="ev.point != null" class="td-muted">期望 {{ ev.point }} 分</span>
+              </div>
+              <div v-if="ev.title || ev.content" class="req-event-body">{{ ev.title }}<template v-if="ev.content">：{{ ev.content }}</template></div>
+              <div v-if="ev.reviewContent" class="req-event-review">审核备注：{{ ev.reviewContent }}</div>
+              <div class="req-event-meta td-muted">{{ fmtTime(ev.createdAt) }} · {{ ev.submitterName ?? "-" }}</div>
+              <div v-if="ev.attachments?.length" class="req-att">
+                <a v-for="a in ev.attachments" :key="a.id" :href="attachmentUrl(a.id)" target="_blank" class="att-link">📎 {{ a.fileName }}</a>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </el-drawer>
+  </div>
+</template>
+
+<style scoped>
+.my-schedule { display: flex; flex-direction: column; gap: 12px; }
+.toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.toolbar-space { flex: 1; }
+.pager { display: flex; justify-content: flex-end; }
+.td-muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.row-title { cursor: pointer; color: var(--el-color-primary); font-weight: 500; }
+.row-sub { color: var(--el-text-color-secondary); font-size: 12px; margin-top: 2px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expired-text { color: var(--el-color-danger); font-size: 12px; }
+.left-hint { margin-left: 6px; color: var(--el-text-color-secondary); }
+.field-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.4; margin-top: 2px; }
+.detail-actions { margin-top: 12px; }
+.section-title { font-weight: 600; margin: 18px 0 10px; font-size: 14px; }
+.ev-head { display: flex; align-items: center; gap: 6px; }
+.ev-status { font-size: 12px; color: var(--el-text-color-secondary); }
+.ev-body { font-size: 13px; margin-top: 2px; }
+.req-card { border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
+.req-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.req-event { border-top: 1px dashed var(--el-border-color-lighter); padding: 8px 0; }
+.req-event-main { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.req-event-body { font-size: 13px; margin-top: 4px; }
+.req-event-review { font-size: 12px; color: var(--el-color-success); margin-top: 2px; }
+.req-event-meta { font-size: 12px; margin-top: 2px; }
+.req-att { margin-top: 4px; display: flex; flex-direction: column; gap: 2px; }
+.att-link { font-size: 12px; color: var(--el-color-primary); text-decoration: none; }
+.att-link:hover { text-decoration: underline; }
+</style>
