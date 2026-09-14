@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Search } from "@element-plus/icons-vue";
-import { orgApi, userApi, systemApi, type OrgUser, type PermissionCatalog, type PermTemplate, type User } from "@/api";
+import { orgApi, systemApi, type OrgUser, type PermissionCatalog, type PermTemplate, type User } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import PermissionEditor from "@/components/PermissionEditor.vue";
 
@@ -59,8 +59,8 @@ async function load() {
 async function searchUsers() {
   inviteSearching.value = true;
   try {
-    const data = await userApi.list({ page: 1, pageSize: 20, q: inviteQ.value.trim() || undefined });
-    inviteResults.value = data.list;
+    const data = await orgApi.candidates(props.orgId, inviteQ.value.trim() || undefined);
+    inviteResults.value = data.list as unknown as User[];
   } finally {
     inviteSearching.value = false;
   }

@@ -794,7 +794,7 @@ defineExpose({ reload: load });
         <el-form-item v-if="auth.hasRole('admin')">
           <div class="bind-box">
             <div class="bind-label">绑定系统账号（可选）</div>
-            <UserSelect v-model="addForm.userId" placeholder="搜索并选择系统用户" />
+            <UserSelect v-model="addForm.userId" :org-id="orgId" placeholder="搜索并选择系统用户" />
             <div class="bind-tip">绑定后该成员可凭系统账号查看所属组织</div>
           </div>
         </el-form-item>
@@ -829,7 +829,7 @@ defineExpose({ reload: load });
         <el-form-item v-if="auth.hasRole('admin')">
           <div class="bind-box">
             <div class="bind-label">绑定系统账号（可选）</div>
-            <UserSelect v-model="editForm.userId" placeholder="搜索并选择系统用户" />
+            <UserSelect v-model="editForm.userId" :org-id="orgId" placeholder="搜索并选择系统用户" />
           </div>
         </el-form-item>
         <el-form-item v-if="editForm.active" label="状态">

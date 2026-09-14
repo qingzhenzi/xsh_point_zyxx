@@ -651,6 +651,13 @@ export const orgApi = {
   /** 组织用户列表（邀请加入、持 RBAC 权限；查看需 member.manage，编辑仅 owner/超管） */
   listOrgUsers: (orgId: string, params?: { page?: number; pageSize?: number }) =>
     request<Paged<OrgUser>>({ method: "GET", url: "/org/manage/orguser", params: { orgId, ...params } }),
+  /** 可邀请的系统用户候选（owner/超管门；排除已是组织用户的账号） */
+  candidates: (orgId: string, q?: string) =>
+    request<{ list: { id: string; name: string; email: string; prems: string }[] }>({
+      method: "GET",
+      url: "/org/manage/orguser/candidates",
+      params: { orgId, q },
+    }),
   /** 邀请系统用户加入组织（仅 owner/超管） */
   inviteOrgUser: (orgId: string, userId: string, permissions?: string[]) =>
     request<OrgUser>({ method: "POST", url: "/org/manage/orguser", data: { orgId, userId, permissions } }),

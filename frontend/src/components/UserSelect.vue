@@ -1,22 +1,29 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { userApi, type User } from "@/api";
+import { orgApi } from "@/api";
 
 /**
- * 系统用户远程搜索选择器
- * 用于把组织成员绑定到系统账号（需要 admin+ 权限调用 /user/manage）
+ * 系统用户远程搜索选择器（组织所有者视角）
+ * 用于成员绑定系统账号 / 邀请组织用户。
+ * 走 /org/manage/orguser/candidates（owner/超管门），不依赖 admin 才能用的 /user/manage。
  */
-const props = defineProps<{ width?: string; placeholder?: string }>();
+const props = defineProps<{ orgId: string; width?: string; placeholder?: string }>();
 
 const modelValue = defineModel<string | null>({ default: null });
 
-const options = ref<User[]>([]);
+interface Candidate {
+  id: string;
+  name: string;
+  email: string;
+  prems: string;
+}
+const options = ref<Candidate[]>([]);
 const loading = ref(false);
 
 async function search(query: string) {
   loading.value = true;
   try {
-    const data = await userApi.list({ q: query || undefined, page: 1, pageSize: 30 });
+    const data = await orgApi.candidates(props.orgId, query || undefined);
     options.value = data.list;
   } catch {
     options.value = [];

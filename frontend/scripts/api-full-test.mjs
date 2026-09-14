@@ -1040,6 +1040,23 @@ console.log("\n── 两级 RBAC 权限 ──");
   const ouR = await sa("POST", "/org/manage/orguser", { orgId: rbacOrgId, userId: usInfo.id, permissions: ["org.member.manage"] });
   const ouId = ouR.json?.data?.id ?? "";
   ok("owner 邀请 us 为组织用户（member.manage）→ 201", ouR.status === 201 && !!ouId, `status=${ouR.status}`);
+
+  // 真实旅程：普通 user 角色的 owner（us 自己建的组织）也能搜索候选人 + 被邀组织用户能到达组织页
+  const cand = await us("GET", `/org/manage/orguser/candidates?orgId=${userCreatedOrgId}`);
+  ok("user-role owner 搜候选人 → 200（不依赖 admin 门的 /user/manage）", cand.status === 200 && Array.isArray(cand.json?.data?.list), `status=${cand.status}`);
+  const adInfo = (await ad("GET", "/user/info")).json.data;
+  const candAd = cand.json?.data?.list?.some((u) => u.id === adInfo.id);
+  ok("候选列表含 admin（排除已是组织用户的）", !!candAd, `list=${(cand.json?.data?.list ?? []).length}`);
+  const invAd = await us("POST", "/org/manage/orguser", { orgId: userCreatedOrgId, userId: adInfo.id, permissions: ["org.point.exec"] });
+  const invAdId = invAd.json?.data?.id ?? "";
+  ok("user-role owner 邀请 admin 为组织用户 → 201", invAd.status === 201 && !!invAdId, `status=${invAd.status}`);
+  const adSeesOrg = await ad("GET", `/org/info?id=${userCreatedOrgId}`);
+  ok("组织用户可打开组织详情 → 200（修复点）", adSeesOrg.status === 200, `status=${adSeesOrg.status}`);
+  const adOrgList = await ad("GET", "/org/info");
+  ok("组织用户的我的组织列表含受邀组织（导航可达）", (adOrgList.json?.data?.list ?? []).some((o) => o.id === userCreatedOrgId));
+  const adEsc = await ad("POST", "/org/manage/orguser", { orgId: userCreatedOrgId, userId: usInfo.id });
+  ok("组织用户（非 owner）不可再邀他人 → 403", adEsc.status === 403, `status=${adEsc.status}`);
+
   const ouDup = await sa("POST", "/org/manage/orguser", { orgId: rbacOrgId, userId: usInfo.id });
   ok("重复邀请同一用户 → 409", ouDup.status === 409, `status=${ouDup.status}`);
   ok("us 凭组织用户权限读成员列表 → 200", (await us("GET", `/org/manage/user?orgId=${rbacOrgId}`)).status === 200);

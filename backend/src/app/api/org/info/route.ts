@@ -30,21 +30,28 @@ export async function GET(req: Request) {
       const org = await orgDetail(id);
       if (!org) return fail("组织不存在", 404);
 
-      // 仅 superadmin / owner / 成员可见详情
+      // 仅 superadmin / owner / 成员 / 组织用户（受邀管理者）可见详情
       const isOwner = org.ownerUserId === auth.user.id;
       const isMember = await prisma.orgMember.findFirst({
         where: { orgId: id, userId: auth.user.id },
       });
-      if (!hasRole(auth.user.prems, ROLES.superadmin) && !isOwner && !isMember) {
+      const isOrgUser = await prisma.orgUser.findFirst({
+        where: { orgId: id, userId: auth.user.id, active: true },
+      });
+      if (!hasRole(auth.user.prems, ROLES.superadmin) && !isOwner && !isMember && !isOrgUser) {
         return fail("无权查看该组织", 403);
       }
       return ok(org);
     }
 
-    // 我相关的组织（我是 owner 或成员），分页
+    // 我相关的组织（我是 owner / 成员 / 组织用户），分页
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const where = {
-      OR: [{ ownerUserId: auth.user.id }, { orgMembers: { some: { userId: auth.user.id } } }],
+      OR: [
+        { ownerUserId: auth.user.id },
+        { orgMembers: { some: { userId: auth.user.id } } },
+        { orgUsers: { some: { userId: auth.user.id, active: true } } },
+      ],
     };
     const [total, list] = await Promise.all([
       prisma.org.count({ where }),
