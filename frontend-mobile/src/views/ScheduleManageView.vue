@@ -1,10 +1,11 @@
 <script setup lang="ts">
-/** 日程管理：创建（多时段+多选池+覆盖模板）/编辑/归档(填原因)/恢复/直接结评 + 搜索/过期筛选 + 只读详情（时段/事件/申请/附件） */
+/** 日程管理：创建（多时段+多选池+覆盖模板）/组日程（批次聚合卡片+成员列表+批量结评+动态增删成员）/批量编辑/归档(填原因)/搜索/过期筛选 + 只读详情 */
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast, showImagePreview } from "vant";
 import { orgApi, type Schedule, type TimeSlot, type PointTemplate, type WorkTemplate, type ScheduleAttachment } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 
 const router = useRouter();
@@ -38,6 +39,7 @@ function onSearch() {
   searchTimer = setTimeout(() => loadPage(true), 350);
 }
 
+/** pageSize 取大值：组日程按 batchId 聚合，避免分页拆散同一批次 */
 async function loadPage(reset = false) {
   if (!ctx.orgId) return;
   if (reset) {
@@ -48,7 +50,7 @@ async function loadPage(reset = false) {
   try {
     const d = await orgApi.schedule.list(ctx.orgId, {
       page: page.value,
-      pageSize: 20,
+      pageSize: 200,
       active: active.value ? "true" : "false",
       status: status.value || undefined,
       q: q.value || undefined,
@@ -56,14 +58,13 @@ async function loadPage(reset = false) {
     });
     total.value = d.total;
     list.value = reset ? d.list : [...list.value, ...d.list];
-    if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
-    else page.value += 1;
+    finished.value = true;
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     loading.value = false;
-    refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
+    refreshing.value = false;
   }
 }
 
@@ -80,6 +81,84 @@ async function loadBase() {
   slots.value = s.list;
   templates.value = t.list;
   works.value = w.list;
+}
+
+/* ---------- 组日程聚合（batchId 相同 = 同一次创建的组日程） ---------- */
+interface BatchGroup {
+  key: string;
+  batchId: string | null;
+  rows: Schedule[];
+  rep: Schedule;
+  title: string;
+  content: string;
+  total: number;
+  done: number;
+  failed: number;
+  error: number;
+  pending: number;
+  overdue: number;
+  requests: number;
+  pendingRows: Schedule[];
+  activeRows: Schedule[];
+  anyPending: boolean;
+  allArchived: boolean;
+  slotNames: string[];
+  expireTime: string | null;
+  createdAt: string;
+}
+const groups = computed<BatchGroup[]>(() => {
+  const map = new Map<string, Schedule[]>();
+  for (const s of list.value) {
+    const key = s.batchId ? `batch:${s.batchId}` : `single:${s.id}`;
+    const arr = map.get(key);
+    if (arr) arr.push(s);
+    else map.set(key, [s]);
+  }
+  const now = Date.now();
+  return [...map.values()]
+    .map((rows) => {
+      const sorted = [...rows].sort((a, b) => (a.orgMember?.name ?? "").localeCompare(b.orgMember?.name ?? "", "zh"));
+      const rep = sorted[0];
+      const done = sorted.filter((s) => s.status === "done").length;
+      const failed = sorted.filter((s) => s.status === "failed").length;
+      const error = sorted.filter((s) => s.status === "error").length;
+      const pendingRows = sorted.filter((s) => s.status === "pending");
+      const pendingExpires = pendingRows.map((s) => s.expireTime).filter(Boolean).sort() as string[];
+      return {
+        key: rep.batchId ? `batch:${rep.batchId}` : `single:${rep.id}`,
+        batchId: rep.batchId ?? null,
+        rows: sorted,
+        rep,
+        title: rep.title,
+        content: rep.content ?? "",
+        total: sorted.length,
+        done,
+        failed,
+        error,
+        pending: pendingRows.length,
+        overdue: pendingRows.filter((s) => s.expireTime && new Date(s.expireTime).getTime() < now).length,
+        requests: sorted.reduce((n, s) => n + (s._count?.changeRequests ?? 0), 0),
+        pendingRows,
+        activeRows: sorted.filter((s) => s.active),
+        anyPending: pendingRows.length > 0,
+        allArchived: sorted.every((s) => !s.active),
+        slotNames: (rep.slots?.length ? rep.slots.map((x) => x.timeSlot?.name).filter(Boolean) : rep.timeSlot ? [rep.timeSlot.name] : []) as string[],
+        expireTime: pendingExpires[0] ?? rep.expireTime ?? null,
+        createdAt: sorted.reduce((m, s) => (s.createdAt > m ? s.createdAt : m), rep.createdAt),
+      };
+    })
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+});
+const isBatch = (g: BatchGroup) => !!g.batchId && g.total > 1;
+
+const tplName = (id: string | null | undefined) => templates.value.find((t) => t.id === id)?.name ?? "";
+const workName = (id: string | null | undefined) => works.value.find((w) => w.id === id)?.name ?? "";
+const STATUS_TEXT: Record<string, string> = { pending: "待完成", done: "已完成", failed: "已失败", error: "异常" };
+function groupTag(g: BatchGroup): { text: string; type: string } {
+  if (g.done === g.total) return { text: "已完成", type: "success" };
+  if (g.failed === g.total) return { text: "已失败", type: "danger" };
+  if (!g.pending) return { text: "已结束", type: "default" };
+  return { text: `进行中 ${g.done + g.failed}/${g.total}`, type: "primary" };
 }
 
 /* ---------- 创建 ---------- */
@@ -101,9 +180,6 @@ function openCreate() {
   showForm.value = true;
 }
 
-const tplName = (id: string) => templates.value.find((t) => t.id === id)?.name ?? "";
-const workName = (id: string) => works.value.find((w) => w.id === id)?.name ?? "";
-
 /* 模板选择（简单弹层 chips） */
 const pickField = ref<"" | "workTemplateId" | "pointTemplateId" | "failPointTemplateId">("");
 const pickOptions = computed(() => {
@@ -116,13 +192,9 @@ function setTemplate(id: string) {
   pickField.value = "";
 }
 
-async function saveForm() {
-  if (!form.value.title.trim()) return showToast("请输入日程标题");
-  if (!form.value.slotIds.length) return showToast("请至少选择一个时段");
-  if (!form.value.pool.length) return showToast("请选择目标成员");
-  const memberIds = form.value.pool.filter((p) => p.kind === "member" && p.orgMemberId).map((p) => p.orgMemberId!) as string[];
+function poolOverrides(pool: PoolItem[]) {
   const overrides: Record<string, { workTemplateId?: string; pointTemplateId?: string; failPointTemplateId?: string }> = {};
-  for (const p of form.value.pool) {
+  for (const p of pool) {
     if (p.kind === "member" && p.orgMemberId && p.overrides) {
       overrides[p.orgMemberId] = {
         ...(p.overrides.workTemplateId && { workTemplateId: p.overrides.workTemplateId }),
@@ -131,6 +203,15 @@ async function saveForm() {
       };
     }
   }
+  return overrides;
+}
+
+async function saveForm() {
+  if (!form.value.title.trim()) return showToast("请输入日程标题");
+  if (!form.value.slotIds.length) return showToast("请至少选择一个时段");
+  const memberIds = form.value.pool.filter((p) => p.kind === "member" && p.orgMemberId).map((p) => p.orgMemberId!) as string[];
+  if (!memberIds.length) return showToast("请选择目标成员");
+  const overrides = poolOverrides(form.value.pool);
   saving.value = true;
   try {
     const r = await orgApi.schedule.create({
@@ -146,7 +227,7 @@ async function saveForm() {
       ...(form.value.expireTime && { expireTime: new Date(form.value.expireTime).toISOString() }),
     });
     navigator.vibrate?.(20);
-    showToast({ type: "success", message: `已创建 ${r.created} 条日程` });
+    showToast({ type: "success", message: memberIds.length > 1 ? `已创建组日程（${r.created} 名成员）` : "已创建日程" });
     showForm.value = false;
     loadPage(true);
   } catch (e) {
@@ -156,12 +237,47 @@ async function saveForm() {
   }
 }
 
-/* ---------- 编辑 ---------- */
-const editing = ref<Schedule | null>(null);
-const editForm = ref({ title: "", content: "", slotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "" });
+/* ---------- 组日程详情弹层（成员列表 + 勾选批量处理） ---------- */
+const batch = ref<BatchGroup | null>(null);
+const selIds = ref<string[]>([]);
+const showBatch = ref(false);
+const selRows = computed(() => (batch.value ? batch.value.rows.filter((r) => selIds.value.includes(r.id)) : []));
+const selPending = computed(() => selRows.value.filter((r) => r.status === "pending" && r.active));
+const selActive = computed(() => selRows.value.filter((r) => r.active));
+const allChecked = computed(() => !!batch.value && batch.value.rows.length > 0 && selIds.value.length === batch.value.rows.length);
 
-function openEdit(s: Schedule) {
-  editing.value = s;
+function openBatch(g: BatchGroup) {
+  batch.value = g;
+  selIds.value = [];
+  showBatch.value = true;
+}
+function toggleSel(id: string) {
+  selIds.value = selIds.value.includes(id) ? selIds.value.filter((x) => x !== id) : [...selIds.value, id];
+  navigator.vibrate?.(8);
+}
+function toggleAll() {
+  if (!batch.value) return;
+  selIds.value = allChecked.value ? [] : batch.value.rows.map((r) => r.id);
+}
+/** 操作后刷新列表并按 rep 行重找弹层（批次化后 key 会从 single: 变为 batch:） */
+async function reloadKeepBatch() {
+  const repId = batch.value?.rep.id;
+  await loadPage(true);
+  if (repId) batch.value = groups.value.find((g) => g.rows.some((r) => r.id === repId)) ?? null;
+  selIds.value = [];
+}
+const overdueRow = (s: Schedule) => s.status === "pending" && s.expireTime && new Date(s.expireTime).getTime() < Date.now();
+
+/* ---------- 编辑（单条 / 组批量：仅进行中且未归档的行） ---------- */
+const editTargets = ref<Schedule[]>([]);
+const editForm = ref({ title: "", content: "", slotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "" });
+const showEdit = computed({
+  get: () => editTargets.value.length > 0,
+  set: (v: boolean) => {
+    if (!v) editTargets.value = [];
+  },
+});
+function fillEditForm(s: Schedule) {
   editForm.value = {
     title: s.title,
     content: s.content ?? "",
@@ -172,99 +288,238 @@ function openEdit(s: Schedule) {
     expireTime: s.expireTime ?? "",
   };
   pickField.value = "";
-  showEdit.value = true;
 }
-const showEdit = ref(false);
-
+function openEditSingle(s: Schedule) {
+  editTargets.value = [s];
+  fillEditForm(s);
+}
+function openBatchEdit() {
+  if (!batch.value) return;
+  if (!batch.value.pendingRows.length) return showToast("没有进行中的成员日程可编辑");
+  editTargets.value = batch.value.pendingRows.filter((r) => r.active);
+  fillEditForm(editTargets.value[0]);
+  showBatch.value = false;
+}
+/** 列表卡片侧滑：编辑组信息 */
+function openBatchEditFor(g: BatchGroup) {
+  batch.value = g;
+  openBatchEdit();
+}
+/** 列表卡片侧滑：恢复整组 */
+function restoreGroup(g: BatchGroup) {
+  doArchive(g.rows, true, undefined);
+}
 async function saveEdit() {
-  if (!editing.value) return;
+  if (!editTargets.value.length) return;
   if (!editForm.value.title.trim()) return showToast("请输入标题");
+  const payload = {
+    title: editForm.value.title.trim(),
+    content: editForm.value.content.trim() || null,
+    timeSlotIds: editForm.value.slotIds,
+    workTemplateId: editForm.value.workTemplateId || null,
+    pointTemplateId: editForm.value.pointTemplateId || null,
+    failPointTemplateId: editForm.value.failPointTemplateId || null,
+    expireTime: editForm.value.expireTime ? new Date(editForm.value.expireTime).toISOString() : null,
+  };
   saving.value = true;
+  let okN = 0;
+  const errs: string[] = [];
   try {
-    await orgApi.schedule.update(editing.value.id, {
-      title: editForm.value.title.trim(),
-      content: editForm.value.content.trim() || null,
-      timeSlotIds: editForm.value.slotIds,
-      workTemplateId: editForm.value.workTemplateId || null,
-      pointTemplateId: editForm.value.pointTemplateId || null,
-      failPointTemplateId: editForm.value.failPointTemplateId || null,
-      expireTime: editForm.value.expireTime ? new Date(editForm.value.expireTime).toISOString() : null,
-    });
+    for (const t of editTargets.value) {
+      try {
+        await orgApi.schedule.update(t.id, payload);
+        okN++;
+      } catch (e) {
+        errs.push(`${t.orgMember?.name ?? "成员"}：${e instanceof Error ? e.message : "失败"}`);
+      }
+    }
     navigator.vibrate?.(15);
-    showToast({ type: "success", message: "已保存" });
-    showEdit.value = false;
+    showToast({ type: "success", message: `已更新 ${okN}/${editTargets.value.length}${errs.length ? `（${errs.length} 条跳过）` : ""}` });
+    editTargets.value = [];
     loadPage(true);
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "保存失败");
   } finally {
     saving.value = false;
   }
 }
 
-/* ---------- 归档（必填原因）/ 结评 ---------- */
-const showArchive = ref(false);
-const archiveTarget = ref<Schedule | null>(null);
+/* ---------- 归档（必填原因）/ 恢复（单条 / 批量） ---------- */
+const archiveTargets = ref<Schedule[]>([]);
 const archiveReason = ref("");
+const showArchive = computed({
+  get: () => archiveTargets.value.length > 0,
+  set: (v: boolean) => {
+    if (!v) archiveTargets.value = [];
+  },
+});
+const archiveNames = computed(() => {
+  const t = archiveTargets.value;
+  if (!t.length) return "";
+  if (t.length === 1) return t[0].title + (t[0].orgMember?.name ? ` · ${t[0].orgMember.name}` : "");
+  return `${t[0].title} 等 ${t.length} 条`;
+});
 function archiveSchedule(s: Schedule) {
   if (!s.active) {
-    doArchiveSchedule(s, true, undefined);
+    doArchive([s], true, undefined);
     return;
   }
-  archiveTarget.value = s;
+  archiveTargets.value = [s];
   archiveReason.value = "";
-  showArchive.value = true;
 }
-async function doArchiveSchedule(s: Schedule, active: boolean, reason?: string) {
-  try {
-    await showConfirmDialog({ title: active ? "恢复日程" : "归档日程", message: active ? `恢复「${s.title}」？` : `归档「${s.title}」后成员端不可见` });
-  } catch {
-    return;
-  }
-  try {
-    await orgApi.schedule.archive(s.id, active, active ? undefined : reason);
-    navigator.vibrate?.(15);
-    showToast({ type: "success", message: active ? "已恢复" : "已归档" });
-    showArchive.value = false;
-    loadPage(true);
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "操作失败");
-  }
+function archiveGroupAll(g: BatchGroup) {
+  if (!g.activeRows.length) return showToast("没有在用日程");
+  archiveTargets.value = g.activeRows;
+  archiveReason.value = "";
+  showBatch.value = false;
 }
-function confirmArchiveSchedule() {
+function removeSelectedMembers() {
+  if (!selActive.value.length) return showToast("请先勾选要移除的成员");
+  showConfirmDialog({
+    title: "移除成员",
+    message: `将归档所选 ${selActive.value.length} 名成员的日程，成员端不再可见。确定？`,
+  })
+    .then(() => {
+      archiveTargets.value = selActive.value;
+      archiveReason.value = "";
+    })
+    .catch(() => {});
+}
+async function doArchive(targets: Schedule[], activeState: boolean, reason?: string) {
+  let okN = 0;
+  const errs: string[] = [];
+  for (const t of targets) {
+    try {
+      await orgApi.schedule.archive(t.id, activeState, activeState ? undefined : reason);
+      okN++;
+    } catch (e) {
+      errs.push(`${t.orgMember?.name ?? t.title}：${e instanceof Error ? e.message : "失败"}`);
+    }
+  }
+  navigator.vibrate?.(15);
+  showToast({ type: "success", message: activeState ? `已恢复 ${okN} 条` : `已归档 ${okN}/${targets.length}${errs.length ? `（${errs.length} 条失败）` : ""}` });
+  archiveTargets.value = [];
+  loadPage(true);
+}
+function confirmArchive() {
+  const targets = archiveTargets.value;
+  if (!targets.length) return;
   const reason = archiveReason.value.trim();
-  if (!archiveTarget.value) return;
   if (!reason) return showToast("归档必须填写归档原因");
-  doArchiveSchedule(archiveTarget.value, false, reason);
+  doArchive(targets, false, reason);
 }
 
-const reviewTarget = ref<Schedule | null>(null);
+/* ---------- 结评（单条 / 批量：对勾选的进行中成员） ---------- */
+const reviewTargets = ref<Schedule[]>([]);
 const reviewForm = ref({ targetType: "done" as "done" | "failed", point: undefined as number | undefined, content: "" });
-function openReview(s: Schedule) {
-  reviewTarget.value = s;
+const showReview = computed({
+  get: () => reviewTargets.value.length > 0,
+  set: (v: boolean) => {
+    if (!v) reviewTargets.value = [];
+  },
+});
+const reviewTitle = computed(() => {
+  const t = reviewTargets.value;
+  if (!t.length) return "";
+  if (t.length === 1) return `直接结评 · ${t[0].title}${t[0].orgMember?.name ? ` · ${t[0].orgMember.name}` : ""}`;
+  return `批量结评 · ${t.length} 名成员`;
+});
+function openReviewSingle(s: Schedule) {
+  reviewTargets.value = [s];
   reviewForm.value = { targetType: "done", point: undefined, content: "" };
 }
+function openBatchReview() {
+  if (!selPending.value.length) return showToast("请先勾选进行中的成员");
+  reviewTargets.value = selPending.value;
+  reviewForm.value = { targetType: "done", point: undefined, content: "" };
+  showBatch.value = false;
+}
 async function doReview() {
-  if (!reviewTarget.value) return;
+  const targets = reviewTargets.value;
+  if (!targets.length) return;
   if (reviewForm.value.targetType === "failed" && !reviewForm.value.content.trim()) return showToast("标记失败需填写原因");
+  const body = {
+    targetType: reviewForm.value.targetType,
+    point: reviewForm.value.point ?? undefined,
+    content: reviewForm.value.content.trim() || undefined,
+  };
   saving.value = true;
+  let okN = 0;
+  const errs: string[] = [];
   try {
-    await orgApi.schedule.review(reviewTarget.value.id, {
-      targetType: reviewForm.value.targetType,
-      point: reviewForm.value.point ?? undefined,
-      content: reviewForm.value.content.trim() || undefined,
-    });
+    for (const t of targets) {
+      try {
+        await orgApi.schedule.review(t.id, body);
+        okN++;
+      } catch (e) {
+        errs.push(`${t.orgMember?.name ?? "成员"}：${e instanceof Error ? e.message : "失败"}`);
+      }
+    }
     navigator.vibrate?.(20);
-    showToast({ type: "success", message: "已结评" });
-    reviewTarget.value = null;
-    loadPage(true);
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "结评失败");
+    showToast({ type: "success", message: okN ? `已结评 ${okN}/${targets.length}${errs.length ? `（${errs.length} 条失败）` : ""}` : errs[0] || "结评失败" });
+    reviewTargets.value = [];
+    if (batch.value) await reloadKeepBatch();
+    else loadPage(true);
   } finally {
     saving.value = false;
   }
 }
 
-const STATUS_TEXT: Record<string, string> = { pending: "待完成", done: "已完成", failed: "已失败", error: "异常" };
+/* ---------- 动态添加成员（并入既有组日程） ---------- */
+const addBatch = ref<BatchGroup | null>(null);
+const addPool = ref<PoolItem[]>([]);
+const showAdd = computed({
+  get: () => !!addBatch.value,
+  set: (v: boolean) => {
+    if (!v) addBatch.value = null;
+  },
+});
+const addExistingIds = computed(() => new Set((addBatch.value?.rows ?? []).map((r) => r.orgMemberId)));
+function openAddMembers() {
+  if (!batch.value) return;
+  addBatch.value = batch.value;
+  addPool.value = [];
+  showBatch.value = false;
+}
+async function confirmAdd() {
+  const g = addBatch.value;
+  if (!g) return;
+  const rep = g.rep;
+  const newIds = [...new Set(addPool.value.filter((p) => p.kind === "member" && p.orgMemberId).map((p) => p.orgMemberId!))].filter(
+    (id) => !addExistingIds.value.has(id)
+  );
+  if (!newIds.length) return showToast("没有新增成员（已在组内）");
+  const overrides = poolOverrides(addPool.value);
+  saving.value = true;
+  try {
+    // 单条日程没有批次：先生成批次并写回现有行，使新旧成员归为同一组
+    let bid = g.batchId;
+    if (!bid) {
+      bid = crypto.randomUUID();
+      await orgApi.schedule.update(rep.id, { batchId: bid });
+    }
+    await orgApi.schedule.create({
+      orgId: ctx.orgId!,
+      title: rep.title,
+      content: rep.content || undefined,
+      timeSlotIds: rep.slots?.length ? rep.slots.map((x) => x.timeSlotId) : rep.timeSlotId ? [rep.timeSlotId] : [],
+      orgMemberIds: newIds,
+      batchId: bid,
+      ...(Object.keys(overrides).length && { memberOverrides: overrides }),
+      ...(rep.workTemplateId && { workTemplateId: rep.workTemplateId }),
+      ...(rep.pointTemplateId && { pointTemplateId: rep.pointTemplateId }),
+      ...(rep.failPointTemplateId && { failPointTemplateId: rep.failPointTemplateId }),
+      ...(rep.expireTime && { expireTime: rep.expireTime }),
+    });
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: `已添加 ${newIds.length} 名成员` });
+    addBatch.value = null;
+    await reloadKeepBatch();
+    showBatch.value = true;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "添加失败");
+  } finally {
+    saving.value = false;
+  }
+}
 
 /* ---------- 只读详情（时段/事件/变更申请/附件） ---------- */
 const detail = ref<Schedule | null>(null);
@@ -323,33 +578,164 @@ onMounted(async () => {
 
     <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); loadPage(true); }">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
-        <van-swipe-cell v-for="s in list" :key="s.id">
-          <div class="m-card sch-row" @click="openDetail(s)">
-            <div class="sch-top">
-              <span class="sch-title">{{ s.title }}</span>
-              <van-tag :type="s.status === 'done' ? 'success' : s.status === 'failed' ? 'danger' : s.status === 'error' ? 'warning' : 'primary'">{{ STATUS_TEXT[s.status] ?? s.status }}</van-tag>
+        <template v-for="g in groups" :key="g.key">
+          <!-- 单条日程（无批次） -->
+          <van-swipe-cell v-if="!isBatch(g)">
+            <div class="m-card sch-row" @click="openBatch(g)">
+              <div class="sch-top">
+                <span class="sch-title">{{ g.title }}</span>
+                <van-tag :type="g.rows[0].status === 'done' ? 'success' : g.rows[0].status === 'failed' ? 'danger' : g.rows[0].status === 'error' ? 'warning' : 'primary'">{{ STATUS_TEXT[g.rows[0].status] ?? g.rows[0].status }}</van-tag>
+              </div>
+              <div class="sch-meta">
+                <span>{{ g.rows[0].orgMember?.name ?? "—" }}</span>
+                <span class="dot">·</span>
+                <span>{{ g.slotNames.length }} 个时段：{{ g.slotNames.join("、") || "无" }}</span>
+                <span v-if="g.requests" class="dot">·</span>
+                <span v-if="g.requests" class="pending-count">{{ g.requests }} 条申请</span>
+                <span v-if="g.rows[0].expireTime" class="dot">·</span>
+                <span v-if="g.rows[0].expireTime">{{ fmtDateTime(g.rows[0].expireTime) }} 截止</span>
+              </div>
+              <div v-if="tplName(g.rep.pointTemplateId) || workName(g.rep.workTemplateId)" class="sch-meta">
+                <span v-if="tplName(g.rep.pointTemplateId)">奖励：{{ tplName(g.rep.pointTemplateId) }}</span>
+                <span v-if="tplName(g.rep.failPointTemplateId)" class="dot">·</span>
+                <span v-if="tplName(g.rep.failPointTemplateId)">失败：{{ tplName(g.rep.failPointTemplateId) }}</span>
+                <span v-if="workName(g.rep.workTemplateId)" class="dot">·</span>
+                <span v-if="workName(g.rep.workTemplateId)">工作：{{ workName(g.rep.workTemplateId) }}</span>
+              </div>
             </div>
-            <div class="sch-meta">
-              <span>{{ s.orgMember?.name ?? "—" }}</span>
-              <span class="dot">·</span>
-              <span>{{ s.slots?.length ?? (s.timeSlotId ? 1 : 0) }} 个时段</span>
-              <span v-if="s._count?.changeRequests" class="dot">·</span>
-              <span v-if="s._count?.changeRequests" class="pending-count">{{ s._count.changeRequests }} 条申请</span>
-              <span v-if="s.expireTime" class="dot">·</span>
-              <span v-if="s.expireTime">{{ new Date(s.expireTime).toLocaleString() }} 截止</span>
+            <template #right>
+              <van-button square type="primary" text="编辑" class="sq" :disabled="g.rows[0].status !== 'pending'" @click="openEditSingle(g.rows[0])" />
+              <van-button square type="warning" text="结评" class="sq" :disabled="g.rows[0].status !== 'pending'" @click="openReviewSingle(g.rows[0])" />
+              <van-button square :type="g.rows[0].active ? 'danger' : 'success'" :text="g.rows[0].active ? '归档' : '恢复'" class="sq" @click="archiveSchedule(g.rows[0])" />
+            </template>
+          </van-swipe-cell>
+
+          <!-- 组日程（批次聚合卡片） -->
+          <van-swipe-cell v-else>
+            <div class="m-card sch-row batch-card" @click="openBatch(g)">
+              <div class="sch-top">
+                <span class="sch-title">{{ g.title }}</span>
+                <van-tag :type="groupTag(g).type">{{ groupTag(g).text }}</van-tag>
+                <van-tag v-if="g.requests" type="warning" plain>{{ g.requests }} 条申请</van-tag>
+              </div>
+              <div class="sch-meta">
+                <span>{{ g.total }} 名成员</span>
+                <span class="dot">·</span>
+                <span>已完成 {{ g.done }}</span>
+                <span class="dot">·</span>
+                <span>失败 {{ g.failed }}</span>
+                <span class="dot">·</span>
+                <span>待完成 {{ g.pending }}</span>
+                <template v-if="g.overdue">
+                  <span class="dot">·</span>
+                  <span class="overdue-text">超期 {{ g.overdue }}</span>
+                </template>
+              </div>
+              <van-progress :percentage="Math.round(((g.done + g.failed) / g.total) * 100)" stroke-width="4" track-color="#eef0f3" class="batch-progress" />
+              <div class="sch-meta">
+                <span>时段：{{ g.slotNames.join("、") || "无" }}</span>
+              </div>
+              <div v-if="tplName(g.rep.pointTemplateId) || tplName(g.rep.failPointTemplateId) || workName(g.rep.workTemplateId)" class="sch-meta">
+                <span v-if="tplName(g.rep.pointTemplateId)">奖励：{{ tplName(g.rep.pointTemplateId) }}</span>
+                <span v-if="tplName(g.rep.failPointTemplateId)" class="dot">·</span>
+                <span v-if="tplName(g.rep.failPointTemplateId)">失败：{{ tplName(g.rep.failPointTemplateId) }}</span>
+                <span v-if="workName(g.rep.workTemplateId)" class="dot">·</span>
+                <span v-if="workName(g.rep.workTemplateId)">工作：{{ workName(g.rep.workTemplateId) }}</span>
+              </div>
+              <div class="sch-meta">
+                <span v-if="g.expireTime">{{ fmtDateTime(g.expireTime) }} 截止</span>
+                <span v-if="g.expireTime" class="dot">·</span>
+                <span>创建于 {{ fmtDateTime(g.createdAt) }}</span>
+              </div>
             </div>
-          </div>
-          <template #right>
-            <van-button square type="primary" text="编辑" class="sq" :disabled="s.status !== 'pending'" @click="openEdit(s)" />
-            <van-button square type="warning" text="结评" class="sq" :disabled="s.status !== 'pending'" @click="openReview(s)" />
-            <van-button square :type="s.active ? 'danger' : 'success'" :text="s.active ? '归档' : '恢复'" class="sq" @click="archiveSchedule(s)" />
-          </template>
-        </van-swipe-cell>
-        <van-empty v-if="finished && !list.length" :description="active ? '暂无日程' : '暂无归档日程'" />
+            <template #right>
+              <van-button square type="primary" text="编辑信息" class="sq sq-wide" :disabled="!g.anyPending" @click="openBatchEditFor(g)" />
+              <van-button square :type="g.allArchived ? 'success' : 'danger'" :text="g.allArchived ? '恢复' : '归档'" class="sq sq-wide" @click="g.allArchived ? restoreGroup(g) : archiveGroupAll(g)" />
+            </template>
+          </van-swipe-cell>
+        </template>
+        <van-empty v-if="finished && !groups.length" :description="active ? '暂无日程' : '暂无归档日程'" />
       </van-list>
     </van-pull-refresh>
 
     <van-floating-bubble axis="y" icon="plus" @click="openCreate" />
+
+    <!-- 组日程详情：成员列表 + 批量处理 -->
+    <van-popup :show="showBatch" position="bottom" round :style="{ height: '92vh' }" @update:show="(v: boolean) => !v && (showBatch = false)">
+      <template v-if="batch">
+        <div class="popup-title">{{ batch.title }} · {{ batch.total }} 名成员</div>
+        <div class="form-scroll">
+          <van-cell-group inset>
+            <van-cell title="进度" :value="`已完成 ${batch.done} · 失败 ${batch.failed} · 待完成 ${batch.pending}`" />
+            <van-cell v-if="batch.overdue" title="超期" :value="`${batch.overdue} 名成员已过截止时间`" />
+            <van-cell v-if="batch.content" title="说明" :label="batch.content" />
+            <van-cell title="时段" :value="batch.slotNames.join('、') || '无'" />
+            <van-cell title="工作模板" :value="workName(batch.rep.workTemplateId) || '不指定'" />
+            <van-cell title="奖励模板" :value="tplName(batch.rep.pointTemplateId) || '不指定'" />
+            <van-cell title="失败模板" :value="tplName(batch.rep.failPointTemplateId) || '不指定'" />
+            <van-cell v-if="batch.expireTime" title="截止" :value="fmtDateTime(batch.expireTime)" />
+          </van-cell-group>
+
+          <div class="member-ops">
+            <van-button size="small" round icon="plus" type="primary" plain @click="openAddMembers">添加成员</van-button>
+            <van-button size="small" round icon="edit" plain :disabled="!batch.anyPending" @click="openBatchEdit">编辑信息</van-button>
+            <van-button size="small" round icon="warning-o" type="danger" plain :disabled="!batch.activeRows.length" @click="archiveGroupAll(batch)">归档全部</van-button>
+          </div>
+
+          <div class="form-sec member-sec">
+            <span>成员列表（点击行查看详情）</span>
+            <span class="sel-ctrl" @click="toggleAll">
+              <van-icon :name="allChecked ? 'checked' : 'circle'" :color="allChecked ? '#1989fa' : '#c8c9cc'" size="18" />
+              {{ allChecked ? "取消全选" : "全选" }}
+            </span>
+          </div>
+
+          <div class="member-list">
+            <div v-for="r in batch.rows" :key="r.id" class="member-row" :class="{ picked: selIds.includes(r.id), dim: !r.active }" @click="openDetail(r)">
+              <van-icon
+                :name="selIds.includes(r.id) ? 'checked' : 'circle'"
+                :color="selIds.includes(r.id) ? '#1989fa' : '#c8c9cc'"
+                size="20"
+                @click.stop="toggleSel(r.id)"
+              />
+              <div class="member-main">
+                <div class="member-name">
+                  {{ r.orgMember?.name ?? "—" }}
+                  <van-tag v-if="!r.active" type="default" plain size="medium">已移除</van-tag>
+                </div>
+                <div class="member-sub">
+                  <van-tag :type="r.status === 'done' ? 'success' : r.status === 'failed' ? 'danger' : r.status === 'error' ? 'warning' : 'primary'" size="medium">{{ STATUS_TEXT[r.status] ?? r.status }}</van-tag>
+                  <van-tag v-if="overdueRow(r)" type="danger" plain size="medium">已超期</van-tag>
+                  <span v-if="r._count?.changeRequests" class="pending-count">{{ r._count.changeRequests }} 条申请</span>
+                </div>
+              </div>
+              <van-icon name="arrow" color="#c8c9cc" size="14" />
+            </div>
+          </div>
+          <div style="height: 12px" />
+        </div>
+        <div class="popup-foot safe-bottom col-foot">
+          <van-button round icon="delete-o" type="danger" plain :disabled="!selActive.length" @click="removeSelectedMembers">移除所选（{{ selActive.length }}）</van-button>
+          <van-button round type="warning" :disabled="!selPending.length" @click="openBatchReview">批量结评（{{ selPending.length }}）</van-button>
+        </div>
+      </template>
+    </van-popup>
+
+    <!-- 动态添加成员 -->
+    <van-popup :show="showAdd" position="bottom" round :style="{ height: '92vh' }" @update:show="(v: boolean) => !v && (addBatch = null)">
+      <div class="popup-title">添加成员 · {{ addBatch?.title }}</div>
+      <div class="form-scroll">
+        <div class="form-hint">勾选成员（可多组展开）后确认，将按本组日程的时段与模板创建；已在组内的成员自动跳过。</div>
+        <div class="pad-h">
+          <TargetPicker v-model="addPool" :org-id="ctx.orgId!" mode="schedule" :works="works" :templates="templates" />
+        </div>
+        <div style="height: 20px" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="addBatch = null">取消</van-button>
+        <van-button block round type="primary" :loading="saving" @click="confirmAdd">确认添加</van-button>
+      </div>
+    </van-popup>
 
     <!-- 只读详情 -->
     <van-popup :show="!!detail" position="bottom" round :style="{ height: '88vh' }" @update:show="(v: boolean) => !v && (detail = null)">
@@ -362,7 +748,7 @@ onMounted(async () => {
             <van-cell title="成员" :value="detail.orgMember?.name ?? detail.snapshot?.memberName ?? '—'" />
             <van-cell title="状态" :value="STATUS_TEXT[detail.status] ?? detail.status" />
             <van-cell v-if="detail.content" title="说明" :label="detail.content" />
-            <van-cell v-if="detail.expireTime" title="截止" :value="new Date(detail.expireTime).toLocaleString()" />
+            <van-cell v-if="detail.expireTime" title="截止" :value="fmtDateTime(detail.expireTime)" />
             <van-cell v-if="!detail.active" title="归档原因" :value="detail.archiveReason || '—'" />
           </van-cell-group>
           <div class="form-sec">时段</div>
@@ -380,7 +766,7 @@ onMounted(async () => {
                 </div>
               </template>
               <template #label>
-                <div>{{ new Date(ev.createdAt).toLocaleString() }}</div>
+                <div>{{ fmtDateTime(ev.createdAt) }}</div>
                 <div v-if="ev.statusNote" class="ev-note">{{ ev.statusNote }}</div>
                 <div v-if="ev.slots?.length" class="ev-note">时段：{{ ev.slots.map((x) => x.name).join("、") }}</div>
                 <div v-if="ev.snapshot?.pointTemplateName" class="ev-note">模板：{{ ev.snapshot.pointTemplateName }}（{{ ev.snapshot.point ?? 0 }} 分）</div>
@@ -393,7 +779,7 @@ onMounted(async () => {
             <van-cell-group inset>
               <van-cell :title="`申请 #${cr.id.slice(0, 6)}`" :value="cr.status === 'open' ? '处理中' : '已结束'">
                 <template #label>
-                  <div>{{ new Date(cr.createdAt).toLocaleString() }}</div>
+                  <div>{{ fmtDateTime(cr.createdAt) }}</div>
                 </template>
               </van-cell>
               <van-cell v-for="ev in cr.events" :key="ev.id">
@@ -429,15 +815,15 @@ onMounted(async () => {
       </div>
     </van-popup>
 
-    <!-- 归档原因 -->
-    <van-popup :show="showArchive" position="bottom" round @update:show="(v: boolean) => !v && (showArchive = false)">
-      <div class="popup-title">归档日程 · {{ archiveTarget?.title }}</div>
+    <!-- 归档原因（单条/批量共用） -->
+    <van-popup :show="showArchive" position="bottom" round @update:show="(v: boolean) => !v && (archiveTargets = [])">
+      <div class="popup-title">归档日程 · {{ archiveNames }}</div>
       <van-cell-group inset>
         <van-field v-model="archiveReason" label="归档原因" type="textarea" rows="2" autosize maxlength="100" placeholder="必填，如：活动结束" />
       </van-cell-group>
       <div class="popup-foot safe-bottom">
-        <van-button block round @click="showArchive = false">取消</van-button>
-        <van-button block round type="danger" @click="confirmArchiveSchedule">确认归档</van-button>
+        <van-button block round @click="archiveTargets = []">取消</van-button>
+        <van-button block round type="danger" @click="confirmArchive">确认归档</van-button>
       </div>
     </van-popup>
 
@@ -456,7 +842,7 @@ onMounted(async () => {
           </span>
           <span v-if="!slots.length" class="chip-empty">请先在「组织配置」创建时段</span>
         </div>
-        <div class="form-sec">目标成员（支持分组展开、覆盖模板）</div>
+        <div class="form-sec">目标成员（支持多分组、覆盖模板）</div>
         <div class="pad-h">
           <TargetPicker v-model="form.pool" :org-id="ctx.orgId!" mode="schedule" :works="works" :templates="templates" />
         </div>
@@ -470,6 +856,7 @@ onMounted(async () => {
         <van-cell-group inset>
           <van-field v-model="form.expireTime" label="过期时间" type="datetime-local" placeholder="选填" />
         </van-cell-group>
+        <div class="form-hint">多名成员将合并为一张组日程卡片；成员各自在「日程」中申请自己的记录。</div>
         <div style="height: 20px" />
       </div>
       <div class="popup-foot safe-bottom">
@@ -478,9 +865,9 @@ onMounted(async () => {
       </div>
     </van-popup>
 
-    <!-- 编辑表单 -->
-    <van-popup v-model:show="showEdit" position="bottom" round :style="{ height: '85vh' }">
-      <div class="popup-title">编辑日程</div>
+    <!-- 编辑表单（单条/组批量共用） -->
+    <van-popup :show="showEdit" position="bottom" round :style="{ height: '85vh' }" @update:show="(v: boolean) => !v && (editTargets = [])">
+      <div class="popup-title">{{ editTargets.length > 1 ? `批量编辑 · ${editTargets.length} 名成员` : "编辑日程" }}</div>
       <div class="form-scroll">
         <van-cell-group inset>
           <van-field v-model="editForm.title" label="标题" maxlength="50" />
@@ -502,18 +889,18 @@ onMounted(async () => {
         <van-cell-group inset>
           <van-field v-model="editForm.expireTime" label="过期时间" type="datetime-local" />
         </van-cell-group>
-        <div class="form-hint">目标成员不支持修改（仅桌面端或重建日程）</div>
+        <div class="form-hint">{{ editTargets.length > 1 ? "将同步应用到组内所有进行中的成员日程（已结评/已移除的自动跳过）" : "目标成员可在组日程详情中添加/移除" }}</div>
         <div style="height: 20px" />
       </div>
       <div class="popup-foot safe-bottom">
-        <van-button block round @click="showEdit = false">取消</van-button>
+        <van-button block round @click="editTargets = []">取消</van-button>
         <van-button block round type="primary" :loading="saving" @click="saveEdit">保存</van-button>
       </div>
     </van-popup>
 
-    <!-- 结评 -->
-    <van-popup :show="!!reviewTarget" position="bottom" round @update:show="(v: boolean) => !v && (reviewTarget = null)">
-      <div class="popup-title">直接结评 · {{ reviewTarget?.title }}</div>
+    <!-- 结评（单条/批量共用） -->
+    <van-popup :show="showReview" position="bottom" round @update:show="(v: boolean) => !v && (reviewTargets = [])">
+      <div class="popup-title">{{ reviewTitle }}</div>
       <van-cell-group inset>
         <van-field label="结论">
           <template #input>
@@ -523,11 +910,11 @@ onMounted(async () => {
             </van-radio-group>
           </template>
         </van-field>
-        <van-field v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 模板默认分" />
+        <van-field v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 各成员模板默认分" />
         <van-field v-model="reviewForm.content" label="原因/备注" type="textarea" rows="2" autosize maxlength="100" :placeholder="reviewForm.targetType === 'failed' ? '标记失败必填' : '选填'" />
       </van-cell-group>
       <div class="popup-foot safe-bottom">
-        <van-button block round @click="reviewTarget = null">取消</van-button>
+        <van-button block round @click="reviewTargets = []">取消</van-button>
         <van-button block round type="primary" :loading="saving" @click="doReview">确认结评</van-button>
       </div>
     </van-popup>
@@ -548,11 +935,15 @@ onMounted(async () => {
 .status-menu { flex: 1; border-radius: 8px; }
 .sch-row { display: flex; flex-direction: column; gap: 5px; cursor: pointer; }
 .sch-row:active { background: #f2f3f5; }
-.sch-top { display: flex; align-items: center; gap: 8px; }
+.sch-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sch-title { flex: 1; font-size: 15px; font-weight: 500; color: #323233; }
 .sch-meta { font-size: 12px; color: #969799; display: flex; gap: 5px; flex-wrap: wrap; }
 .dot { color: #dcdee0; }
 .sq { height: 100%; }
+.sq-wide { width: 74px; font-size: 13px; }
+.batch-card { border-left: 3px solid #1989fa; }
+.batch-progress { margin: 2px 0; }
+.overdue-text { color: #ee0a24; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .form-scroll { overflow-y: auto; max-height: calc(92vh - 130px); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
@@ -570,4 +961,19 @@ onMounted(async () => {
 .att-name { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att-size { font-size: 11px; color: #c8c9cc; }
 .popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+/* 组日程成员列表 */
+.member-ops { display: flex; gap: 10px; padding: 12px 16px 0; flex-wrap: wrap; }
+.member-sec { display: flex; align-items: center; justify-content: space-between; }
+.sel-ctrl { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 400; color: #1989fa; cursor: pointer; }
+.member-list { margin: 0 16px; border: 1px solid #ebedf0; border-radius: 10px; overflow: hidden; }
+.member-row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; background: #fff; border-top: 1px solid #f2f3f5; cursor: pointer; }
+.member-row:first-child { border-top: 0; }
+.member-row:active { background: #f7f8fa; }
+.member-row.picked { background: #f0f7ff; }
+.member-row.dim { opacity: 0.55; }
+.member-main { flex: 1; min-width: 0; }
+.member-name { font-size: 14px; color: #323233; display: flex; align-items: center; gap: 6px; }
+.member-sub { display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.col-foot { flex-direction: column; }
+.col-foot .van-button { width: 100%; }
 </style>

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { prisma } from "./prisma";
 import { BizError } from "./response";
@@ -233,6 +234,8 @@ export async function createSchedulesWithEvents(
     memberOverrides?: Record<string, { workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null }>;
     /** create 手动创建 / task 定时任务生成 */
     eventType?: "create" | "task";
+    /** 批次 id：追加成员到既有“组日程”时传入；缺省时多成员创建自动生成新批次 */
+    batchId?: string | null;
     operatorUserId?: string | null;
     operatorName?: string | null;
   }
@@ -240,6 +243,8 @@ export async function createSchedulesWithEvents(
   // 多时段：合并单个/多选并去重，主时段 = 第一个（兼容旧展示字段 timeSlotId）
   const slotIds = [...new Set([...(args.content.timeSlotIds ?? []), ...(args.content.timeSlotId ? [args.content.timeSlotId] : [])].filter(Boolean))];
   const slotsSnapshot = await buildSlotsSnapshot(client, slotIds);
+  // 批次 id：显式传入（追加成员）优先；多成员创建自动生成，单成员不设批次
+  const batchId = args.batchId?.trim() || (args.orgMemberIds.length > 1 ? randomUUID() : null);
   const created: string[] = [];
   for (const orgMemberId of args.orgMemberIds) {
     const ov = args.memberOverrides?.[orgMemberId] ?? {};
@@ -253,6 +258,7 @@ export async function createSchedulesWithEvents(
         content: args.content.content ?? null,
         timeSlotId: slotIds[0] ?? null,
         orgMemberId,
+        batchId,
         workTemplateId: effWork,
         pointTemplateId: effPoint,
         failPointTemplateId: effFail,

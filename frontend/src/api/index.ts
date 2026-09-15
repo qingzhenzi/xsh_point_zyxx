@@ -323,6 +323,8 @@ export interface Schedule {
   failPointTemplate?: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null } | null;
   /** 受理中的申请数（列表用） */
   _count?: { changeRequests: number };
+  /** 批次 id：同一次创建（多选池/组）产生的行共用；管理端按批次聚合为“组日程” */
+  batchId?: string | null;
   /** 最新申请已被驳回待重提（列表用，仅 pending 时可能为 true） */
   openRejected?: boolean;
   /** 有状态申请待审核（列表用，仅 pending 时可能为 true） */
@@ -986,6 +988,8 @@ export const orgApi = {
       orgMemberId?: string | null;
       /** 多选池：批量目标成员（组已在前端展开） */
       orgMemberIds?: string[];
+      /** 批次 id：向既有“组日程”追加成员时传入 */
+      batchId?: string | null;
       /** 逐成员模板覆盖（key = orgMemberId） */
       memberOverrides?: Record<string, { workTemplateId?: string; pointTemplateId?: string; failPointTemplateId?: string }>;
       groupId?: string | null;
@@ -1011,6 +1015,8 @@ export const orgApi = {
         timeSlotId?: string | null;
         /** 多时段重建（undefined = 不变；[] = 清空全部时段） */
         timeSlotIds?: string[];
+        /** 批次 id（为单条日程补批次；null = 清除） */
+        batchId?: string | null;
         orgMemberId?: string | null;
         workTemplateId?: string | null;
         pointTemplateId?: string | null;

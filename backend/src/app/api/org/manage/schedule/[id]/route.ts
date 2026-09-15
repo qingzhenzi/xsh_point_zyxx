@@ -77,6 +77,8 @@ const patchSchema = z.object({
   pointTemplateId: z.string().nullable().optional(),
   failPointTemplateId: z.string().nullable().optional(),
   expireTime: z.string().nullable().optional(),
+  /** 批次 id（管理端追加成员时为单条日程补批次；null = 清除批次） */
+  batchId: z.string().trim().max(64).nullable().optional(),
 });
 
 /**
@@ -125,6 +127,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
             ? new Date(data.expireTime)
             : null
           : schedule.expireTime,
+      batchId: data.batchId !== undefined ? data.batchId || null : schedule.batchId,
     };
     if (!next.orgMemberId) return fail("日程必须绑定目标成员", 400);
     if (!next.title) return fail("标题不能为空", 400);

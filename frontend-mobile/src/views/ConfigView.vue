@@ -33,6 +33,63 @@ function switchActive(v: boolean) {
   Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]);
 }
 
+/* ================= 组织信息 / 公示设置（owner/superadmin，对齐桌面 OrgDetail 编辑） ================= */
+const orgSaving = ref(false);
+function publicUrl() {
+  return `${window.location.origin}/public/org/${ctx.orgId}`;
+}
+async function togglePublic(v: boolean) {
+  if (!ctx.org || orgSaving.value) return;
+  orgSaving.value = true;
+  try {
+    await orgApi.update(ctx.orgId!, { publicStats: v });
+    ctx.org.publicStats = v;
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: v ? "已开启公示，可通过链接访问" : "已关闭公示" });
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    orgSaving.value = false;
+  }
+}
+async function copyPublicLink() {
+  const url = publicUrl();
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast({ type: "success", message: "公示链接已复制" });
+  } catch {
+    showConfirmDialog({ title: "公示链接", message: url, confirmButtonText: "知道了", showCancelButton: false }).catch(() => {});
+  }
+}
+function openPublicPage() {
+  window.open(publicUrl(), "_blank");
+}
+const showOrgEdit = ref(false);
+const orgForm = ref({ name: "", description: "" });
+function openOrgEdit() {
+  orgForm.value = { name: ctx.org?.name ?? "", description: ctx.org?.description ?? "" };
+  showOrgEdit.value = true;
+}
+async function saveOrg() {
+  const name = orgForm.value.name.trim();
+  if (!name) return showToast("请输入组织名称");
+  orgSaving.value = true;
+  try {
+    const r = await orgApi.update(ctx.orgId!, { name, description: orgForm.value.description.trim() || null });
+    if (ctx.org) {
+      ctx.org.name = r.name;
+      ctx.org.description = r.description ?? null;
+    }
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已保存" });
+    showOrgEdit.value = false;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    orgSaving.value = false;
+  }
+}
+
 /* ================= 时段 ================= */
 const slots = ref<TimeSlot[]>([]);
 async function loadSlots() {
@@ -243,6 +300,22 @@ onMounted(() => {
     <div class="cfg-top">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="switchActive(active)" />
     </div>
+    <!-- 组织信息 / 公示设置（owner/superadmin） -->
+    <van-cell-group inset class="org-cfg" v-if="ctx.canManage && ctx.org">
+      <van-cell title="组织信息" :label="ctx.org.description || '点击填写简介'" is-link @click="openOrgEdit">
+        <template #value><span class="org-name">{{ ctx.org.name }}</span></template>
+      </van-cell>
+      <van-cell title="公示完整分析页" center>
+        <template #label>开启后任何人可通过公示链接查看成员积分与统计</template>
+        <template #right-icon>
+          <van-switch :model-value="!!ctx.org.publicStats" :loading="orgSaving" size="22" @update:model-value="togglePublic" />
+        </template>
+      </van-cell>
+      <template v-if="ctx.org.publicStats">
+        <van-cell title="复制公示链接" :label="publicUrl()" is-link @click="copyPublicLink" />
+        <van-cell title="打开公示页" is-link @click="openPublicPage" />
+      </template>
+    </van-cell-group>
     <van-tabs v-model:active="tab" sticky swipeable animated>
       <!-- 时段 -->
       <van-tab title="时段">
@@ -319,6 +392,19 @@ onMounted(() => {
 
     <!-- FAB 新增 -->
     <van-floating-bubble axis="y" icon="plus" @click="tab === 0 ? openSlot() : tab === 1 ? openTpl() : tab === 2 ? openWork() : openGroup()" />
+
+    <!-- 组织信息编辑 -->
+    <van-popup v-model:show="showOrgEdit" position="bottom" round>
+      <div class="popup-title">组织信息</div>
+      <van-cell-group inset>
+        <van-field v-model="orgForm.name" label="名称" placeholder="组织名称" maxlength="30" />
+        <van-field v-model="orgForm.description" label="简介" type="textarea" rows="1" autosize placeholder="组织简介（选填）" maxlength="200" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showOrgEdit = false">取消</van-button>
+        <van-button block round type="primary" :loading="orgSaving" @click="saveOrg">保存</van-button>
+      </div>
+    </van-popup>
 
     <!-- 时段表单 -->
     <van-popup v-model:show="showSlot" position="bottom" round>
@@ -412,6 +498,9 @@ onMounted(() => {
 <style scoped>
 .cfg-top { display: flex; justify-content: flex-end; padding: 10px 16px 0; }
 .cfg-list { padding: 10px 0 80px; }
+.org-cfg { margin-top: 10px; }
+.org-cfg :deep(.van-cell__label) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46vw; }
+.org-name { font-weight: 500; }
 .cfg-row { display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
 .cfg-name { font-size: 15px; color: #323233; font-weight: 500; display: flex; align-items: center; gap: 8px; }
 .cfg-point { font-weight: 700; color: #07c160; }

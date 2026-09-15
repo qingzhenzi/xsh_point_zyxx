@@ -1,9 +1,10 @@
 <script setup lang="ts">
-/** 组织公示页（免登录）：概览统计 + 日期范围（趋势始终为全期累计）+ 模板/时段榜 + 成员积分榜 + 成员流水查看（对齐桌面 PublicOrgView） */
+/** 组织公示页（免登录）：概览统计 + 快捷时间范围（全部/今天/昨天/近7天/上周/上个月/自定义）+ 模板/时段榜 + 成员积分榜（跟随所选时期）+ 成员流水查看 */
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { showToast } from "vant";
 import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem } from "@/api";
+import RangeChips from "@app/components/RangeChips.vue";
 
 const route = useRoute();
 const orgId = route.params.orgId as string;
@@ -16,32 +17,20 @@ const rankFinished = ref(false);
 const sortBy = ref<"rangeNet" | "balance">("balance");
 const loading = ref(true);
 
-/* ---------- 日期范围（模板/时段榜与净分排行跟随；趋势始终全期累计） ---------- */
+/* ---------- 快捷时间范围（模板/时段榜与排行跟随；趋势始终全期累计） ---------- */
 const startDate = ref("");
 const endDate = ref("");
-const showCal = ref(false);
-const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
-const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
-function fmt(d: Date) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-function onCalConfirm(dates: [Date, Date]) {
-  startDate.value = fmt(dates[0]);
-  endDate.value = fmt(dates[1]);
-  showCal.value = false;
-  load();
-  loadRank(true);
-}
-function clearRange() {
-  startDate.value = "";
-  endDate.value = "";
-  load();
-  loadRank(true);
-}
+const hasRange = computed(() => !!(startDate.value || endDate.value));
 const rangeParams = () => ({
   ...(startDate.value && { startDate: startDate.value }),
   ...(endDate.value && { endDate: endDate.value }),
 });
+/** 选定范围后：排行默认切到「按时期净分」（排行=所选时期）；清除范围时保持用户手选的排序 */
+function onRangeChange({ start, end }: { start: string; end: string }) {
+  if ((start || end) && sortBy.value === "balance") sortBy.value = "rangeNet";
+  load();
+  loadRank(true);
+}
 
 async function load() {
   try {
@@ -150,14 +139,8 @@ onMounted(() => {
         本月：+{{ data.stats.monthEarned }} / -{{ data.stats.monthSpent }}
       </div>
 
-      <!-- 日期范围（模板/时段榜与净分排行跟随；趋势始终全期累计） -->
-      <div class="range-bar">
-        <span class="range-label">统计范围：{{ startDate || "全部" }}{{ endDate ? ` ~ ${endDate}` : "" }}</span>
-        <span class="range-actions">
-          <span class="chip" @click="showCal = true">选择日期</span>
-          <span v-if="startDate || endDate" class="chip" @click="clearRange">清除</span>
-        </span>
-      </div>
+      <!-- 快捷时间范围（模板/时段榜与排行跟随；趋势始终全期累计） -->
+      <RangeChips v-model:start="startDate" v-model:end="endDate" title="选择统计范围" @change="onRangeChange" />
       <div v-if="data.range.hasFilter" class="range-sum">
         范围内：+{{ data.range.earned }} / -{{ data.range.spent }}（净 {{ data.range.net > 0 ? "+" : "" }}{{ data.range.net }}，{{ data.range.logCount }} 条，{{ data.range.memberCount }} 人）
       </div>
@@ -206,7 +189,7 @@ onMounted(() => {
 
       <!-- 排行 -->
       <div class="rank-head">
-        <span class="rank-title">成员排行</span>
+        <span class="rank-title">成员排行<span v-if="hasRange" class="rank-period">{{ startDate }}~{{ endDate }} 净分</span></span>
         <div class="sort-chips">
           <span class="chip" :class="{ on: sortBy === 'balance' }" @click="switchSort('balance')">按余额</span>
           <span class="chip" :class="{ on: sortBy === 'rangeNet' }" @click="switchSort('rangeNet')">按净分</span>
@@ -229,9 +212,6 @@ onMounted(() => {
     </template>
 
     <van-empty v-else description="组织不存在或未开启公示" />
-
-    <!-- 日期范围日历 -->
-    <van-calendar :show="showCal" type="range" :min-date="calMin" :max-date="calMax" allow-same-day title="选择统计范围" color="#1989fa" @confirm="onCalConfirm" @update:show="(v: boolean) => (showCal = v)" />
 
     <!-- 成员流水 -->
     <van-popup :show="showLogs" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
@@ -259,10 +239,8 @@ onMounted(() => {
 .stat-cell b { display: block; font-size: 16px; color: #323233; }
 .stat-cell span { font-size: 11px; color: #969799; }
 .month-row { text-align: center; font-size: 12px; color: #969799; padding-bottom: 6px; }
-.range-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; }
-.range-label { font-size: 12px; color: #646566; }
-.range-actions { display: flex; gap: 6px; }
 .range-sum { font-size: 11px; color: #1989fa; background: #e8f3ff; margin: 0 12px 6px; padding: 6px 10px; border-radius: 8px; }
+.rank-period { font-size: 11px; color: #969799; font-weight: 400; margin-left: 8px; }
 .panel { background: #fff; border-radius: 12px; margin: 10px 12px; padding: 12px; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .panel-title { font-size: 14px; font-weight: 600; color: #323233; }

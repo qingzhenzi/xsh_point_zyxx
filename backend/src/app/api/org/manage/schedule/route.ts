@@ -78,6 +78,8 @@ const createSchema = z.object({
   /** 多选池：批量目标成员（优先于 orgMemberId/groupId；前端组展开后逐成员提交） */
   orgMemberIds: z.array(z.string()).nullish(),
   groupId: z.string().nullish(),
+  /** 批次 id：向既有“组日程”追加成员时传入（同组织校验）；缺省 = 新建批次 */
+  batchId: z.string().trim().max(64).nullish(),
   /** 逐成员模板覆盖（key = orgMemberId；空 = 跟随全局） */
   memberOverrides: z
     .record(
@@ -104,7 +106,7 @@ export async function POST(req: Request) {
     const parsed = createSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, title, content, timeSlotId, timeSlotIds, orgMemberId, orgMemberIds, groupId, memberOverrides, workTemplateId, pointTemplateId, failPointTemplateId, expireTime } = parsed.data;
+    const { orgId, title, content, timeSlotId, timeSlotIds, orgMemberId, orgMemberIds, groupId, memberOverrides, workTemplateId, pointTemplateId, failPointTemplateId, expireTime, batchId } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, ["org.schedule.submit", "org.schedule.manage"]);
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!orgMemberId && !groupId && !orgMemberIds?.length) return fail("请选择目标成员或组", 400);
@@ -165,7 +167,7 @@ export async function POST(req: Request) {
       if (!targetIds.length) return fail("该组暂无启用中的成员", 400);
     }
 
-    const ids = await prisma.$transaction((tx) =>
+    const ids = await prisma.$transaction(async (tx) =>
       createSchedulesWithEvents(tx, {
         orgId,
         orgMemberIds: targetIds,
@@ -174,6 +176,8 @@ export async function POST(req: Request) {
         eventType: "create",
         operatorUserId: auth.user.id,
         operatorName: auth.user.name,
+        // 追加成员到既有组日程时由前端传入；否则由 lib 自动生成（多成员）/不设（单成员）
+        ...(batchId ? { batchId: (await prisma.schedule.findFirst({ where: { orgId, batchId }, select: { id: true } })) ? batchId : undefined } : {}),
       })
     );
     const list = await prisma.schedule.findMany({

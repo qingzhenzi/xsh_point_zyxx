@@ -328,6 +328,8 @@ model Schedule {
   timeSlotId          String?   @map("time_slot_id")
   /// 目标成员（组编排已展开为每人一条）
   orgMemberId           String?   @map("org_member_id")
+  /// 批次 id：同一次创建（多选池/组）产生的行共用，管理端按批次聚合为一张“组日程”卡片
+  batchId             String?   @map("batch_id")
   workTemplateId      String?   @map("work_template_id")
   /// 完成时发放的积分模板
   pointTemplateId     String?   @map("point_template_id")
@@ -351,6 +353,7 @@ model Schedule {
 
   @@index([orgId, status])
   @@index([orgMemberId])
+  @@index([batchId])
   @@map("schedule")
 }
 
