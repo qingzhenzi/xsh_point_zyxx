@@ -20,7 +20,17 @@ export async function GET(req: Request) {
     if (!member) return fail("未找到你在该组织的成员档案", 404);
 
     const { page, pageSize, skip, take } = getPagination(sp);
-    const where = { orgId, orgMemberId: member.id, active: true };
+    const startDate = sp.get("startDate");
+    const endDate = sp.get("endDate");
+    const createdAtFilter: { gte?: Date; lte?: Date } = {};
+    if (startDate) createdAtFilter.gte = new Date(`${startDate}T00:00:00`);
+    if (endDate) createdAtFilter.lte = new Date(`${endDate}T23:59:59.999`);
+    const where = {
+      orgId,
+      orgMemberId: member.id,
+      active: true,
+      ...(Object.keys(createdAtFilter).length && { createdAt: createdAtFilter }),
+    };
     const [total, list] = await Promise.all([
       prisma.pointLog.count({ where }),
       prisma.pointLog.findMany({

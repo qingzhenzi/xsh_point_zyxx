@@ -34,6 +34,7 @@ async function loadPage(reset = false) {
     finished.value = true;
   } finally {
     loading.value = false;
+    refreshing.value = false; // 下拉刷新收尾：无论成败都复位，避免一直显示"刷新中"
   }
 }
 
@@ -57,10 +58,25 @@ const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "�
 function triggerDesc(t: ScheduledTask) {
   if (t.triggerType === "once") return t.onceAt ? new Date(t.onceAt).toLocaleString() : "未设置";
   if (t.triggerType === "daily") return `每天 ${t.runTime ?? "--:--"}`;
-  if (t.triggerType === "weekly") return `每${WEEKDAYS[t.weekday ?? 0]} ${t.runTime ?? "--:--"}`;
+  if (t.triggerType === "weekly") return `每${WEEKDAYS[t.weekday ?? 0] ?? "周?"} ${t.runTime ?? "--:--"}`;
   if (t.triggerType === "monthly") return `每月 ${t.dayOfMonth ?? "?"} 日 ${t.runTime ?? "--:--"}`;
   if (t.triggerType === "yearly") return `每年 ${t.month ?? "?"} 月 ${t.dayOfMonth ?? "?"} 日 ${t.runTime ?? "--:--"}`;
   return "新成员加入时自动执行";
+}
+
+function triggerName(t: ScheduledTask) {
+  return TRIGGER_TEXT[t.triggerType] ?? "定时";
+}
+
+/** 执行记录摘要（对齐桌面 runDetailText：schedule 类型后端不含 issued） */
+function runDetailText(r: ScheduledTaskRun) {
+  const d = r.detail;
+  if (!d) return "—";
+  const prefix = d.trigger === "member_created" && d.memberName ? `新成员「${d.memberName}」` : "";
+  if (d.action === "schedule") return `${prefix}创建日程 ${d.created ?? 0} 条`;
+  if (d.action === "point") return `${prefix}发放积分 ${d.issued ?? 0}/${d.total ?? 0} 人`;
+  if (d.trigger === "member_created") return `新成员「${d.memberName ?? ""}」自动加入目标`;
+  return d.error ?? "—";
 }
 
 function targetDesc(t: ScheduledTask) {
@@ -275,7 +291,7 @@ onMounted(async () => {
               <van-tag v-if="!t.active" type="default">已归档</van-tag>
             </div>
             <div class="t-meta">
-              <span>{{ TRIGGER_TEXT[t.triggerType] }} · {{ triggerDesc(t) }}</span>
+              <span>{{ triggerName(t) }} · {{ triggerDesc(t) }}</span>
             </div>
             <div class="t-meta">目标：{{ targetDesc(t) }}</div>
             <div v-if="t.nextRunAt && t.active" class="t-next">下次执行：{{ new Date(t.nextRunAt).toLocaleString() }}</div>
@@ -370,10 +386,7 @@ onMounted(async () => {
             <span class="r-time">{{ new Date(r.executedAt).toLocaleString() }}</span>
           </div>
           <div class="r-detail">
-            <template v-if="r.detail?.action === 'schedule'">创建日程 {{ r.detail.created ?? 0 }} 条 · 发奖 {{ r.detail.issued ?? 0 }} 人</template>
-            <template v-else-if="r.detail?.action === 'point'">发放积分 {{ r.detail.issued ?? 0 }}/{{ r.detail.total ?? 0 }} 人</template>
-            <template v-else-if="r.detail?.trigger === 'member_created'">新成员「{{ r.detail.memberName ?? "" }}」自动加入目标</template>
-            <template v-else>{{ r.detail?.error ?? "—" }}</template>
+            {{ runDetailText(r) }}
           </div>
           <div v-if="r.detail?.errors?.length" class="r-err">{{ r.detail.errors.slice(0, 2).join("；") }}</div>
         </div>

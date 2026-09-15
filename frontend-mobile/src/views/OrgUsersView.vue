@@ -43,7 +43,7 @@ async function openInvite() {
 
 async function loadCandidates(q: string) {
   try {
-    const d = await orgApi.orgUserCandidates(ctx.orgId!, q || undefined);
+    const d = await orgApi.candidates(ctx.orgId!, q || undefined);
     candidates.value = d.list;
   } catch {
     candidates.value = [];
@@ -154,7 +154,7 @@ onMounted(load);
   <div>
     <van-nav-bar title="组织用户" left-arrow fixed placeholder @click-left="router.back()">
       <template #right>
-        <van-icon name="plus" size="18" @click="openInvite" />
+        <span class="nav-add" @click="openInvite">邀请</span>
       </template>
     </van-nav-bar>
 
@@ -181,7 +181,9 @@ onMounted(load);
           <van-button square type="danger" text="移除" class="sq" @click="removeU(u)" />
         </template>
       </van-swipe-cell>
-      <van-empty v-if="!list.length" description="暂无组织用户，点右上角邀请" :image-size="70" />
+      <van-empty v-if="!list.length" description="暂无组织用户">
+        <van-button round type="primary" size="small" class="empty-btn" @click="openInvite">邀请系统用户</van-button>
+      </van-empty>
     </template>
 
     <!-- 邀请 -->
@@ -193,7 +195,7 @@ onMounted(load);
           <span class="cand-email">{{ u.email }}</span>
           <span class="cand-name">{{ u.name }} · {{ PREMS_TEXT[u.prems] ?? u.prems }}</span>
         </div>
-        <van-empty v-if="!candidates.length" description="无可邀请的用户" :image-size="50" />
+        <van-empty v-if="!candidates.length" :description="inviteSearch ? '未找到匹配的用户' : '所有系统账号都已在组织内'" :image-size="50" />
       </div>
     </van-popup>
 
@@ -226,6 +228,8 @@ onMounted(load);
 
 <style scoped>
 .page-hint { font-size: 12px; color: #969799; padding: 10px 16px; }
+.nav-add { color: #1989fa; font-size: 14px; }
+.empty-btn { margin-top: 8px; }
 .ou-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .ou-row:active { background: #f2f3f5; }
 .avatar { width: 42px; height: 42px; border-radius: 50%; background: #ee9c01; color: #fff; font-size: 18px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }

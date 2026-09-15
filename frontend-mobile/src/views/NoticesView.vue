@@ -81,13 +81,11 @@ onMounted(() => loadPage(true));
 
 <template>
   <div>
-    <van-nav-bar title="组织公告" left-arrow fixed placeholder @click-left="router.back()" />
-    <van-nav-bar v-if="canManage" title="组织公告" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="组织公告" left-arrow fixed placeholder @click-left="router.back()">
       <template #right>
-        <van-icon name="plus" size="18" @click="showPublish = true" />
+        <span v-if="canManage" class="nav-add" @click="showPublish = true">发布</span>
       </template>
     </van-nav-bar>
-    <van-nav-bar v-else title="组织公告" left-arrow fixed placeholder @click-left="router.back()" />
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <div v-for="a in items" :key="a.id" class="m-card notice-card">
@@ -113,6 +111,7 @@ onMounted(() => loadPage(true));
 </template>
 
 <style scoped>
+.nav-add { color: #1989fa; font-size: 14px; }
 .notice-card {
   white-space: pre-wrap;
 }

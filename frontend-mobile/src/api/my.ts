@@ -29,7 +29,7 @@ export interface MyPointLog {
 export const myApi = {
   /** 我的成员档案 + 余额/待办概要 */
   summary: (orgId: string) => request<MySummary>({ method: "GET", url: "/org/my", params: { orgId } }),
-  /** 我的积分流水（分页） */
-  pointLogs: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+  /** 我的积分流水（分页；支持时间范围筛选） */
+  pointLogs: (orgId: string, params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }) =>
     request<Paged<MyPointLog>>({ method: "GET", url: "/org/my/point-logs", params: { orgId, ...params } }),
 };

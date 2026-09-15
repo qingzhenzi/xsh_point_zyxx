@@ -23,7 +23,12 @@ async function loadPage(reset = false) {
   }
   loading.value = true;
   try {
-    const data = await myApi.pointLogs(ctx.orgId, { page: page.value, pageSize });
+    const data = await myApi.pointLogs(ctx.orgId, {
+      page: page.value,
+      pageSize,
+      ...(dateFrom.value && { startDate: dateFrom.value }),
+      ...(dateTo.value && { endDate: dateTo.value }),
+    });
     total.value = data.total;
     logs.value = reset ? data.list : [...logs.value, ...data.list];
     if (logs.value.length >= data.total || data.list.length < pageSize) finished.value = true;
@@ -47,6 +52,41 @@ async function onRefresh() {
   }
   loadPage(true);
   navigator.vibrate?.(10);
+}
+
+/* ---------- 时间筛选（对齐桌面 DateRangeQuick 常用区间） ---------- */
+type RangeKey = "all" | "today" | "yesterday" | "7d" | "30d" | "thisMonth" | "custom";
+const rangeKey = ref<RangeKey>("all");
+const dateFrom = ref("");
+const dateTo = ref("");
+const showDate = ref(false);
+
+function fmtDay(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function addDays(d: Date, n: number) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+function pickRange(k: RangeKey) {
+  rangeKey.value = k;
+  const now = new Date();
+  const today = fmtDay(now);
+  if (k === "today") { dateFrom.value = today; dateTo.value = today; }
+  else if (k === "yesterday") { const y = fmtDay(addDays(now, -1)); dateFrom.value = y; dateTo.value = y; }
+  else if (k === "7d") { dateFrom.value = fmtDay(addDays(now, -6)); dateTo.value = today; }
+  else if (k === "30d") { dateFrom.value = fmtDay(addDays(now, -29)); dateTo.value = today; }
+  else if (k === "thisMonth") { dateFrom.value = fmtDay(new Date(now.getFullYear(), now.getMonth(), 1)); dateTo.value = today; }
+  else if (k === "all") { dateFrom.value = ""; dateTo.value = ""; }
+  else { showDate.value = true; return; }
+  loadPage(true);
+}
+const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
+const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onCalConfirm(dates: [Date, Date]) {
+  dateFrom.value = fmtDay(dates[0]);
+  dateTo.value = fmtDay(dates[1]);
+  showDate.value = false;
+  loadPage(true);
 }
 
 onMounted(async () => {
@@ -77,6 +117,17 @@ function fmtDate(iso: string) {
         <div class="balance-sub" v-if="summary">{{ summary.org.name }} · 累计 {{ summary.member.logCount }} 笔流水</div>
       </div>
 
+      <!-- 时间筛选 -->
+      <div class="chip-row">
+        <span class="chip" :class="{ on: rangeKey === 'all' }" @click="pickRange('all')">全部</span>
+        <span class="chip" :class="{ on: rangeKey === 'today' }" @click="pickRange('today')">今天</span>
+        <span class="chip" :class="{ on: rangeKey === 'yesterday' }" @click="pickRange('yesterday')">昨天</span>
+        <span class="chip" :class="{ on: rangeKey === '7d' }" @click="pickRange('7d')">近7天</span>
+        <span class="chip" :class="{ on: rangeKey === '30d' }" @click="pickRange('30d')">近30天</span>
+        <span class="chip" :class="{ on: rangeKey === 'thisMonth' }" @click="pickRange('thisMonth')">本月</span>
+        <span class="chip" :class="{ on: rangeKey === 'custom' }" @click="pickRange('custom')">自定义</span>
+      </div>
+
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <div v-for="log in logs" :key="log.id" class="m-card log-row">
           <div class="log-main">
@@ -91,10 +142,25 @@ function fmtDate(iso: string) {
         <van-empty v-if="finished && !logs.length" description="暂无积分流水" />
       </van-list>
     </van-pull-refresh>
+    <!-- 自定义日期（日历范围选择） -->
+    <van-calendar
+      :show="showDate"
+      type="range"
+      :min-date="calMin"
+      :max-date="calMax"
+      allow-same-day
+      title="选择流水范围"
+      color="#1989fa"
+      @confirm="onCalConfirm"
+      @update:show="(v: boolean) => (showDate = v)"
+    />
   </div>
 </template>
 
 <style scoped>
+.chip-row { display: flex; gap: 8px; padding: 10px 12px 2px; overflow-x: auto; }
+.chip { flex-shrink: 0; padding: 5px 12px; border-radius: 14px; background: #fff; border: 1px solid #ebedf0; font-size: 12px; color: #323233; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
 .balance-card {
   margin: 10px 12px;
   padding: 22px 18px;

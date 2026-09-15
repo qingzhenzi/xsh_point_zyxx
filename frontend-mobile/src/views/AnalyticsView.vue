@@ -12,8 +12,9 @@ const ctx = useOrgCtx();
 const data = ref<AnalyzeResult | null>(null);
 const loading = ref(false);
 
-/* ---------- 筛选 ---------- */
-const rangeKey = ref<"all" | "7d" | "30d" | "thisMonth" | "custom">("all");
+/* ---------- 筛选（对齐桌面 DateRangeQuick：今天/昨天/近7天/近30天/本周/本月/上月/今年） ---------- */
+type RangeKey = "all" | "today" | "yesterday" | "7d" | "30d" | "thisWeek" | "thisMonth" | "lastMonth" | "year" | "custom";
+const rangeKey = ref<RangeKey>("all");
 const dateFrom = ref("");
 const dateTo = ref("");
 const showDate = ref(false);
@@ -23,18 +24,40 @@ const qDirection = ref<"" | "plus" | "minus">("");
 function fmt(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-function pickRange(k: "all" | "7d" | "30d" | "thisMonth" | "custom") {
+function startOfDay(d: Date) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+function addDays(d: Date, n: number) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+function pickRange(k: RangeKey) {
   rangeKey.value = k;
   const now = new Date();
-  if (k === "7d") { dateFrom.value = fmt(new Date(now.getTime() - 6 * 86400_000)); dateTo.value = fmt(now); }
-  else if (k === "30d") { dateFrom.value = fmt(new Date(now.getTime() - 29 * 86400_000)); dateTo.value = fmt(now); }
-  else if (k === "thisMonth") { dateFrom.value = fmt(new Date(now.getFullYear(), now.getMonth(), 1)); dateTo.value = fmt(now); }
+  const today = fmt(now);
+  if (k === "today") { dateFrom.value = today; dateTo.value = today; }
+  else if (k === "yesterday") { const y = fmt(addDays(now, -1)); dateFrom.value = y; dateTo.value = y; }
+  else if (k === "7d") { dateFrom.value = fmt(addDays(now, -6)); dateTo.value = today; }
+  else if (k === "30d") { dateFrom.value = fmt(addDays(now, -29)); dateTo.value = today; }
+  else if (k === "thisWeek") {
+    const day = now.getDay() || 7; // 周日视为 7
+    dateFrom.value = fmt(addDays(now, 1 - day));
+    dateTo.value = today;
+  } else if (k === "thisMonth") { dateFrom.value = fmt(new Date(now.getFullYear(), now.getMonth(), 1)); dateTo.value = today; }
+  else if (k === "lastMonth") {
+    dateFrom.value = fmt(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    dateTo.value = fmt(new Date(now.getFullYear(), now.getMonth(), 0));
+  } else if (k === "year") { dateFrom.value = fmt(new Date(now.getFullYear(), 0, 1)); dateTo.value = today; }
   else if (k === "all") { dateFrom.value = ""; dateTo.value = ""; }
   else { showDate.value = true; return; }
   load();
 }
-function applyCustom() {
-  if (!dateFrom.value && !dateTo.value) { rangeKey.value = "all"; }
+const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
+const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onCalConfirm(dates: [Date, Date]) {
+  dateFrom.value = fmt(dates[0]);
+  dateTo.value = fmt(dates[1]);
   showDate.value = false;
   load();
 }
@@ -116,10 +139,15 @@ onMounted(async () => {
     <!-- 筛选 -->
     <div class="chip-row">
       <span class="chip" :class="{ on: rangeKey === 'all' }" @click="pickRange('all')">全部</span>
+      <span class="chip" :class="{ on: rangeKey === 'today' }" @click="pickRange('today')">今天</span>
+      <span class="chip" :class="{ on: rangeKey === 'yesterday' }" @click="pickRange('yesterday')">昨天</span>
       <span class="chip" :class="{ on: rangeKey === '7d' }" @click="pickRange('7d')">近7天</span>
       <span class="chip" :class="{ on: rangeKey === '30d' }" @click="pickRange('30d')">近30天</span>
+      <span class="chip" :class="{ on: rangeKey === 'thisWeek' }" @click="pickRange('thisWeek')">本周</span>
       <span class="chip" :class="{ on: rangeKey === 'thisMonth' }" @click="pickRange('thisMonth')">本月</span>
-      <span class="chip" :class="{ on: rangeKey === 'custom' }" @click="showDate = true">自定义</span>
+      <span class="chip" :class="{ on: rangeKey === 'lastMonth' }" @click="pickRange('lastMonth')">上月</span>
+      <span class="chip" :class="{ on: rangeKey === 'year' }" @click="pickRange('year')">今年</span>
+      <span class="chip" :class="{ on: rangeKey === 'custom' }" @click="pickRange('custom')">自定义</span>
     </div>
     <van-dropdown-menu>
       <van-dropdown-item v-model="qType" :options="[{ text: '全部状态', value: '' }, { text: '计入中', value: 'active' }, { text: '已归档', value: 'archive' }]" @change="load" />
@@ -218,18 +246,18 @@ onMounted(async () => {
       <van-empty v-else description="当前筛选范围内没有流水" :image-size="80" />
     </template>
 
-    <!-- 自定义日期 -->
-    <van-popup :show="showDate" position="bottom" round @update:show="(v: boolean) => !v && (showDate = false)">
-      <div class="popup-title">自定义范围</div>
-      <van-cell-group inset>
-        <van-field v-model="dateFrom" label="开始" placeholder="YYYY-MM-DD" />
-        <van-field v-model="dateTo" label="结束" placeholder="YYYY-MM-DD" />
-      </van-cell-group>
-      <div class="popup-foot safe-bottom">
-        <van-button block round @click="showDate = false">取消</van-button>
-        <van-button block round type="primary" @click="applyCustom">确定</van-button>
-      </div>
-    </van-popup>
+    <!-- 自定义日期（日历范围选择） -->
+    <van-calendar
+      :show="showDate"
+      type="range"
+      :min-date="calMin"
+      :max-date="calMax"
+      allow-same-day
+      title="选择流水范围"
+      color="#1989fa"
+      @confirm="onCalConfirm"
+      @update:show="(v: boolean) => (showDate = v)"
+    />
   </div>
 </template>
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showToast } from "vant";
 import AltchaWidget from "@/components/AltchaWidget.vue";
@@ -13,16 +13,13 @@ const auth = useAuthStore();
 const form = reactive({ email: "", password: "" });
 const altchaPayload = ref("");
 const altchaRef = ref<InstanceType<typeof AltchaWidget>>();
-const altchaEl = ref<HTMLElement>();
 const submitting = ref(false);
 const showPwd = ref(false);
 
-function onStateChange(e: Event) {
-  const detail = (e as CustomEvent).detail as { payload?: string; state?: string };
-  if (detail.state === "verified" && detail.payload) altchaPayload.value = detail.payload;
+// altcha 的 statechange 事件不冒泡，必须通过 AltchaWidget 的 @verified 获取 payload
+function onAltchaVerified(payload: string) {
+  altchaPayload.value = payload;
 }
-onMounted(() => altchaEl.value?.addEventListener("statechange", onStateChange));
-onBeforeUnmount(() => altchaEl.value?.removeEventListener("statechange", onStateChange));
 
 function buzz() {
   navigator.vibrate?.(15);
@@ -31,6 +28,7 @@ function buzz() {
 async function submit() {
   if (!form.email.trim()) return showToast("请输入邮箱");
   if (!form.password) return showToast("请输入密码");
+  if (!altchaPayload.value) return showToast("请先完成人机验证");
   submitting.value = true;
   try {
     await authApi.login(form.email.trim(), form.password, altchaPayload.value);
@@ -81,8 +79,8 @@ async function submit() {
           />
         </van-cell-group>
 
-        <div class="altcha-wrap" ref="altchaEl">
-          <AltchaWidget ref="altchaRef" />
+        <div class="altcha-wrap">
+          <AltchaWidget ref="altchaRef" @verified="onAltchaVerified" />
         </div>
 
         <div class="login-submit">

@@ -49,6 +49,7 @@ async function loadPage(reset = false) {
     finished.value = true;
   } finally {
     loading.value = false;
+    refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
   }
 }
 

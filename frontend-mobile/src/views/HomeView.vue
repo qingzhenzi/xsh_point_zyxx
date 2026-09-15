@@ -75,16 +75,21 @@ function onTap(item: GridItem) {
   if (item.to) router.push(item.to);
 }
 
+const refreshing = ref(false);
 async function refresh() {
-  await ctx.load(true).catch(() => {});
-  await loadSummary();
-  navigator.vibrate?.(10);
+  try {
+    await ctx.load(true).catch(() => {});
+    await loadSummary();
+    navigator.vibrate?.(10);
+  } finally {
+    refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
+  }
 }
 </script>
 
 <template>
   <div class="page">
-    <van-pull-refresh model-value="false" :disabled="false" @refresh="refresh">
+    <van-pull-refresh v-model="refreshing" :disabled="false" @refresh="refresh">
       <!-- 顶部问候 -->
       <div class="m-card hero">
         <div class="hero-row">

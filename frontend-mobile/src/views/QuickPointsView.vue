@@ -20,6 +20,15 @@ const memberLoading = ref(false);
 const memberFinished = ref(false);
 const memberPage = ref(1);
 const q = ref("");
+const refreshing = ref(false);
+
+async function onRefreshMembers() {
+  try {
+    await loadMembers(true);
+  } finally {
+    refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
+  }
+}
 
 async function loadMembers(reset = false) {
   if (!ctx.orgId) return;
@@ -176,7 +185,7 @@ async function submit() {
     <!-- 第一步：成员 -->
     <div v-if="step === 0" class="page">
       <van-search v-model="q" placeholder="搜索成员姓名" @update:model-value="onSearch" />
-      <van-pull-refresh model-value="false">
+      <van-pull-refresh v-model="refreshing" @refresh="onRefreshMembers">
         <van-list v-model:loading="memberLoading" :finished="memberFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadMembers()">
           <div
             v-for="m in members"

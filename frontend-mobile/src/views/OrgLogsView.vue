@@ -29,6 +29,23 @@ const qType = ref<"" | "active" | "archive">("");
 const dateFrom = ref("");
 const dateTo = ref("");
 const showDate = ref(false);
+
+function fmtDay(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
+const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onCalConfirm(dates: [Date, Date]) {
+  dateFrom.value = fmtDay(dates[0]);
+  dateTo.value = fmtDay(dates[1]);
+  showDate.value = false;
+  reload();
+}
+function clearDate() {
+  dateFrom.value = "";
+  dateTo.value = "";
+  reload();
+}
 const slots = ref<TimeSlot[]>([]);
 const tpls = ref<PointTemplate[]>([]);
 
@@ -168,6 +185,7 @@ onMounted(async () => {
       <div class="f-row" @click="showDate = true">
         <van-icon name="calendar-o" />
         <span :class="{ dim: !dateFrom && !dateTo }">{{ dateFrom || dateTo ? `${dateFrom || "…"} ~ ${dateTo || "…"}` : "全部时间" }}</span>
+        <van-icon v-if="dateFrom || dateTo" name="close" class="f-clear" @click.stop="clearDate" />
       </div>
     </div>
 
@@ -207,18 +225,18 @@ onMounted(async () => {
       </div>
     </van-popup>
 
-    <!-- 日期范围 -->
-    <van-popup :show="showDate" position="bottom" round @update:show="(v: boolean) => !v && (showDate = false)">
-      <div class="popup-title">日期范围</div>
-      <van-cell-group inset>
-        <van-field v-model="dateFrom" label="开始" placeholder="YYYY-MM-DD（留空不限）" />
-        <van-field v-model="dateTo" label="结束" placeholder="YYYY-MM-DD（留空不限）" />
-      </van-cell-group>
-      <div class="popup-foot safe-bottom">
-        <van-button block round @click="dateFrom = ''; dateTo = ''; showDate = false; reload()">清除</van-button>
-        <van-button block round type="primary" @click="showDate = false; reload()">确定</van-button>
-      </div>
-    </van-popup>
+    <!-- 日期范围（日历选择） -->
+    <van-calendar
+      :show="showDate"
+      type="range"
+      :min-date="calMin"
+      :max-date="calMax"
+      allow-same-day
+      title="选择流水时间范围"
+      color="#1989fa"
+      @confirm="onCalConfirm"
+      @update:show="(v: boolean) => (showDate = v)"
+    />
 
     <!-- 详情 -->
     <van-popup :show="showDetail" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showDetail = false)">
@@ -256,6 +274,7 @@ onMounted(async () => {
 }
 .f-row .dim { color: #c8c9cc; }
 .f-row .clr { color: #c8c9cc; }
+.f-row .f-clear { color: #c8c9cc; margin-left: auto; }
 .log-row { display: flex; align-items: center; gap: 12px; }
 .log-point { font-size: 17px; font-weight: 700; color: #07c160; min-width: 46px; }
 .log-point.minus { color: #ee0a24; }

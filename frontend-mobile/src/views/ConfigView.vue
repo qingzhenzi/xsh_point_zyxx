@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 组织配置：时段 / 积分模板 / 工作模板 / 分组（含组员管理）——对齐桌面 OrgConfig 四个 tab */
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type GroupPreset, type PointTemplate, type TimeSlot, type WorkTemplate, type OrgMember } from "@/api";
@@ -70,24 +70,45 @@ async function loadTpls() {
   const d = await orgApi.listTemplates(ctx.orgId, { page: 1, pageSize: 100, active: active.value }).catch(() => null);
   tpls.value = d?.list ?? [];
 }
-const tplForm = ref<{ id?: string; name: string; point: number | undefined; minPoint: number | undefined; maxPoint: number | undefined; description: string }>({ name: "", point: undefined, minPoint: undefined, maxPoint: undefined, description: "" });
+const tplForm = ref<{ id?: string; name: string; point: number | undefined; minPoint: number | undefined; maxPoint: number | undefined; description: string; workTemplateId: string | undefined }>({ name: "", point: undefined, minPoint: undefined, maxPoint: undefined, description: "", workTemplateId: undefined });
 const showTpl = ref(false);
 function openTpl(t?: PointTemplate) {
   tplForm.value = t
-    ? { id: t.id, name: t.name, point: t.point, minPoint: t.minPoint ?? undefined, maxPoint: t.maxPoint ?? undefined, description: t.description ?? "" }
-    : { name: "", point: undefined, minPoint: undefined, maxPoint: undefined, description: "" };
+    ? { id: t.id, name: t.name, point: t.point, minPoint: t.minPoint ?? undefined, maxPoint: t.maxPoint ?? undefined, description: t.description ?? "", workTemplateId: t.workTemplateId ?? undefined }
+    : { name: "", point: undefined, minPoint: undefined, maxPoint: undefined, description: "", workTemplateId: undefined };
   showTpl.value = true;
 }
+const showWorkPicker = ref(false);
+/** 关联下拉固定用「在用」工作模板，不受归档页签影响 */
+const workOptions = ref<WorkTemplate[]>([]);
+async function loadWorkOptions() {
+  if (!ctx.orgId) return;
+  const d = await orgApi.listWorks(ctx.orgId, { page: 1, pageSize: 100, active: true }).catch(() => null);
+  workOptions.value = d?.list ?? [];
+}
+const tplWorkCols = computed(() => [workOptions.value.map((w) => ({ text: w.name, value: w.id }))]);
+function onTplWorkConfirm({ selectedValues }: { selectedValues: string[] }) {
+  tplForm.value.workTemplateId = selectedValues[0];
+  showWorkPicker.value = false;
+}
+const tplWorkName = computed(() => workOptions.value.find((w) => w.id === tplForm.value.workTemplateId)?.name ?? "");
+
 async function saveTpl() {
   if (!tplForm.value.name.trim()) return showToast("请输入模板名称");
   if (tplForm.value.point == null || tplForm.value.point === 0) return showToast("请输入默认分值（非 0）");
-  const hasRange = tplForm.value.minPoint != null || tplForm.value.maxPoint != null;
+  const { minPoint, maxPoint } = tplForm.value;
+  const hasRange = minPoint != null || maxPoint != null;
+  if (hasRange && minPoint != null && maxPoint != null && minPoint > maxPoint) return showToast("范围下限不能大于上限");
+  if (hasRange && ((minPoint != null && tplForm.value.point! < minPoint) || (maxPoint != null && tplForm.value.point! > maxPoint))) {
+    return showToast("默认分值需在范围内，它将作为发放时的预填值");
+  }
   const data = {
     orgId: ctx.orgId!,
     name: tplForm.value.name.trim(),
     point: tplForm.value.point,
-    ...(hasRange && { minPoint: tplForm.value.minPoint ?? null, maxPoint: tplForm.value.maxPoint ?? null }),
+    ...(hasRange && { minPoint: minPoint ?? null, maxPoint: maxPoint ?? null }),
     ...(tplForm.value.description.trim() && { description: tplForm.value.description.trim() }),
+    workTemplateId: tplForm.value.workTemplateId || null,
   };
   const r = await guard(
     () => (tplForm.value.id ? orgApi.updateTemplate(tplForm.value.id, data) : orgApi.createTemplate(data)),
@@ -214,7 +235,10 @@ async function changeGmWork(m: { id: string; workTemplateId?: string | null }) {
   }
 }
 
-onMounted(() => Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]));
+onMounted(() => {
+  loadWorkOptions();
+  return Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]);
+});
 </script>
 
 <template>
@@ -249,6 +273,7 @@ onMounted(() => Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]
               <div class="cfg-name">{{ t.name }}<span class="cfg-point" :class="{ minus: t.point < 0 }">{{ t.point > 0 ? `+${t.point}` : t.point }}</span></div>
               <div class="cfg-desc">
                 {{ t.minPoint != null || t.maxPoint != null ? `范围 ${t.minPoint ?? "-∞"}~${t.maxPoint ?? "+∞"}` : "固定分" }}
+                <template v-if="workOptions.find((w) => w.id === t.workTemplateId)"> · 工作：{{ workOptions.find((w) => w.id === t.workTemplateId)?.name }}</template>
                 <template v-if="t.description"> · {{ t.description }}</template>
               </div>
             </div>
@@ -322,11 +347,29 @@ onMounted(() => Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]
         <van-field v-model.number="tplForm.minPoint" label="下限" type="number" placeholder="选填，填后为范围模板" />
         <van-field v-model.number="tplForm.maxPoint" label="上限" type="number" placeholder="选填" />
         <van-field v-model="tplForm.description" label="说明" placeholder="选填" maxlength="100" />
+        <van-field
+          :model-value="tplWorkName"
+          label="关联工作"
+          placeholder="选填，关联工作模板"
+          readonly
+          is-link
+          @click="workOptions.length ? (showWorkPicker = true) : showToast('请先在「工作模板」标签下创建')"
+        />
+        <van-field v-if="tplForm.workTemplateId" label=" " @click="tplForm.workTemplateId = undefined">
+          <template #input>
+            <span class="clear-work"><van-icon name="cross" /> 清除关联</span>
+          </template>
+        </van-field>
       </van-cell-group>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showTpl = false">取消</van-button>
         <van-button block round type="primary" :loading="loading" @click="saveTpl">保存</van-button>
       </div>
+    </van-popup>
+
+    <!-- 关联工作模板选择 -->
+    <van-popup :show="showWorkPicker" position="bottom" round @update:show="(v: boolean) => (showWorkPicker = v)">
+      <van-picker :columns="tplWorkCols" title="选择工作模板" @confirm="onTplWorkConfirm" @cancel="showWorkPicker = false" />
     </van-popup>
 
     <!-- 工作模板表单 -->
@@ -402,4 +445,5 @@ onMounted(() => Promise.all([loadSlots(), loadTpls(), loadWorks(), loadGroups()]
 .gm-cands { max-height: 22vh; overflow-y: auto; }
 .gm-cand { padding: 10px 18px; font-size: 14px; color: #323233; display: flex; align-items: center; gap: 8px; }
 .gm-cand:active { background: #f2f3f5; }
+.clear-work { display: flex; align-items: center; gap: 4px; color: #ee0a24; font-size: 13px; }
 </style>
