@@ -3,28 +3,36 @@ import bcrypt from "bcryptjs";
 
 const prisma = new PrismaClient();
 
+// 首次部署引导密码：可用环境变量覆盖，默认仅为本地开发提供已知凭据
+const SEED_SUPERADMIN_PASSWORD = process.env.SEED_SUPERADMIN_PASSWORD || "admin123";
+const SEED_ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD || "admin123";
+const SEED_USER_PASSWORD = process.env.SEED_USER_PASSWORD || "user123";
+
 async function main() {
   console.log("开始初始化数据...");
+  if (SEED_SUPERADMIN_PASSWORD === "admin123") {
+    console.warn("⚠ 使用默认引导密码 admin123，仅限本地开发；生产环境请设置 SEED_*_PASSWORD 环境变量并在首登后修改");
+  }
 
   // ===== 系统用户 =====
   const superadmin = await upsertUser(
     "superadmin@example.com",
     "超级管理员",
-    "admin123",
+    SEED_SUPERADMIN_PASSWORD,
     "superadmin",
     "系统超级管理员，拥有全部权限"
   );
   const admin = await upsertUser(
     "admin@example.com",
     "管理员",
-    "admin123",
+    SEED_ADMIN_PASSWORD,
     "admin",
     "管理员账号"
   );
   const user = await upsertUser(
     "user@example.com",
     "普通用户",
-    "user123",
+    SEED_USER_PASSWORD,
     "user",
     "普通用户账号"
   );
@@ -115,9 +123,9 @@ async function main() {
 
   console.log("\n========== 初始化完成 ==========");
   console.log("测试账号：");
-  console.log("  超管: superadmin@example.com / admin123");
-  console.log("  管理员: admin@example.com / admin123");
-  console.log("  普通用户: user@example.com / user123");
+  console.log(`  超管: superadmin@example.com / ${SEED_SUPERADMIN_PASSWORD === "admin123" ? "admin123" : "(环境变量设置)"}`);
+  console.log(`  管理员: admin@example.com / ${SEED_ADMIN_PASSWORD === "admin123" ? "admin123" : "(环境变量设置)"}`);
+  console.log(`  普通用户: user@example.com / ${SEED_USER_PASSWORD === "user123" ? "user123" : "(环境变量设置)"}`);
   console.log("=================================");
 }
 

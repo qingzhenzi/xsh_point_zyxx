@@ -6,6 +6,7 @@ import { createSessionToken, setSessionCookie } from "@/lib/session";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { noteLogin } from "@/lib/metrics";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { hit, clientIp } from "@/lib/ratelimit";
 
 const schema = z.object({
   email: z.string().email("邮箱格式不正确"),
@@ -20,6 +21,12 @@ export async function POST(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { email, password, altcha } = parsed.data;
+
+    // 限流：同 IP+邮箱 5 分钟内最多 10 次（防暴力破解）
+    if (!hit(`login:${clientIp(req)}:${email.toLowerCase()}`, 10, 5 * 60_000)) {
+      noteLogin(false);
+      return fail("尝试过于频繁，请 5 分钟后再试", 429);
+    }
 
     // 人机验证（altcha）
     if (!(await verifyAltcha(altcha))) {

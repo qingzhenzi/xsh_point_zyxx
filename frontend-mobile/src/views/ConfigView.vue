@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type GroupPreset, type PointTemplate, type TimeSlot, type WorkTemplate, type OrgMember } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import RangeChips from "@app/components/RangeChips.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -63,6 +64,45 @@ async function copyPublicLink() {
 }
 function openPublicPage() {
   window.open(publicUrl(), "_blank");
+}
+
+/* ================= 导出本组织数据（owner/superadmin） ================= */
+const ORG_DATASETS: Record<string, string> = {
+  org_info: "组织信息",
+  members: "成员",
+  org_users: "组织用户",
+  time_slots: "时段",
+  point_templates: "积分模板",
+  work_templates: "工作模板",
+  groups: "分组",
+  group_members: "组成员",
+  point_logs: "积分流水",
+  schedules: "日程",
+  schedule_events: "日程事件",
+  change_requests: "日程申请",
+  notices: "公告",
+};
+const showOrgExport = ref(false);
+const oxFormat = ref("xlsx");
+const oxDataset = ref("point_logs");
+const oxStart = ref("");
+const oxEnd = ref("");
+const oxIncludeArchived = ref(true);
+function onOxRange(v: { start: string; end: string }) {
+  oxStart.value = v.start;
+  oxEnd.value = v.end;
+}
+function doOrgExport() {
+  if (!ctx.orgId) return;
+  if (oxFormat.value === "csv" && !(oxDataset.value in ORG_DATASETS)) return showToast("请选择数据集");
+  const p = new URLSearchParams({ scope: "org", orgId: ctx.orgId, format: oxFormat.value });
+  if (oxFormat.value === "csv") p.set("dataset", oxDataset.value);
+  if (oxStart.value) {
+    p.set("startDate", oxStart.value);
+    p.set("endDate", oxEnd.value);
+  }
+  p.set("includeArchived", oxIncludeArchived.value ? "1" : "0");
+  window.location.href = `/api/system/export?${p.toString()}`;
 }
 const showOrgEdit = ref(false);
 const orgForm = ref({ name: "", description: "" });
@@ -315,6 +355,7 @@ onMounted(() => {
         <van-cell title="复制公示链接" :label="publicUrl()" is-link @click="copyPublicLink" />
         <van-cell title="打开公示页" is-link @click="openPublicPage" />
       </template>
+      <van-cell title="导出本组织数据" label="完整备份 / 时间段导出 / XLSX · JSON · CSV" is-link @click="showOrgExport = true" />
     </van-cell-group>
     <van-tabs v-model:active="tab" sticky swipeable animated>
       <!-- 时段 -->
@@ -403,6 +444,37 @@ onMounted(() => {
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showOrgEdit = false">取消</van-button>
         <van-button block round type="primary" :loading="orgSaving" @click="saveOrg">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 导出本组织数据 -->
+    <van-popup v-model:show="showOrgExport" position="bottom" round :style="{ minHeight: '46vh' }">
+      <div class="popup-title">导出本组织数据</div>
+      <div class="ox-block">
+        <div class="ox-label">文件格式</div>
+        <div class="ox-chips">
+          <span class="ox-chip" :class="{ on: oxFormat === 'xlsx' }" @click="oxFormat = 'xlsx'">XLSX（多表）</span>
+          <span class="ox-chip" :class="{ on: oxFormat === 'json' }" @click="oxFormat = 'json'">JSON（全量）</span>
+          <span class="ox-chip" :class="{ on: oxFormat === 'csv' }" @click="oxFormat = 'csv'">CSV（单表）</span>
+        </div>
+      </div>
+      <div v-if="oxFormat === 'csv'" class="ox-block">
+        <div class="ox-label">数据集（CSV 为单表）</div>
+        <div class="ox-chips">
+          <span v-for="(label, key) in ORG_DATASETS" :key="key" class="ox-chip" :class="{ on: oxDataset === key }" @click="oxDataset = key">{{ label }}</span>
+        </div>
+      </div>
+      <div class="ox-block">
+        <div class="ox-label">时间范围（作用于流水/附件/日程/日程事件）</div>
+        <RangeChips :start="oxStart" :end="oxEnd" :keys="['all', 'today', 'yesterday', '7d', '30d', 'lastWeek', 'lastMonth', 'year', 'custom']" @change="onOxRange" />
+      </div>
+      <div class="ox-block ox-arch">
+        <span>包含存档数据</span>
+        <van-switch v-model="oxIncludeArchived" size="20px" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showOrgExport = false">取消</van-button>
+        <van-button block round type="primary" icon="down" @click="doOrgExport">导出文件</van-button>
       </div>
     </van-popup>
 
@@ -496,6 +568,13 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 导出弹窗 */
+.ox-block { padding: 10px 16px 2px; }
+.ox-label { font-size: 12px; color: #969799; padding-bottom: 6px; }
+.ox-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.ox-chip { padding: 6px 12px; border-radius: 999px; background: #f2f3f5; color: #323233; font-size: 13px; cursor: pointer; }
+.ox-chip.on { background: #1989fa; color: #fff; }
+.ox-arch { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; }
 .cfg-top { display: flex; justify-content: flex-end; padding: 10px 16px 0; }
 .cfg-list { padding: 10px 0 80px; }
 .org-cfg { margin-top: 10px; }

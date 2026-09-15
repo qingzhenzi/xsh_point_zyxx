@@ -3,9 +3,10 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { systemApi, alertApi, userApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate } from "@/api";
+import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import PermEditor from "@app/components/PermEditor.vue";
+import RangeChips from "@app/components/RangeChips.vue";
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -272,12 +273,87 @@ async function loadPerms() {
   }
 }
 
+/* ---------- 数据导出 ---------- */
+const EX_SCOPES = [
+  { value: "all", label: "全部" },
+  { value: "org", label: "组织数据" },
+  { value: "users", label: "系统用户" },
+  { value: "public", label: "公共统计" },
+  { value: "archive", label: "存档数据" },
+];
+const EX_FORMATS = [
+  { value: "xlsx", label: "XLSX" },
+  { value: "json", label: "JSON" },
+  { value: "csv", label: "CSV" },
+];
+const EX_DATASETS: Record<string, { title: string; scopes: string[] }> = {
+  org_info: { title: "组织信息", scopes: ["all", "org"] },
+  members: { title: "成员", scopes: ["all", "org", "archive"] },
+  org_users: { title: "组织用户", scopes: ["all", "org", "archive"] },
+  time_slots: { title: "时段", scopes: ["all", "org", "archive"] },
+  point_templates: { title: "积分模板", scopes: ["all", "org", "archive"] },
+  work_templates: { title: "工作模板", scopes: ["all", "org", "archive"] },
+  groups: { title: "分组", scopes: ["all", "org", "archive"] },
+  group_members: { title: "组成员", scopes: ["all", "org", "archive"] },
+  point_logs: { title: "积分流水", scopes: ["all", "org", "archive"] },
+  point_log_attachments: { title: "流水附件", scopes: ["all", "org"] },
+  schedules: { title: "日程", scopes: ["all", "org", "archive"] },
+  schedule_events: { title: "日程事件", scopes: ["all", "org"] },
+  change_requests: { title: "日程申请", scopes: ["all", "org", "archive"] },
+  notices: { title: "公告", scopes: ["all", "org", "archive"] },
+  users: { title: "系统用户", scopes: ["all", "users"] },
+  public_summary: { title: "公共统计", scopes: ["all", "public"] },
+  public_members: { title: "公共排行", scopes: ["all", "public"] },
+};
+const exScope = ref("org");
+const exOrgId = ref("");
+const exOrgs = ref<{ id: string; name: string }[]>([]);
+const exStart = ref("");
+const exEnd = ref("");
+const exFormat = ref("xlsx");
+const exDataset = ref("point_logs");
+const exIncludeArchived = ref(true);
+const exOrgNeeded = computed(() => ["org", "public", "archive"].includes(exScope.value));
+const exDatasetOptions = computed(() =>
+  Object.entries(EX_DATASETS)
+    .filter(([, v]) => v.scopes.includes(exScope.value))
+    .map(([k, v]) => ({ value: k, label: v.title }))
+);
+async function loadExportOrgs() {
+  if (exOrgs.value.length) return;
+  try {
+    const d = await orgApi.allOrgs({ pageSize: 100 });
+    exOrgs.value = d.list.map((o) => ({ id: o.id, name: o.name }));
+  } catch {
+    exOrgs.value = [];
+  }
+}
+function onExRange(v: { start: string; end: string }) {
+  exStart.value = v.start;
+  exEnd.value = v.end;
+}
+function doExport() {
+  if (exOrgNeeded.value && !exOrgId.value) return showToast("请先选择组织");
+  if (exFormat.value === "csv" && !exDatasetOptions.value.some((d) => d.value === exDataset.value))
+    return showToast("CSV 为单表格式，请选择数据集");
+  const p = new URLSearchParams({ scope: exScope.value, format: exFormat.value });
+  if (exOrgNeeded.value && exOrgId.value) p.set("orgId", exOrgId.value);
+  if (exFormat.value === "csv") p.set("dataset", exDataset.value);
+  if (exStart.value) {
+    p.set("startDate", exStart.value);
+    p.set("endDate", exEnd.value);
+  }
+  p.set("includeArchived", exIncludeArchived.value ? "1" : "0");
+  window.location.href = `/api/system/export?${p.toString()}`;
+}
+
 function onTabChange() {
   if (tab.value === 0) loadStatus();
   else if (tab.value === 1) loadConfig();
   else if (tab.value === 2) loadAlerts();
   else if (tab.value === 3) loadUsers(true);
   else if (tab.value === 4) loadPerms();
+  else if (tab.value === 5) loadExportOrgs();
 }
 
 onMounted(() => {
@@ -418,6 +494,43 @@ onMounted(() => {
         </template>
         <van-empty v-else description="上拉加载权限目录" :image-size="60" />
       </van-tab>
+
+      <!-- 数据导出 -->
+      <van-tab title="导出">
+        <div class="stat-block">
+          <div class="sec-title">导出范围</div>
+          <div class="ex-chips">
+            <span v-for="s in EX_SCOPES" :key="s.value" class="ex-chip" :class="{ on: exScope === s.value }" @click="exScope = s.value">{{ s.label }}</span>
+          </div>
+          <div v-if="exOrgNeeded" class="ex-org">
+            <div class="ex-label">选择组织</div>
+            <div class="ex-chips">
+              <span v-for="o in exOrgs" :key="o.id" class="ex-chip" :class="{ on: exOrgId === o.id }" @click="exOrgId = o.id">{{ o.name }}</span>
+              <span v-if="!exOrgs.length" class="ex-hint">组织列表加载中…</span>
+            </div>
+          </div>
+          <div class="ex-org">
+            <div class="ex-label">时间范围（作用于流水/附件/日程/日程事件）</div>
+            <RangeChips :start="exStart" :end="exEnd" :keys="['all', 'today', 'yesterday', '7d', '30d', 'lastWeek', 'lastMonth', 'year', 'custom']" @change="onExRange" />
+          </div>
+          <div class="ex-org">
+            <div class="ex-label">文件格式</div>
+            <div class="ex-chips">
+              <span v-for="f in EX_FORMATS" :key="f.value" class="ex-chip" :class="{ on: exFormat === f.value }" @click="exFormat = f.value">{{ f.label }}</span>
+            </div>
+            <div v-if="exFormat === 'csv'" class="ex-chips" style="margin-top: 8px">
+              <span v-for="d in exDatasetOptions" :key="d.value" class="ex-chip" :class="{ on: exDataset === d.value }" @click="exDataset = d.value">{{ d.label }}</span>
+            </div>
+            <div v-if="exFormat === 'csv'" class="ex-hint">CSV 为单表格式，请在上方选择数据集；XLSX/JSON 支持全量</div>
+          </div>
+          <div v-if="exScope === 'org'" class="ex-org ex-arch">
+            <span>包含存档数据</span>
+            <van-switch v-model="exIncludeArchived" size="20px" />
+          </div>
+          <van-button block round type="primary" icon="down" style="margin-top: 12px" @click="doExport">导出文件</van-button>
+          <div class="ex-hint" style="margin-top: 8px">导出行为会记录审计日志；系统用户导出不含密码。</div>
+        </div>
+      </van-tab>
     </van-tabs>
 
     <van-floating-bubble v-if="tab === 2" axis="y" icon="plus" @click="openAlert()" />
@@ -505,6 +618,14 @@ onMounted(() => {
 <style scoped>
 .sec-title { font-size: 14px; font-weight: 600; color: #323233; padding: 14px 16px 8px; }
 .sec-title.with-btn { display: flex; justify-content: space-between; align-items: center; }
+/* 数据导出 */
+.ex-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px; }
+.ex-chip { padding: 6px 12px; border-radius: 999px; background: #f2f3f5; color: #323233; font-size: 13px; cursor: pointer; }
+.ex-chip.on { background: #1989fa; color: #fff; }
+.ex-org { margin-top: 10px; }
+.ex-label { font-size: 12px; color: #969799; padding: 0 16px 4px; }
+.ex-hint { font-size: 12px; color: #969799; padding: 4px 16px 0; }
+.ex-arch { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; }
 .kv-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 12px; }
 .kv { background: #fff; border-radius: 10px; padding: 10px 6px; text-align: center; }
 .kv span { display: block; font-size: 11px; color: #969799; }

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { verifyAltcha } from "@/lib/altcha";
 import { sendMail } from "@/lib/mail";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { hit, clientIp } from "@/lib/ratelimit";
 
 const schema = z.object({
   email: z.string().email("邮箱格式不正确"),
@@ -18,6 +19,8 @@ export async function POST(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { email, altcha } = parsed.data;
+    // 限流：同 IP 10 分钟内最多 5 次发送验证码
+    if (!hit(`reset:${clientIp(req)}`, 5, 10 * 60_000)) return fail("发送过于频繁，请稍后再试", 429);
     if (!(await verifyAltcha(altcha))) return fail("人机验证失败，请重试", 400);
 
     const user = await prisma.user.findUnique({ where: { email } });

@@ -1,12 +1,88 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { Plus, Delete, Lock, Collection } from "@element-plus/icons-vue";
-import { systemApi } from "@/api";
+import { Plus, Delete, Lock, Collection, Download } from "@element-plus/icons-vue";
+import { systemApi, orgApi } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const auth = useAuthStore();
 const activeTab = ref("cfg");
+
+/* ---------- 数据导出 ---------- */
+interface OrgLite {
+  id: string;
+  name: string;
+}
+const exportOrgs = ref<OrgLite[]>([]);
+const exScope = ref("org");
+const exOrgId = ref("");
+const exFormat = ref("xlsx");
+const exDataset = ref("point_logs");
+const exRange = ref<[string, string] | null>(null);
+const exIncludeArchived = ref(true);
+const exOrgNeedScope = ["org", "public", "archive"];
+const exScopeOptions = [
+  { value: "all", label: "全部（组织+用户+公共+存档）", superOnly: true },
+  { value: "org", label: "组织数据" },
+  { value: "users", label: "系统用户", superOnly: true },
+  { value: "public", label: "公共统计" },
+  { value: "archive", label: "存档数据" },
+];
+const exDatasets: Record<string, { title: string; scopes: string[] }> = {
+  org_info: { title: "组织信息", scopes: ["all", "org"] },
+  members: { title: "成员", scopes: ["all", "org", "archive"] },
+  org_users: { title: "组织用户", scopes: ["all", "org", "archive"] },
+  time_slots: { title: "时段", scopes: ["all", "org", "archive"] },
+  point_templates: { title: "积分模板", scopes: ["all", "org", "archive"] },
+  work_templates: { title: "工作模板", scopes: ["all", "org", "archive"] },
+  groups: { title: "分组", scopes: ["all", "org", "archive"] },
+  group_members: { title: "组成员", scopes: ["all", "org", "archive"] },
+  point_logs: { title: "积分流水", scopes: ["all", "org", "archive"] },
+  point_log_attachments: { title: "流水附件(元数据)", scopes: ["all", "org"] },
+  schedules: { title: "日程", scopes: ["all", "org", "archive"] },
+  schedule_events: { title: "日程事件", scopes: ["all", "org"] },
+  change_requests: { title: "日程申请", scopes: ["all", "org", "archive"] },
+  notices: { title: "公告", scopes: ["all", "org", "archive"] },
+  users: { title: "系统用户", scopes: ["all", "users"] },
+  public_summary: { title: "公共统计", scopes: ["all", "public"] },
+  public_members: { title: "公共排行", scopes: ["all", "public"] },
+};
+const exScopeOptionsVisible = computed(() => exScopeOptions.filter((o) => !o.superOnly || auth.isSuperadmin));
+const exDatasetOptions = computed(() =>
+  Object.entries(exDatasets)
+    .filter(([, v]) => v.scopes.includes(exScope.value))
+    .map(([k, v]) => ({ value: k, label: `${v.title} (${k})` }))
+);
+const exOrgPickerVisible = computed(() => exOrgNeedScope.includes(exScope.value));
+
+async function loadExportOrgs() {
+  try {
+    const data = await orgApi.allOrgs({ pageSize: 100 });
+    exportOrgs.value = data.list.map((o) => ({ id: o.id, name: o.name }));
+  } catch {
+    /* 非超管拉不到全量组织列表，静默 */
+  }
+}
+
+function doExport() {
+  if (exOrgPickerVisible.value && !exOrgId.value) {
+    ElMessage.warning("请先选择组织");
+    return;
+  }
+  if (exFormat.value === "csv" && !exDatasetOptions.value.some((d) => d.value === exDataset.value)) {
+    ElMessage.warning("CSV 为单表格式，请选择该范围内的数据集");
+    return;
+  }
+  const p = new URLSearchParams({ scope: exScope.value, format: exFormat.value });
+  if (exOrgPickerVisible.value && exOrgId.value) p.set("orgId", exOrgId.value);
+  if (exFormat.value === "csv") p.set("dataset", exDataset.value);
+  if (exRange.value?.[0]) {
+    p.set("startDate", exRange.value[0]);
+    p.set("endDate", exRange.value[1]);
+  }
+  p.set("includeArchived", exIncludeArchived.value ? "1" : "0");
+  window.open(`/api/system/export?${p.toString()}`, "_blank");
+}
 
 interface CfgRow {
   key: string;
@@ -97,7 +173,10 @@ async function saveRow(target: "config" | "cfg", row: CfgRow, index: number) {
 
 onMounted(() => {
   loadCfg();
-  if (auth.isSuperadmin) loadConfig();
+  if (auth.isSuperadmin) {
+    loadConfig();
+    loadExportOrgs();
+  }
 });
 </script>
 
@@ -197,6 +276,63 @@ onMounted(() => {
             </el-table-column>
           </el-table>
         </el-tab-pane>
+        <!-- 数据导出 -->
+        <el-tab-pane v-if="auth.isSuperadmin" name="export">
+          <template #label>
+            <span class="tab-label"><el-icon><Download /></el-icon> 数据导出</span>
+          </template>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="完整导出组织/系统/公共/存档数据。时间段作用于积分流水、附件、日程及日程事件的创建时间；导出行为会写入审计日志。"
+            style="margin-bottom: 16px"
+          />
+          <el-form label-width="92px" style="max-width: 720px">
+            <el-form-item label="导出范围">
+              <el-select v-model="exScope" style="width: 340px">
+                <el-option v-for="o in exScopeOptionsVisible" :key="o.value" :value="o.value" :label="o.label" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="exOrgPickerVisible" label="组织">
+              <el-select v-model="exOrgId" filterable style="width: 340px" placeholder="选择组织">
+                <el-option v-for="o in exportOrgs" :key="o.id" :value="o.id" :label="o.name" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="时间范围">
+              <el-date-picker
+                v-model="exRange"
+                type="daterange"
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始日期"
+                end-placeholder="结束日期"
+                style="width: 340px"
+                clearable
+              />
+              <span class="hint">留空 = 不限时间</span>
+            </el-form-item>
+            <el-form-item label="文件格式">
+              <el-radio-group v-model="exFormat">
+                <el-radio-button value="xlsx">XLSX（多表）</el-radio-button>
+                <el-radio-button value="json">JSON（全量）</el-radio-button>
+                <el-radio-button value="csv">CSV（单表）</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item v-if="exFormat === 'csv'" label="数据集">
+              <el-select v-model="exDataset" style="width: 340px">
+                <el-option v-for="d in exDatasetOptions" :key="d.value" :value="d.value" :label="d.label" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="['org'].includes(exScope)" label="包含存档">
+              <el-switch v-model="exIncludeArchived" />
+              <span class="hint">关闭则仅导出未归档的启用数据</span>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :icon="Download" @click="doExport">导出</el-button>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -207,5 +343,10 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.hint {
+  margin-left: 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>

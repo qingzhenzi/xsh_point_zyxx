@@ -13,11 +13,12 @@ export function fail(message: string, status = 400, extra?: Record<string, unkno
   return NextResponse.json({ ok: false, error: message, ...extra }, { status });
 }
 
-/** 捕获异常并返回 500 */
+/** 捕获异常并返回 500；生产环境隐藏内部错误细节，避免泄漏 Prisma/堆栈信息 */
 export function handleError(e: unknown, context?: string) {
   if (e instanceof BizError) return fail(e.message, e.status);
-  const message = e instanceof Error ? e.message : "服务器内部错误";
   console.error(`[api${context ? ":" + context : ""}]`, e);
+  if (process.env.NODE_ENV === "production") return fail("服务器内部错误，请稍后重试", 500);
+  const message = e instanceof Error ? e.message : "服务器内部错误";
   return fail(message, 500);
 }
 

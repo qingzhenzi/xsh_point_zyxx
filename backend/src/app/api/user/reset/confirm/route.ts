@@ -4,6 +4,7 @@ import { hashPassword } from "@/lib/password";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { metaFromHeaders } from "@/lib/request-context";
+import { hit, clientIp } from "@/lib/ratelimit";
 
 const schema = z.object({
   email: z.string().email("邮箱格式不正确"),
@@ -19,6 +20,9 @@ export async function POST(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { email, code, newPassword } = parsed.data;
+
+    // 限流：同 IP 10 分钟内最多 10 次验证尝试（6 位码防暴力）
+    if (!hit(`reset-c:${clientIp(req)}`, 10, 10 * 60_000)) return fail("尝试过于频繁，请稍后再试", 429);
 
     const record = await prisma.config.findUnique({ where: { key: `reset:${email}` } });
     if (!record) return fail("验证码错误或已过期", 400);
