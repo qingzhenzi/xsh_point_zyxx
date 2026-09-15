@@ -5,6 +5,7 @@ import { showToast } from "vant";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { myApi } from "@app/api/my";
+import { alertApi, type Alert } from "@/api";
 import { onMounted } from "vue";
 
 const router = useRouter();
@@ -29,7 +30,21 @@ async function loadSummary() {
 onMounted(async () => {
   await ctx.load().catch(() => {});
   loadSummary();
+  loadSysAlert();
 });
+
+/* ---------- 最新系统公告（横幅，可关闭） ---------- */
+const sysAlert = ref<Alert | null>(null);
+const alertClosed = ref(false);
+async function loadSysAlert() {
+  try {
+    const d = await alertApi.list({ page: 1, pageSize: 1 });
+    sysAlert.value = d.list[0] ?? null;
+    alertClosed.value = false;
+  } catch {
+    /* 静默 */
+  }
+}
 
 const greeting = computed(() => {
   const h = new Date().getHours();
@@ -103,6 +118,13 @@ async function refresh() {
           </div>
           <van-button size="small" round icon="replay" @click="refresh" />
         </div>
+      </div>
+
+      <!-- 最新系统公告 -->
+      <div v-if="sysAlert && !alertClosed" class="m-card sys-alert" @click="router.push('/notices')">
+        <van-icon name="volume-o" color="#ee9c01" size="18" />
+        <div class="sys-alert-text">{{ sysAlert.content }}</div>
+        <van-icon name="cross" color="#c8c9cc" size="14" @click.stop="alertClosed = true" />
       </div>
 
       <!-- 我的概要（成员视角） -->
@@ -197,6 +219,8 @@ async function refresh() {
   color: #969799;
   padding: 14px 20px 6px;
 }
+.sys-alert { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+.sys-alert-text { flex: 1; font-size: 13px; color: #646566; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grid-text {
   font-size: 12px;
   margin-top: 6px;

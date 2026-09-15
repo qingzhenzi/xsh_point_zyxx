@@ -1,6 +1,6 @@
 <script setup lang="ts">
-/** 组织公示页（免登录）：概览统计 + 成员积分榜 + 成员流水查看（对齐桌面 PublicOrgView） */
-import { onMounted, ref } from "vue";
+/** 组织公示页（免登录）：概览统计 + 日期范围（趋势始终为全期累计）+ 模板/时段榜 + 成员积分榜 + 成员流水查看（对齐桌面 PublicOrgView） */
+import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { showToast } from "vant";
 import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem } from "@/api";
@@ -16,9 +16,36 @@ const rankFinished = ref(false);
 const sortBy = ref<"rangeNet" | "balance">("balance");
 const loading = ref(true);
 
+/* ---------- 日期范围（模板/时段榜与净分排行跟随；趋势始终全期累计） ---------- */
+const startDate = ref("");
+const endDate = ref("");
+const showCal = ref(false);
+const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
+const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function fmt(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function onCalConfirm(dates: [Date, Date]) {
+  startDate.value = fmt(dates[0]);
+  endDate.value = fmt(dates[1]);
+  showCal.value = false;
+  load();
+  loadRank(true);
+}
+function clearRange() {
+  startDate.value = "";
+  endDate.value = "";
+  load();
+  loadRank(true);
+}
+const rangeParams = () => ({
+  ...(startDate.value && { startDate: startDate.value }),
+  ...(endDate.value && { endDate: endDate.value }),
+});
+
 async function load() {
   try {
-    data.value = await orgApi.publicStats(orgId);
+    data.value = await orgApi.publicStats(orgId, rangeParams());
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败（组织可能未开启公示）");
   } finally {
@@ -33,7 +60,7 @@ async function loadRank(reset = false) {
   }
   rankLoading.value = true;
   try {
-    const d = await orgApi.publicMemberRank(orgId, { page: rankPage.value, pageSize: 20, sort: sortBy.value });
+    const d = await orgApi.publicMemberRank(orgId, { page: rankPage.value, pageSize: 20, sort: sortBy.value, ...rangeParams() });
     rank.value = reset ? d.list : [...rank.value, ...d.list];
     if (rank.value.length >= d.total || d.list.length < 20) rankFinished.value = true;
     else rankPage.value += 1;
@@ -48,6 +75,17 @@ function switchSort(v: "rangeNet" | "balance") {
   sortBy.value = v;
   loadRank(true);
 }
+
+/* ---------- 趋势 / 榜单（趋势为全期累计；榜单跟随日期筛选） ---------- */
+const trend = computed(() => data.value?.trend ?? []);
+const trendMax = computed(() => Math.max(1, ...trend.value.map((t) => Math.abs(t.delta))));
+function barH(v: number) {
+  return (Math.abs(v) / trendMax.value) * 38;
+}
+const tplRank = computed(() => (data.value?.templateRank ?? []).filter((t) => t.earned > 0 || t.spent > 0).slice(0, 8));
+const slotRank = computed(() => (data.value?.slotRank ?? []).slice(0, 8));
+const TPL_MAX = computed(() => Math.max(1, ...tplRank.value.map((t) => Math.max(t.earned, t.spent))));
+const SLOT_MAX = computed(() => Math.max(1, ...slotRank.value.map((s) => Math.abs(s.points))));
 
 /* ---------- 成员流水弹层 ---------- */
 const showLogs = ref(false);
@@ -112,6 +150,60 @@ onMounted(() => {
         本月：+{{ data.stats.monthEarned }} / -{{ data.stats.monthSpent }}
       </div>
 
+      <!-- 日期范围（模板/时段榜与净分排行跟随；趋势始终全期累计） -->
+      <div class="range-bar">
+        <span class="range-label">统计范围：{{ startDate || "全部" }}{{ endDate ? ` ~ ${endDate}` : "" }}</span>
+        <span class="range-actions">
+          <span class="chip" @click="showCal = true">选择日期</span>
+          <span v-if="startDate || endDate" class="chip" @click="clearRange">清除</span>
+        </span>
+      </div>
+      <div v-if="data.range.hasFilter" class="range-sum">
+        范围内：+{{ data.range.earned }} / -{{ data.range.spent }}（净 {{ data.range.net > 0 ? "+" : "" }}{{ data.range.net }}，{{ data.range.logCount }} 条，{{ data.range.memberCount }} 人）
+      </div>
+
+      <!-- 趋势（全期累计净变动） -->
+      <div v-if="trend.length" class="panel">
+        <div class="panel-head"><span class="panel-title">全期趋势</span><span class="panel-tag">累计 {{ data.stats.totalBalance }}</span></div>
+        <div class="trend-wrap">
+          <svg :viewBox="`0 0 ${Math.max(trend.length * 16, 100)} 84`" preserveAspectRatio="none" class="trend-svg">
+            <line x1="0" y1="42" :x2="Math.max(trend.length * 16, 100)" y2="42" stroke="#ebedf0" stroke-width="1" />
+            <template v-for="(t, i) in trend" :key="t.date">
+              <rect v-if="t.delta > 0" :x="i * 16 + 3" :y="42 - barH(t.delta)" width="10" :height="barH(t.delta)" rx="2" fill="#07c160" />
+              <rect v-else-if="t.delta < 0" :x="i * 16 + 3" y="42" width="10" :height="barH(t.delta)" rx="2" fill="#ee0a24" />
+            </template>
+          </svg>
+          <div class="trend-labels">
+            <span v-for="t in trend.slice(-6)" :key="t.date">{{ t.date.slice(5) }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 模板榜 -->
+      <div v-if="tplRank.length" class="panel">
+        <div class="panel-head"><span class="panel-title">模板榜</span><span class="panel-tag">跟随筛选</span></div>
+        <div v-for="t in tplRank" :key="t.name" class="bar-row">
+          <span class="bar-name">{{ t.name }}</span>
+          <div class="bar-track">
+            <div class="bar-fill plus" :style="{ width: `${(t.earned / TPL_MAX) * 100}%` }" />
+            <div class="bar-fill minus" :style="{ width: `${(t.spent / TPL_MAX) * 100}%` }" />
+          </div>
+          <span class="bar-val">+{{ t.earned }}/-{{ t.spent }}</span>
+        </div>
+      </div>
+
+      <!-- 时段榜 -->
+      <div v-if="slotRank.length" class="panel">
+        <div class="panel-head"><span class="panel-title">时段榜</span><span class="panel-tag">跟随筛选</span></div>
+        <div v-for="s in slotRank" :key="s.name" class="bar-row">
+          <span class="bar-name">{{ s.name }}</span>
+          <div class="bar-track">
+            <div class="bar-fill" :class="{ minus: s.points < 0 }" :style="{ width: `${(Math.abs(s.points) / SLOT_MAX) * 100}%` }" />
+          </div>
+          <span class="bar-val" :class="{ minus: s.points < 0 }">{{ s.points }} · {{ s.count }} 次</span>
+        </div>
+      </div>
+
       <!-- 排行 -->
       <div class="rank-head">
         <span class="rank-title">成员排行</span>
@@ -137,6 +229,9 @@ onMounted(() => {
     </template>
 
     <van-empty v-else description="组织不存在或未开启公示" />
+
+    <!-- 日期范围日历 -->
+    <van-calendar :show="showCal" type="range" :min-date="calMin" :max-date="calMax" allow-same-day title="选择统计范围" color="#1989fa" @confirm="onCalConfirm" @update:show="(v: boolean) => (showCal = v)" />
 
     <!-- 成员流水 -->
     <van-popup :show="showLogs" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
@@ -164,6 +259,24 @@ onMounted(() => {
 .stat-cell b { display: block; font-size: 16px; color: #323233; }
 .stat-cell span { font-size: 11px; color: #969799; }
 .month-row { text-align: center; font-size: 12px; color: #969799; padding-bottom: 6px; }
+.range-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; }
+.range-label { font-size: 12px; color: #646566; }
+.range-actions { display: flex; gap: 6px; }
+.range-sum { font-size: 11px; color: #1989fa; background: #e8f3ff; margin: 0 12px 6px; padding: 6px 10px; border-radius: 8px; }
+.panel { background: #fff; border-radius: 12px; margin: 10px 12px; padding: 12px; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.panel-title { font-size: 14px; font-weight: 600; color: #323233; }
+.panel-tag { font-size: 11px; color: #969799; background: #f7f8fa; padding: 2px 8px; border-radius: 10px; }
+.trend-wrap { overflow-x: auto; }
+.trend-svg { width: 100%; height: 84px; display: block; }
+.trend-labels { display: flex; justify-content: space-between; font-size: 10px; color: #c8c9cc; padding: 4px 2px 0; }
+.bar-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.bar-name { width: 72px; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-track { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.bar-fill { height: 8px; background: linear-gradient(90deg, #1989fa, #4a9bff); border-radius: 4px; min-width: 2px; }
+.bar-fill.minus { background: linear-gradient(90deg, #ee0a24, #ff6b6b); }
+.bar-val { width: 88px; text-align: right; font-size: 11px; color: #1989fa; }
+.bar-val.minus { color: #ee0a24; }
 .rank-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; }
 .rank-title { font-size: 14px; font-weight: 600; color: #323233; }
 .sort-chips { display: flex; gap: 6px; }

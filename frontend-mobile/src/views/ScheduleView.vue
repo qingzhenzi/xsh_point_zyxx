@@ -3,8 +3,10 @@ import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showToast } from "vant";
 import { orgApi, type Schedule } from "@/api";
+import { fmtDateTime } from "@app/utils/datetime";
 import { useOrgCtx } from "@app/stores/orgctx";
 
+const router = useRouter();
 const ctx = useOrgCtx();
 
 const items = ref<Schedule[]>([]);
@@ -16,6 +18,8 @@ const refreshing = ref(false);
 const loading = ref(false);
 const status = ref<"all" | "pending" | "done" | "failed">("all");
 const memberName = ref("");
+const q = ref("");
+const expired = ref<"" | "1">("");
 
 const STATUS: Record<string, { text: string; type: "primary" | "success" | "danger" | "warning" }> = {
   pending: { text: "待处理", type: "warning" },
@@ -36,6 +40,8 @@ async function loadPage(reset = false) {
       page: page.value,
       pageSize,
       status: status.value === "all" ? undefined : status.value,
+      q: q.value || undefined,
+      ...(expired.value && { expired: "1" }),
     });
     memberName.value = data.memberName ?? memberName.value;
     total.value = data.total;
@@ -56,8 +62,19 @@ function onRefresh() {
   navigator.vibrate?.(10);
 }
 
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+function onSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadPage(true), 350);
+}
+
 function switchStatus(s: typeof status.value) {
-  status.value = s;
+  if (s === "expired") {
+    // 已过期是独立开关：再次点击取消；选中时清状态筛选
+    expired.value = expired.value === "1" ? "" : "1";
+  } else {
+    status.value = s;
+  }
   loadPage(true);
 }
 
@@ -73,6 +90,7 @@ onMounted(() => loadPage(true));
 <template>
   <div>
     <van-nav-bar title="我的日程" fixed placeholder />
+    <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="status-chips">
       <van-tag
         v-for="s in [
@@ -80,10 +98,11 @@ onMounted(() => loadPage(true));
           ['pending', '待处理'],
           ['done', '已完成'],
           ['failed', '失败'],
+          ['expired', '已过期'],
         ]"
         :key="s[0]"
         size="large"
-        :type="status === s[0] ? 'primary' : 'default'"
+        :type="(s[0] === 'expired' ? expired === '1' : status === s[0] && expired !== '1') ? 'primary' : 'default'"
         class="chip"
         @click="switchStatus(s[0] as typeof status)"
       >
@@ -106,11 +125,11 @@ onMounted(() => loadPage(true));
           <div class="sch-meta">
             <span v-if="item.timeSlot">{{ item.timeSlot.name }}</span>
             <span v-if="(item.slots?.length ?? 0) > 1" class="multi-slot">{{ item.slots!.length }} 个时段</span>
-            <span v-if="item._count?.changeRequests" class="pending-count">{{ item._count.changeRequests }} 条申请待审</span>
+            <span v-if="item._count?.changeRequests" class="pending-count">{{ item._count.changeRequests }} 条申请记录</span>
           </div>
           <div class="sch-foot">
-            <span>{{ new Date(item.createdAt).toLocaleDateString() }}</span>
-            <span v-if="item.expireTime" class="expire">到期 {{ new Date(item.expireTime).toLocaleDateString() }}</span>
+            <span>{{ fmtDateTime(item.createdAt) }}</span>
+            <span v-if="item.expireTime" class="expire">到期 {{ fmtDateTime(item.expireTime) }}</span>
           </div>
         </div>
         <van-empty v-if="finished && !items.length" :description="emptyText" />

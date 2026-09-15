@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
 import { orgApi, type Schedule, type ScheduleEvent, type ScheduleSlotInfo } from "@/api";
+import { fmtDateTime } from "@app/utils/datetime";
 const scheduleAttachmentUrl = (id: string, download = false) => orgApi.scheduleAttachmentUrl(id, download);
 import { useOrgCtx } from "@app/stores/orgctx";
 
@@ -31,7 +32,28 @@ const error = ref("");
 
 /** 已有 open 申请（审核中/被驳回待重提） */
 const openRequest = computed(() => detail.value?.changeRequests?.find((r) => r.status === "open") ?? null);
-const canSubmit = computed(() => !!detail.value && detail.value.active && detail.value.status === "pending" && !openRequest.value);
+/** 是否有未审核提交（存在则整个日程暂时不能再次提交，审核完成后可继续提交其他时段） */
+const openAwaiting = computed(() => !!openRequest.value?.events?.some((e) => e.getActive == null));
+const canSubmit = computed(() => !!detail.value && detail.value.active && detail.value.status === "pending" && !openAwaiting.value);
+/** 审核中的提交对应时段（用于提示） */
+const pendingSlotName = computed(() => {
+  const ev = openRequest.value?.events?.find((e) => e.getActive == null);
+  return ev?.scheduleSlot?.timeSlot?.name ?? "";
+});
+/** 待审核提交的目标类型（用于提示） */
+const pendingTypeText = computed(() => {
+  const ev = openRequest.value?.events?.find((e) => e.getActive == null);
+  return ev?.putActive === "failed" ? "失败申请" : "完成申请";
+});
+
+/** 提交弹层时段不可选状态：已发放 / 审核中 */
+function slotBlocked(s: ScheduleSlotInfo): string | null {
+  if (s.rewardIssuedAt) return "已发奖励";
+  if (s.punishIssuedAt) return "已发负奖励";
+  const ev = openRequest.value?.events?.find((e) => e.getActive == null && e.scheduleSlotId === s.id);
+  if (ev) return "审核中";
+  return null;
+}
 
 async function load() {
   loading.value = true;
@@ -62,9 +84,7 @@ function slotIssuedText(s: ScheduleSlotInfo) {
 }
 
 function fmt(iso: string | null | undefined) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return fmtDateTime(iso);
 }
 
 function eventIcon(ev: ScheduleEvent) {
@@ -212,12 +232,20 @@ async function confirmSubmit() {
         </div>
       </div>
 
-      <!-- 审核状态提示 -->
-      <van-notice-bar v-if="openRequest" wrapable :scrollable="false" text="已有申请在审核中（或被驳回待重提），请等待处理" />
+      <!-- 申请状态提示 -->
+      <van-notice-bar
+        v-if="openAwaiting"
+        wrapable
+        :scrollable="false"
+        :text="pendingSlotName ? `时段「${pendingSlotName}」的${pendingTypeText}审核中，审核完成后可提交其他时段` : '已有申请在审核中，请等待审核结果'"
+      />
+      <van-notice-bar v-else-if="openRequest" wrapable :scrollable="false" text="上一次申请被驳回，可重新提交申请" />
 
       <!-- 提交入口 -->
-      <div v-if="canSubmit" class="submit-bar">
-        <van-button round block type="primary" size="large" @click="openSubmit">提交申请</van-button>
+      <div v-if="detail.active && detail.status === 'pending'" class="submit-bar">
+        <van-button round block type="primary" size="large" :disabled="openAwaiting" @click="openSubmit">
+          {{ openAwaiting ? "申请审核中，请等待审核结果" : "提交申请" }}
+        </van-button>
       </div>
       <div v-else-if="detail.status !== 'pending'" class="submit-hint">日程已结束（{{ STATUS[detail.status]?.text }}），无需再提交</div>
 
@@ -298,11 +326,11 @@ async function confirmSubmit() {
             v-for="s in slots"
             :key="s.id"
             class="slot-chip"
-            :class="{ selected: form.scheduleSlotId === s.id }"
-            @click="pickSlot(s.id)"
+            :class="{ selected: form.scheduleSlotId === s.id, off: !!slotBlocked(s) }"
+            @click="!slotBlocked(s) && pickSlot(s.id)"
           >
             {{ s.timeSlot?.name ?? s.timeSlotId }}
-            <span v-if="slotIssuedText(s)" class="slot-issued">{{ slotIssuedText(s) }}</span>
+            <span v-if="slotBlocked(s)" class="slot-blocked">{{ slotBlocked(s) }}</span>
           </div>
         </div>
 
@@ -376,6 +404,8 @@ async function confirmSubmit() {
 .slot-picker { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .slot-chip { padding: 8px 14px; border-radius: 16px; background: #f2f3f5; font-size: 14px; color: #323233; border: 1px solid transparent; }
 .slot-chip.selected { background: #e8f3ff; border-color: #1989fa; color: #1989fa; }
+.slot-chip.off { opacity: 0.55; }
+.slot-blocked { font-size: 11px; color: #ee9c01; margin-left: 2px; }
 .slot-issued { font-size: 11px; color: #ee9c01; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 4px; color: #323233; }
 .popup-body { padding: 4px 16px; overflow-y: auto; max-height: calc(88vh - 140px); }

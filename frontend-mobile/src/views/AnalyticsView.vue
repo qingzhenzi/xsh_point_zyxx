@@ -122,6 +122,52 @@ function fmtSigned(v: number) {
   return v > 0 ? `+${v}` : String(v);
 }
 
+/* ---------- 全屏模式（隐藏导航栏，专注看板） ---------- */
+const fullscreen = ref(false);
+
+/* ---------- 成员 × 模板 透视表（对齐桌面流水分析表格） ---------- */
+const pivotTpls = computed(() =>
+  (data.value?.templates ?? []).filter((t) => (data.value?.members ?? []).some((m) => (m.byTemplate?.[t.id] ?? 0) !== 0))
+);
+const pivotRows = computed(() =>
+  [...(data.value?.members ?? [])]
+    .filter((m) => pivotTpls.value.some((t) => (m.byTemplate?.[t.id] ?? 0) !== 0))
+    .sort((a, b) => b.net - a.net)
+    .slice(0, 30)
+);
+function tplVal(m: { byTemplate?: Record<string, number> }, tplId: string) {
+  return m.byTemplate?.[tplId] ?? 0;
+}
+
+/** 导出成员×模板透视 CSV（BOM + 转义，与桌面一致） */
+function exportPivotCsv() {
+  if (!data.value) return;
+  const esc = (v: string | number) => {
+    const s = String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const header = ["成员", ...pivotTpls.value.map((t) => t.name), "净变动"];
+  const lines = [header.map(esc).join(",")];
+  for (const m of pivotRows.value) {
+    lines.push([esc(m.name), ...pivotTpls.value.map((t) => tplVal(m, t.id)), m.net].join(","));
+  }
+  // 合计行
+  lines.push(
+    [
+      esc("合计"),
+      ...pivotTpls.value.map((t) => data.value!.members.reduce((s, m) => s + tplVal(m, t.id), 0)),
+      data.value!.summary.net,
+    ].join(",")
+  );
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `成员模板透视_${dateFrom.value || "all"}_${dateTo.value || "now"}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  navigator.vibrate?.(10);
+}
+
 onMounted(async () => {
   await ctx.load().catch(() => {});
   if (!ctx.perm("org.stats.view") && !ctx.canManage) {
@@ -134,7 +180,15 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar title="流水分析" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar v-if="!fullscreen" title="流水分析" left-arrow fixed placeholder @click-left="router.back()">
+      <template #right>
+        <van-icon name="expand-o" size="18" @click="fullscreen = true" />
+      </template>
+    </van-nav-bar>
+    <div v-else class="fs-exit" @click="fullscreen = false">
+      <van-icon name="compress" />
+      退出全屏
+    </div>
 
     <!-- 筛选 -->
     <div class="chip-row">
@@ -242,6 +296,32 @@ onMounted(async () => {
             <span class="rank-val" :class="{ minus: s.net < 0 }">{{ fmtSigned(s.net) }}</span>
           </div>
         </div>
+
+        <!-- 成员 × 模板 透视 -->
+        <div class="panel" v-if="pivotRows.length">
+          <div class="panel-head">
+            <span class="panel-title">成员 × 模板透视</span>
+            <van-tag plain type="primary" @click="exportPivotCsv">导出 CSV</van-tag>
+          </div>
+          <div class="pivot-wrap">
+            <table class="pivot-table">
+              <thead>
+                <tr>
+                  <th class="sticky-col">成员</th>
+                  <th v-for="t in pivotTpls" :key="t.id">{{ t.name }}</th>
+                  <th>净变动</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="m in pivotRows" :key="m.id" @click="openMember(m.id)">
+                  <td class="sticky-col">{{ m.name }}</td>
+                  <td v-for="t in pivotTpls" :key="t.id" :class="{ plus: tplVal(m, t.id) > 0, minus: tplVal(m, t.id) < 0 }">{{ tplVal(m, t.id) || "—" }}</td>
+                  <td class="total-col" :class="{ plus: m.net > 0, minus: m.net < 0 }">{{ fmtSigned(m.net) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </template>
       <van-empty v-else description="当前筛选范围内没有流水" :image-size="80" />
     </template>
@@ -288,6 +368,15 @@ onMounted(async () => {
 .trend-wrap { overflow-x: auto; }
 .trend-svg { width: 100%; height: 90px; display: block; }
 .trend-labels { display: flex; justify-content: space-between; font-size: 10px; color: #c8c9cc; padding: 4px 2px 0; }
+.fs-exit { position: fixed; top: 0; right: 0; z-index: 20; display: flex; align-items: center; gap: 4px; padding: 8px 12px; font-size: 12px; color: #969799; background: rgba(255, 255, 255, 0.9); border-radius: 0 0 0 12px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); }
+.pivot-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.pivot-table { border-collapse: collapse; font-size: 12px; white-space: nowrap; }
+.pivot-table th, .pivot-table td { padding: 7px 10px; border-bottom: 1px solid #f2f3f5; text-align: right; }
+.pivot-table th { color: #969799; font-weight: 500; background: #fafafa; position: sticky; top: 0; }
+.pivot-table .sticky-col { position: sticky; left: 0; background: #fff; text-align: left; font-weight: 600; color: #323233; z-index: 1; }
+.pivot-table th.sticky-col { background: #fafafa; }
+.pivot-table .total-col { font-weight: 600; border-left: 1px solid #f2f3f5; }
+.pivot-table tbody tr:active { background: #f7f8fa; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
 </style>

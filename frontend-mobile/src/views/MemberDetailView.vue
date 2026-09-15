@@ -1,10 +1,13 @@
 <script setup lang="ts">
-/** 成员详情：余额/统计/发分/编辑/绑定/流水（含归档恢复） */
+/** 成员详情：余额/统计/趋势/时段统计/发分(附件+时段)/编辑(手机邮箱)/绑定/流水(日期筛选+附件详情) */
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, type PointTemplate, type PointLog } from "@/api";
+import { orgApi, type PointTemplate, type PointLog, type TimeSlot } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import FilesUpload from "@app/components/FilesUpload.vue";
+import PointAttaches from "@app/components/PointAttaches.vue";
+import TrendBars from "@app/components/TrendBars.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -12,7 +15,7 @@ const ctx = useOrgCtx();
 const memberId = route.params.id as string;
 
 /** stats.user 组装的轻量档案（单成员获取走 stats 接口） */
-interface MemberProfile { id: string; name: string; description: string | null; active: boolean; boundEmail: string | null }
+interface MemberProfile { id: string; name: string; description: string | null; active: boolean; boundEmail: string | null; phone: string | null }
 const member = ref<MemberProfile | null>(null);
 const stats = ref<Awaited<ReturnType<typeof orgApi.memberStats>> | null>(null);
 const loading = ref(true);
@@ -29,6 +32,7 @@ async function load() {
       description: s.user.description,
       active: s.user.active,
       boundEmail: s.user.boundEmail,
+      phone: s.user.phone ?? null,
     };
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
@@ -40,19 +44,26 @@ async function load() {
 /* ---------- 发分 ---------- */
 const showIssue = ref(false);
 const templates = ref<PointTemplate[]>([]);
-const issueForm = ref({ tplId: "", point: undefined as number | undefined, note: "" });
+const slots = ref<TimeSlot[]>([]);
+const issueForm = ref({ tplId: "", point: undefined as number | undefined, note: "", slotId: "" });
+const issueFiles = ref<File[]>([]);
 const issueSaving = ref(false);
 
 async function openIssue() {
-  if (!templates.value.length) {
-    try {
-      const d = await orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true });
-      templates.value = d.list;
-    } catch {
-      /* ignore */
-    }
+  issueForm.value = { tplId: "", point: undefined, note: "", slotId: "" };
+  issueFiles.value = [];
+  if (!templates.value.length || !slots.value.length) {
+    const [t, s] = await Promise.all([
+      templates.value.length
+        ? Promise.resolve({ list: templates.value })
+        : orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as PointTemplate[] })),
+      slots.value.length
+        ? Promise.resolve({ list: slots.value })
+        : orgApi.listTimeSlots(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as TimeSlot[] })),
+    ]);
+    templates.value = t.list;
+    slots.value = s.list;
   }
-  issueForm.value = { tplId: "", point: undefined, note: "" };
   showIssue.value = true;
 }
 
@@ -69,14 +80,19 @@ async function doIssue() {
   if (issueForm.value.point === 0) return showToast("分值不能为 0");
   issueSaving.value = true;
   try {
-    await orgApi.execPoint({
-      orgId: ctx.orgId!,
-      orgMemberId: memberId,
-      action: (issueForm.value.point ?? t!.point) > 0 ? "add" : "sub",
-      point: Math.abs(issueForm.value.point ?? t!.point),
-      note: issueForm.value.note.trim() || undefined,
-      pointTemplateId: issueForm.value.tplId || undefined,
-    });
+    // 后端 action 固定为 "add"，正负由 point 符号决定（与桌面端/快速发分一致）
+    await orgApi.execPoint(
+      {
+        orgId: ctx.orgId!,
+        orgMemberId: memberId,
+        action: "add",
+        point: issueForm.value.point ?? t!.point,
+        note: issueForm.value.note.trim() || undefined,
+        pointTemplateId: issueForm.value.tplId || undefined,
+        timeSlotId: issueForm.value.slotId || undefined,
+      },
+      issueFiles.value.length ? issueFiles.value : undefined
+    );
     navigator.vibrate?.(20);
     showToast({ type: "success", message: "发放成功" });
     showIssue.value = false;
@@ -91,10 +107,15 @@ async function doIssue() {
 
 /* ---------- 编辑 / 归档 ---------- */
 const showEdit = ref(false);
-const editForm = ref({ name: "", description: "" });
+const editForm = ref({ name: "", description: "", phone: "", email: "" });
 function openEdit() {
   if (!member.value) return;
-  editForm.value = { name: member.value.name, description: member.value.description ?? "" };
+  editForm.value = {
+    name: member.value.name,
+    description: member.value.description ?? "",
+    phone: member.value.phone ?? "",
+    email: "",
+  };
   showEdit.value = true;
 }
 async function saveEdit() {
@@ -103,7 +124,8 @@ async function saveEdit() {
     await orgApi.updateUser(memberId, {
       orgId: ctx.orgId!,
       name: editForm.value.name.trim(),
-      description: editForm.value.description.trim() || undefined,
+      description: editForm.value.description.trim() || null,
+      phone: editForm.value.phone.trim() || null,
     });
     showToast({ type: "success", message: "已保存" });
     showEdit.value = false;
@@ -130,11 +152,30 @@ async function toggleArchive() {
   }
 }
 
-/* ---------- 流水 ---------- */
+/* ---------- 流水（日期筛选） ---------- */
 const logs = ref<PointLog[]>([]);
 const logPage = ref(1);
 const logLoading = ref(false);
 const logFinished = ref(false);
+const logFrom = ref("");
+const logTo = ref("");
+const showLogDate = ref(false);
+function fmtDay(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
+const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onLogCalConfirm(dates: [Date, Date]) {
+  logFrom.value = fmtDay(dates[0]);
+  logTo.value = fmtDay(dates[1]);
+  showLogDate.value = false;
+  loadLogs(true);
+}
+function clearLogDate() {
+  logFrom.value = "";
+  logTo.value = "";
+  loadLogs(true);
+}
 
 async function loadLogs(reset = false) {
   if (reset) {
@@ -148,6 +189,8 @@ async function loadLogs(reset = false) {
       pageSize: 20,
       orgMemberId: memberId,
       active: active.value || undefined,
+      ...(logFrom.value && { startDate: logFrom.value }),
+      ...(logTo.value && { endDate: logTo.value }),
     });
     logs.value = reset ? d.list : [...logs.value, ...d.list];
     if (logs.value.length >= d.total || d.list.length < 20) logFinished.value = true;
@@ -175,6 +218,24 @@ async function archiveLog(id: string, cur: boolean) {
   }
 }
 
+/* ---------- 流水详情（含附件） ---------- */
+const showLogDetail = ref(false);
+const logDetail = ref<PointLog | null>(null);
+const logDetailLoading = ref(false);
+async function openLogDetail(l: PointLog) {
+  logDetail.value = l;
+  showLogDetail.value = true;
+  logDetailLoading.value = true;
+  try {
+    // 详情接口补齐附件等字段
+    logDetail.value = await orgApi.getPointLog(l.id);
+  } catch {
+    /* 保留列表数据 */
+  } finally {
+    logDetailLoading.value = false;
+  }
+}
+
 onMounted(() => {
   load();
   loadLogs(true);
@@ -198,6 +259,7 @@ onMounted(() => {
         <div class="p-info">
           <div class="p-name">{{ member.name }}<van-tag v-if="!member.active" type="default">已归档</van-tag></div>
           <div class="p-desc">{{ member.description ?? "暂无描述" }}</div>
+          <div v-if="member.phone" class="p-desc">手机：{{ member.phone }}</div>
           <div v-if="member.boundEmail" class="p-desc">绑定：{{ member.boundEmail }}</div>
         </div>
       </div>
@@ -216,13 +278,29 @@ onMounted(() => {
         <div class="stat-cell"><b>{{ stats?.summary.activeDays ?? 0 }}</b><span>活跃天数</span></div>
       </div>
 
+      <!-- 趋势 -->
+      <div v-if="stats?.trend?.length" class="m-card trend-card">
+        <div class="sec-title-plain">积分趋势（按日净变动）</div>
+        <TrendBars :items="stats.trend.slice(-30).map((t) => ({ bucket: t.date, net: t.delta }))" />
+      </div>
+
       <!-- 模板统计 -->
       <div v-if="stats?.templateStats?.length" class="m-card">
-        <div class="sec-title">模板统计</div>
+        <div class="sec-title-plain">模板统计</div>
         <div v-for="t in stats.templateStats" :key="t.id ?? 'none'" class="tpl-row">
           <span class="tpl-name">{{ t.name }}</span>
           <span class="tpl-count">{{ t.count }} 次</span>
           <span class="tpl-sum" :class="{ minus: t.earned - t.spent < 0 }">{{ t.earned - t.spent > 0 ? "+" : "" }}{{ t.earned - t.spent }}</span>
+        </div>
+      </div>
+
+      <!-- 时段统计 -->
+      <div v-if="stats?.slotStats?.length" class="m-card">
+        <div class="sec-title-plain">时段统计</div>
+        <div v-for="s in stats.slotStats" :key="s.id ?? 'none'" class="tpl-row">
+          <span class="tpl-name">{{ s.name }}</span>
+          <span class="tpl-count">{{ s.count }} 次</span>
+          <span class="tpl-sum" :class="{ minus: s.earned - s.spent < 0 }">{{ s.earned - s.spent > 0 ? "+" : "" }}{{ s.earned - s.spent }}</span>
         </div>
       </div>
 
@@ -238,11 +316,19 @@ onMounted(() => {
         <van-tab :name="true" title="在用" />
         <van-tab :name="false" title="已归档" />
       </van-tabs>
+      <div class="log-date-row">
+        <van-tag plain size="large" class="date-tag" @click="showLogDate = true">
+          <van-icon name="calendar-o" />
+          {{ logFrom || logTo ? `${logFrom || "…"} ~ ${logTo || "…"}` : "全部时间" }}
+        </van-tag>
+        <van-tag v-if="logFrom || logTo" plain size="large" type="danger" closeable @close="clearLogDate">清除</van-tag>
+      </div>
       <van-list v-model:loading="logLoading" :finished="logFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
         <van-swipe-cell v-for="l in logs" :key="l.id">
-          <div class="log-row">
+          <div class="log-row" @click="openLogDetail(l)">
             <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
             <span class="log-note">{{ l.note || l.pointTemplate?.name || "积分变动" }}</span>
+            <van-icon v-if="l.attachments?.length" name="paperclip" color="#1989fa" size="14" />
             <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
           </div>
           <template #right>
@@ -254,20 +340,33 @@ onMounted(() => {
     </template>
 
     <!-- 发分弹层 -->
-    <van-popup v-model:show="showIssue" position="bottom" round>
+    <van-popup v-model:show="showIssue" position="bottom" round :style="{ height: '88vh' }">
       <div class="popup-title">发放积分 · {{ member?.name }}</div>
-      <van-cell-group inset>
-        <van-field label="模板">
-          <template #input>
-            <van-radio-group v-model="issueForm.tplId" direction="horizontal">
-              <van-radio name="">自定义</van-radio>
-              <van-radio v-for="t in templates" :key="t.id" :name="t.id">{{ t.name }}</van-radio>
-            </van-radio-group>
-          </template>
-        </van-field>
-        <van-field v-model.number="issueForm.point" label="分值" type="number" :placeholder="issueForm.tplId ? `默认 ${tplMeta(issueForm.tplId)?.point}` : '正=奖励 负=扣除'" />
-        <van-field v-model="issueForm.note" label="备注" placeholder="选填" maxlength="50" />
-      </van-cell-group>
+      <div class="issue-scroll">
+        <van-cell-group inset>
+          <van-field label="模板">
+            <template #input>
+              <van-radio-group v-model="issueForm.tplId" direction="horizontal">
+                <van-radio name="">自定义</van-radio>
+                <van-radio v-for="t in templates" :key="t.id" :name="t.id">{{ t.name }}</van-radio>
+              </van-radio-group>
+            </template>
+          </van-field>
+          <van-field v-model.number="issueForm.point" label="分值" type="number" :placeholder="issueForm.tplId ? `默认 ${tplMeta(issueForm.tplId)?.point}` : '正=奖励 负=扣除'" />
+        </van-cell-group>
+        <div class="form-sec">时段（选填）</div>
+        <div class="chips">
+          <span class="chip" :class="{ on: !issueForm.slotId }" @click="issueForm.slotId = ''">不指定</span>
+          <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: issueForm.slotId === s.id }" @click="issueForm.slotId = s.id">{{ s.name }}</span>
+          <span v-if="!slots.length" class="chip-empty">暂无可用时段</span>
+        </div>
+        <van-cell-group inset>
+          <van-field v-model="issueForm.note" label="备注" placeholder="选填" maxlength="50" />
+        </van-cell-group>
+        <div class="form-sec">附件（选填）</div>
+        <FilesUpload v-model="issueFiles" />
+        <div style="height: 12px" />
+      </div>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showIssue = false">取消</van-button>
         <van-button block round type="primary" :loading="issueSaving" @click="doIssue">确认发放</van-button>
@@ -280,12 +379,56 @@ onMounted(() => {
       <van-cell-group inset>
         <van-field v-model="editForm.name" label="姓名" maxlength="20" />
         <van-field v-model="editForm.description" label="描述" maxlength="50" />
+        <van-field v-model="editForm.phone" label="手机号" type="tel" maxlength="20" placeholder="选填" />
+        <van-field :model-value="member?.boundEmail ?? ''" label="绑定邮箱" disabled placeholder="通过列表页「绑定」更换" />
       </van-cell-group>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showEdit = false">取消</van-button>
         <van-button block round type="primary" @click="saveEdit">保存</van-button>
       </div>
     </van-popup>
+
+    <!-- 流水详情弹层 -->
+    <van-popup :show="showLogDetail" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showLogDetail = false)">
+      <template v-if="logDetail">
+        <div class="popup-title">流水详情</div>
+        <div class="dt-point" :class="{ minus: logDetail.point < 0 }">{{ logDetail.point > 0 ? "+" : "" }}{{ logDetail.point }} 分</div>
+        <van-cell-group inset>
+          <van-cell title="发生时间" :value="new Date(logDetail.createdAt).toLocaleString()" />
+          <van-cell title="备注" :value="logDetail.note || '—'" />
+          <van-cell title="积分模板" :value="logDetail.snapshot?.templateName ?? logDetail.pointTemplate?.name ?? '—'" />
+          <van-cell title="时段" :value="logDetail.snapshot?.timeSlotName ?? logDetail.timeSlot?.name ?? '—'" />
+          <van-cell v-if="logDetail.snapshot" title="变动前余额" :value="String(logDetail.snapshot.balanceBefore)" />
+          <van-cell v-if="logDetail.snapshot" title="变动后余额" :value="String(logDetail.snapshot.balanceAfter)" />
+          <van-cell v-if="logDetail.snapshot?.operator" title="操作人" :value="logDetail.snapshot.operator.name ?? '系统'" />
+          <van-cell v-if="!logDetail.active" title="归档原因" :value="logDetail.archiveReason || '—'" />
+        </van-cell-group>
+        <template v-if="logDetail.attachments?.length">
+          <div class="form-sec">附件（{{ logDetail.attachments.length }}）</div>
+          <van-cell-group inset>
+            <PointAttaches :attachments="logDetail.attachments" />
+          </van-cell-group>
+        </template>
+        <div class="popup-foot safe-bottom">
+          <van-button block round :type="logDetail.active ? 'danger' : 'success'" @click="archiveLog(logDetail.id, logDetail.active); showLogDetail = false">
+            {{ logDetail.active ? "归档此流水" : "恢复此流水" }}
+          </van-button>
+        </div>
+      </template>
+    </van-popup>
+
+    <!-- 流水日期范围 -->
+    <van-calendar
+      :show="showLogDate"
+      type="range"
+      :min-date="calMin"
+      :max-date="calMax"
+      allow-same-day
+      title="选择流水时间范围"
+      color="#1989fa"
+      @confirm="onLogCalConfirm"
+      @update:show="(v: boolean) => (showLogDate = v)"
+    />
   </div>
 </template>
 
@@ -304,7 +447,9 @@ onMounted(() => {
 .stat-cell { background: #fff; border-radius: 10px; padding: 10px 4px; text-align: center; }
 .stat-cell b { display: block; font-size: 16px; color: #323233; }
 .stat-cell span { font-size: 11px; color: #969799; }
+.trend-card { padding-bottom: 10px; }
 .sec-title { font-size: 14px; font-weight: 600; color: #323233; padding: 14px 16px 8px; }
+.sec-title-plain { font-size: 14px; font-weight: 600; color: #323233; padding: 12px 16px 6px; }
 .log-title { padding-top: 18px; }
 .tpl-row { display: flex; align-items: center; padding: 9px 16px; font-size: 13px; border-bottom: 1px solid #f7f8fa; }
 .tpl-name { flex: 1; color: #323233; }
@@ -313,7 +458,10 @@ onMounted(() => {
 .tpl-sum.minus { color: #ee0a24; }
 .actions-row { display: flex; gap: 12px; padding: 16px; }
 .actions-row .van-button { flex: 1; }
-.log-row { display: flex; align-items: center; gap: 10px; background: #fff; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; }
+.log-date-row { display: flex; align-items: center; gap: 8px; padding: 8px 16px; }
+.date-tag { display: inline-flex; align-items: center; gap: 4px; }
+.log-row { display: flex; align-items: center; gap: 10px; background: #fff; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; cursor: pointer; }
+.log-row:active { background: #f2f3f5; }
 .log-point { font-weight: 700; font-size: 16px; color: #07c160; min-width: 44px; }
 .log-point.minus { color: #ee0a24; }
 .log-note { flex: 1; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -321,4 +469,12 @@ onMounted(() => {
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.issue-scroll { overflow-y: auto; max-height: calc(88vh - 130px); }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }
+.chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.chip-empty { font-size: 12px; color: #c8c9cc; }
+.dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }
+.dt-point.minus { color: #ee0a24; }
 </style>

@@ -55,6 +55,23 @@ function openEdit(o: Org) {
   showForm.value = true;
 }
 
+/* ---------- 公示链接 ---------- */
+function publicUrl() {
+  return `${window.location.origin}/public/org/${editing.value?.id ?? ""}`;
+}
+function openPublicPage() {
+  window.open(publicUrl(), "_blank");
+}
+async function copyPublicLink() {
+  const url = publicUrl();
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast({ type: "success", message: "已复制公示链接" });
+  } catch {
+    showToast(url); // 剪贴板不可用时至少让用户看到完整地址
+  }
+}
+
 async function saveForm() {
   if (!form.value.name.trim()) return showToast("请输入组织名称");
   saving.value = true;
@@ -228,7 +245,12 @@ onMounted(load);
           </template>
         </van-cell>
       </van-cell-group>
-      <div v-if="editing?.publicStats" class="pub-link">公示链接：/public/org/{{ editing.id }}</div>
+      <div v-if="editing?.publicStats" class="pub-link" @click="openPublicPage">
+        <van-icon name="link-o" />
+        <span class="pub-url">/public/org/{{ editing.id }}</span>
+        <van-tag plain type="primary">打开</van-tag>
+        <van-tag plain type="default" @click.stop="copyPublicLink">复制</van-tag>
+      </div>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showForm = false">取消</van-button>
         <van-button block round type="primary" :loading="saving" @click="saveForm">保存</van-button>
@@ -253,5 +275,6 @@ onMounted(load);
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
-.pub-link { font-size: 11px; color: #969799; padding: 8px 20px; word-break: break-all; }
+.pub-link { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #969799; padding: 8px 20px; }
+.pub-url { flex: 1; word-break: break-all; }
 </style>

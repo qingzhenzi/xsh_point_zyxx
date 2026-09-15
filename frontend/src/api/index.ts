@@ -793,6 +793,10 @@ export const orgApi = {
         active: boolean;
         createdAt: string;
         boundEmail: string | null;
+        /** Prisma 全字段返回（仅部分端使用） */
+        phone?: string | null;
+        email?: string | null;
+        gender?: string | null;
       };
       balance: number;
       summary: {

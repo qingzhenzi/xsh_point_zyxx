@@ -1,10 +1,11 @@
 <script setup lang="ts">
-/** 成员管理：新增/批量创建/编辑/绑定账号/归档恢复 + 多选批量（发分/加组/归档）/导出（对齐桌面 OrgMembers） */
+/** 成员管理：新增/批量创建/编辑(手机邮箱)/绑定账号/归档恢复 + 多选批量（发分/加组/归档）/筛选/导出（对齐桌面 OrgMembers） */
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast, type ActionSheetAction } from "vant";
-import { orgApi, type GroupPreset, type OrgMember, type PointTemplate, type WorkTemplate } from "@/api";
+import { orgApi, type GroupPreset, type OrgMember, type PointTemplate, type TimeSlot, type WorkTemplate } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import FilesUpload from "@app/components/FilesUpload.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -19,6 +20,57 @@ const refreshing = ref(false);
 const q = ref("");
 const active = ref(true); // true 在用 / false 已归档
 
+/* ---------- 高级筛选（对齐桌面：绑定/分组/工作模板/积分区间/排序） ---------- */
+const showFilter = ref(false);
+const groups = ref<GroupPreset[]>([]);
+const works = ref<WorkTemplate[]>([]);
+const filters = ref({
+  bound: "" as "" | "yes" | "no",
+  groupId: "",
+  workTemplateId: "",
+  minPoint: undefined as number | undefined,
+  maxPoint: undefined as number | undefined,
+  sort: "" as "" | "createdAt" | "name" | "point",
+  order: "desc" as "asc" | "desc",
+});
+const filterCount = computed(
+  () =>
+    (filters.value.bound ? 1 : 0) +
+    (filters.value.groupId ? 1 : 0) +
+    (filters.value.workTemplateId ? 1 : 0) +
+    (filters.value.minPoint != null ? 1 : 0) +
+    (filters.value.maxPoint != null ? 1 : 0) +
+    (filters.value.sort ? 1 : 0)
+);
+const groupName = (id: string) => groups.value.find((g) => g.id === id)?.name ?? "";
+const workName = (id: string) => works.value.find((w) => w.id === id)?.name ?? "";
+
+async function openFilter() {
+  if (!groups.value.length || !works.value.length) {
+    const [gd, wd] = await Promise.all([
+      orgApi.listGroups(ctx.orgId!, { page: 1, pageSize: 100 }).catch(() => ({ list: [] as GroupPreset[] })),
+      orgApi.listWorks(ctx.orgId!, { page: 1, pageSize: 100 }).catch(() => ({ list: [] as WorkTemplate[] })),
+    ]);
+    groups.value = gd.list;
+    works.value = wd.list;
+  }
+  showFilter.value = true;
+}
+function applyFilter() {
+  showFilter.value = false;
+  loadPage(true);
+}
+function resetFilter() {
+  filters.value = { bound: "", groupId: "", workTemplateId: "", minPoint: undefined, maxPoint: undefined, sort: "", order: "desc" };
+  loadPage(true);
+}
+const sortOptions = [
+  { text: "默认排序", value: "" },
+  { text: "创建时间", value: "createdAt" },
+  { text: "姓名", value: "name" },
+  { text: "积分", value: "point" },
+];
+
 async function loadPage(reset = false) {
   if (!ctx.orgId) return;
   if (reset) {
@@ -27,11 +79,18 @@ async function loadPage(reset = false) {
   }
   loading.value = true;
   try {
+    const f = filters.value;
     const data = await orgApi.listUsers(ctx.orgId, {
       page: page.value,
       pageSize,
       active: active.value,
       q: q.value || undefined,
+      ...(f.bound && { bound: f.bound }),
+      ...(f.groupId && { groupId: f.groupId }),
+      ...(f.workTemplateId && { workTemplateId: f.workTemplateId }),
+      ...(f.minPoint != null && { minPoint: f.minPoint }),
+      ...(f.maxPoint != null && { maxPoint: f.maxPoint }),
+      ...(f.sort && { sort: f.sort, order: f.order }),
     });
     total.value = data.total;
     members.value = reset ? data.list : [...members.value, ...data.list];
@@ -63,13 +122,13 @@ function onRefresh() {
 
 /* ---------- 新增/编辑 ---------- */
 const showForm = ref(false);
-const form = ref<{ id?: string; name: string; description: string; gender: string }>({ name: "", description: "", gender: "" });
+const form = ref<{ id?: string; name: string; description: string; gender: string; phone: string; email: string }>({ name: "", description: "", gender: "", phone: "", email: "" });
 const saving = ref(false);
 
 function openForm(m?: OrgMember) {
   form.value = m
-    ? { id: m.id, name: m.name, description: m.description ?? "", gender: m.gender ?? "" }
-    : { name: "", description: "", gender: "" };
+    ? { id: m.id, name: m.name, description: m.description ?? "", gender: m.gender ?? "", phone: m.phone ?? "", email: m.email ?? "" }
+    : { name: "", description: "", gender: "", phone: "", email: "" };
   showForm.value = true;
 }
 
@@ -77,14 +136,32 @@ async function saveForm() {
   if (!form.value.name.trim()) return showToast("请输入姓名");
   saving.value = true;
   try {
-    const data = {
-      orgId: ctx.orgId!,
-      name: form.value.name.trim(),
-      description: form.value.description.trim() || undefined,
-      gender: form.value.gender || undefined,
-    };
-    if (form.value.id) await orgApi.updateUser(form.value.id, data);
-    else await orgApi.createUser(data);
+    if (form.value.id) {
+      // 编辑：phone/email 传空串表示清除（后端语义）
+      await orgApi.updateUser(form.value.id, {
+        orgId: ctx.orgId!,
+        name: form.value.name.trim(),
+        description: form.value.description.trim() || null,
+        gender: (form.value.gender || null) as "male" | "female" | null,
+        phone: form.value.phone.trim(),
+        email: form.value.email.trim(),
+      });
+    } else {
+      // 创建：后端仅收 name/description；手机/邮箱/性别需创建后补一次更新
+      const created = await orgApi.createUser({
+        orgId: ctx.orgId!,
+        name: form.value.name.trim(),
+        description: form.value.description.trim() || undefined,
+      });
+      if (form.value.gender || form.value.phone.trim() || form.value.email.trim()) {
+        await orgApi.updateUser(created.id, {
+          orgId: ctx.orgId!,
+          gender: (form.value.gender || null) as "male" | "female" | null,
+          phone: form.value.phone.trim(),
+          email: form.value.email.trim(),
+        });
+      }
+    }
     navigator.vibrate?.(15);
     showToast({ type: "success", message: form.value.id ? "已保存" : "已创建" });
     showForm.value = false;
@@ -198,8 +275,18 @@ function onFab(action: ActionSheetAction) {
 /** 导出成员 + 积分余额 CSV（与桌面同接口，带当前筛选） */
 function exportCsv() {
   if (!ctx.orgId) return;
+  const f = filters.value;
   const a = document.createElement("a");
-  a.href = orgApi.exportUsersUrl(ctx.orgId, { q: q.value || undefined, active: active.value });
+  a.href = orgApi.exportUsersUrl(ctx.orgId, {
+    q: q.value || undefined,
+    active: active.value,
+    ...(f.bound && { bound: f.bound }),
+    ...(f.groupId && { groupId: f.groupId }),
+    ...(f.workTemplateId && { workTemplateId: f.workTemplateId }),
+    ...(f.minPoint != null && { minPoint: f.minPoint }),
+    ...(f.maxPoint != null && { maxPoint: f.maxPoint }),
+    ...(f.sort && { sort: f.sort, order: f.order }),
+  });
   a.click();
 }
 
@@ -229,9 +316,12 @@ function onMemberTap(m: OrgMember) {
 /* ---------- 批量发分 ---------- */
 const showIssue = ref(false);
 const issueTpls = ref<PointTemplate[]>([]);
+const issueSlots = ref<TimeSlot[]>([]);
 const issueTplId = ref<string | null>(null);
 const issueCustom = ref<number | undefined>(undefined);
 const issueNote = ref("");
+const issueSlotId = ref("");
+const issueFiles = ref<File[]>([]);
 const issuing = ref(false);
 
 const issueActiveTpl = computed(() => issueTpls.value.find((t) => t.id === issueTplId.value) ?? null);
@@ -240,10 +330,16 @@ const issuePoint = computed<number | null>(() => (issueTplId.value == null ? iss
 
 async function openIssue() {
   if (!selectedIds.value.length) return showToast("请先选择成员");
+  issueSlotId.value = "";
+  issueFiles.value = [];
   showIssue.value = true;
   if (!issueTpls.value.length) {
-    const d = await orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => null);
-    issueTpls.value = d?.list ?? [];
+    const [td, sd] = await Promise.all([
+      orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => null),
+      orgApi.listTimeSlots(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as TimeSlot[] })),
+    ]);
+    issueTpls.value = td?.list ?? [];
+    issueSlots.value = sd.list;
   }
 }
 
@@ -253,14 +349,18 @@ async function submitIssue() {
   const note = issueNote.value.trim();
   const results = await Promise.allSettled(
     selectedIds.value.map((mid) =>
-      orgApi.execPoint({
-        orgId: ctx.orgId!,
-        orgMemberId: mid,
-        point: issuePoint.value!,
-        ...(issueTplId.value && { pointTemplateId: issueTplId.value }),
-        ...(note && { note }),
-        action: "add",
-      })
+      orgApi.execPoint(
+        {
+          orgId: ctx.orgId!,
+          orgMemberId: mid,
+          point: issuePoint.value!,
+          ...(issueTplId.value && { pointTemplateId: issueTplId.value }),
+          ...(issueSlotId.value && { timeSlotId: issueSlotId.value }),
+          ...(note && { note }),
+          action: "add",
+        },
+        issueFiles.value.length ? issueFiles.value : undefined
+      )
     )
   );
   issuing.value = false;
@@ -279,7 +379,6 @@ async function submitIssue() {
 
 /* ---------- 批量加入分组 ---------- */
 const showBatchGroup = ref(false);
-const groups = ref<GroupPreset[]>([]);
 const groupWorks = ref<WorkTemplate[]>([]);
 const bgCols = ref<{ text: string; value: string }[][]>([]);
 const bgPicked = ref<{ group?: string; work?: string }>({});
@@ -385,6 +484,10 @@ onMounted(() => loadPage(true));
     <div class="switch-row">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage(true)" />
       <span class="total-hint">共 {{ total }} 人</span>
+      <van-tag plain size="large" :type="filterCount ? 'primary' : 'default'" class="filter-tag" @click="openFilter">
+        <van-icon name="filter-o" />
+        筛选{{ filterCount ? `·${filterCount}` : "" }}
+      </van-tag>
     </div>
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
@@ -428,6 +531,8 @@ onMounted(() => loadPage(true));
       <van-cell-group inset>
         <van-field v-model="form.name" label="姓名" placeholder="成员姓名" maxlength="20" />
         <van-field v-model="form.description" label="描述" placeholder="备注（选填）" maxlength="50" />
+        <van-field v-model="form.phone" label="手机号" type="tel" maxlength="20" placeholder="选填" />
+        <van-field v-model="form.email" label="邮箱" type="text" maxlength="50" placeholder="选填（展示用，非登录）" />
         <van-field label="性别">
           <template #input>
             <van-radio-group v-model="form.gender" direction="horizontal">
@@ -526,6 +631,15 @@ onMounted(() => loadPage(true));
         </div>
       </div>
       <van-field v-model="issueNote" label="备注" placeholder="备注（选填，将记入流水）" class="issue-note" />
+      <div class="form-sec">时段（选填）</div>
+      <div class="chips">
+        <span class="chip" :class="{ on: !issueSlotId }" @click="issueSlotId = ''">不指定</span>
+        <span v-for="s in issueSlots" :key="s.id" class="chip" :class="{ on: issueSlotId === s.id }" @click="issueSlotId = s.id">{{ s.name }}</span>
+        <span v-if="!issueSlots.length" class="chip-empty">暂无可用时段</span>
+      </div>
+      <div class="form-sec">附件（选填）</div>
+      <FilesUpload v-model="issueFiles" />
+      <div style="height: 10px" />
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showIssue = false">取消</van-button>
         <van-button block round type="primary" :loading="issuing" @click="submitIssue">发放</van-button>
@@ -539,6 +653,52 @@ onMounted(() => loadPage(true));
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showBatchGroup = false">取消</van-button>
         <van-button block round type="primary" :loading="bgSubmitting" @click="submitBatchGroup">加入</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 高级筛选 -->
+    <van-popup v-model:show="showFilter" position="bottom" round>
+      <div class="popup-title">筛选成员</div>
+      <van-cell-group inset>
+        <van-field label="绑定账号">
+          <template #input>
+            <van-radio-group v-model="filters.bound" direction="horizontal">
+              <van-radio name="">全部</van-radio>
+              <van-radio name="yes">已绑定</van-radio>
+              <van-radio name="no">未绑定</van-radio>
+            </van-radio-group>
+          </template>
+        </van-field>
+        <div class="chips-sec">所在分组 / 工作</div>
+        <div class="chips">
+          <span class="chip" :class="{ on: !filters.groupId }" @click="filters.groupId = ''">全部分组</span>
+          <span v-for="g in groups" :key="g.id" class="chip" :class="{ on: filters.groupId === g.id }" @click="filters.groupId = g.id">{{ g.name }}</span>
+        </div>
+        <div class="chips">
+          <span class="chip" :class="{ on: !filters.workTemplateId }" @click="filters.workTemplateId = ''">全部工作</span>
+          <span v-for="w in works" :key="w.id" class="chip" :class="{ on: filters.workTemplateId === w.id }" @click="filters.workTemplateId = w.id">{{ w.name }}</span>
+        </div>
+        <van-field v-model.number="filters.minPoint" label="积分 ≥" type="digit" placeholder="下限" />
+        <van-field v-model.number="filters.maxPoint" label="积分 ≤" type="digit" placeholder="上限" />
+        <van-field label="排序">
+          <template #input>
+            <div class="chips" style="padding: 0">
+              <span v-for="o in sortOptions" :key="o.value" class="chip" :class="{ on: filters.sort === o.value }" @click="filters.sort = o.value as typeof filters.sort">{{ o.text }}</span>
+            </div>
+          </template>
+        </van-field>
+        <van-field v-if="filters.sort && filters.sort !== 'name'" label="方向">
+          <template #input>
+            <van-radio-group v-model="filters.order" direction="horizontal">
+              <van-radio name="desc">降序</van-radio>
+              <van-radio name="asc">升序</van-radio>
+            </van-radio-group>
+          </template>
+        </van-field>
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="resetFilter">重置</van-button>
+        <van-button block round type="primary" @click="applyFilter">确定</van-button>
       </div>
     </van-popup>
 
@@ -560,6 +720,7 @@ onMounted(() => loadPage(true));
 <style scoped>
 .switch-row { display: flex; align-items: center; gap: 12px; padding: 6px 16px; }
 .total-hint { font-size: 12px; color: #969799; }
+.filter-tag { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
 .member-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .member-row:active { background: #f2f3f5; }
 .avatar { width: 42px; height: 42px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 18px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
@@ -587,6 +748,12 @@ onMounted(() => loadPage(true));
 }
 .batch-left { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #323233; flex: 1; }
 .issue-list { max-height: 46vh; overflow-y: auto; padding-bottom: 8px; }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 10px 18px 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }
+.chips-sec { font-size: 12px; color: #969799; padding: 10px 16px 0; }
+.chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.chip-empty { font-size: 12px; color: #c8c9cc; }
 .issue-note { margin: 4px 16px; border-radius: 10px; background: #fff; }
 .tpl-card { display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .tpl-card.picked { border: 1px solid #1989fa; background: #f0f8ff; }

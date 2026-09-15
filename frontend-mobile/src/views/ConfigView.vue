@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 组织配置：时段 / 积分模板 / 工作模板 / 分组（含组员管理）——对齐桌面 OrgConfig 四个 tab */
-import { computed, onMounted, ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type GroupPreset, type PointTemplate, type TimeSlot, type WorkTemplate, type OrgMember } from "@/api";
@@ -78,20 +78,16 @@ function openTpl(t?: PointTemplate) {
     : { name: "", point: undefined, minPoint: undefined, maxPoint: undefined, description: "", workTemplateId: undefined };
   showTpl.value = true;
 }
-const showWorkPicker = ref(false);
-/** 关联下拉固定用「在用」工作模板，不受归档页签影响 */
+/** 关联固定用「在用」工作模板，不受归档页签影响；再次点击已选中的 chip 取消关联 */
 const workOptions = ref<WorkTemplate[]>([]);
 async function loadWorkOptions() {
   if (!ctx.orgId) return;
   const d = await orgApi.listWorks(ctx.orgId, { page: 1, pageSize: 100, active: true }).catch(() => null);
   workOptions.value = d?.list ?? [];
 }
-const tplWorkCols = computed(() => [workOptions.value.map((w) => ({ text: w.name, value: w.id }))]);
-function onTplWorkConfirm({ selectedValues }: { selectedValues: string[] }) {
-  tplForm.value.workTemplateId = selectedValues[0];
-  showWorkPicker.value = false;
+function toggleTplWork(id: string) {
+  tplForm.value.workTemplateId = tplForm.value.workTemplateId === id ? undefined : id;
 }
-const tplWorkName = computed(() => workOptions.value.find((w) => w.id === tplForm.value.workTemplateId)?.name ?? "");
 
 async function saveTpl() {
   if (!tplForm.value.name.trim()) return showToast("请输入模板名称");
@@ -347,29 +343,16 @@ onMounted(() => {
         <van-field v-model.number="tplForm.minPoint" label="下限" type="number" placeholder="选填，填后为范围模板" />
         <van-field v-model.number="tplForm.maxPoint" label="上限" type="number" placeholder="选填" />
         <van-field v-model="tplForm.description" label="说明" placeholder="选填" maxlength="100" />
-        <van-field
-          :model-value="tplWorkName"
-          label="关联工作"
-          placeholder="选填，关联工作模板"
-          readonly
-          is-link
-          @click="workOptions.length ? (showWorkPicker = true) : showToast('请先在「工作模板」标签下创建')"
-        />
-        <van-field v-if="tplForm.workTemplateId" label=" " @click="tplForm.workTemplateId = undefined">
-          <template #input>
-            <span class="clear-work"><van-icon name="cross" /> 清除关联</span>
-          </template>
-        </van-field>
       </van-cell-group>
+      <div class="chips-sec">关联工作（选填，再次点击取消）</div>
+      <div class="chips">
+        <span v-for="w in workOptions" :key="w.id" class="chip" :class="{ on: tplForm.workTemplateId === w.id }" @click="toggleTplWork(w.id)">{{ w.name }}</span>
+        <span v-if="!workOptions.length" class="chip-empty">请先在「工作模板」标签下创建</span>
+      </div>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showTpl = false">取消</van-button>
         <van-button block round type="primary" :loading="loading" @click="saveTpl">保存</van-button>
       </div>
-    </van-popup>
-
-    <!-- 关联工作模板选择 -->
-    <van-popup :show="showWorkPicker" position="bottom" round @update:show="(v: boolean) => (showWorkPicker = v)">
-      <van-picker :columns="tplWorkCols" title="选择工作模板" @confirm="onTplWorkConfirm" @cancel="showWorkPicker = false" />
     </van-popup>
 
     <!-- 工作模板表单 -->
@@ -445,5 +428,9 @@ onMounted(() => {
 .gm-cands { max-height: 22vh; overflow-y: auto; }
 .gm-cand { padding: 10px 18px; font-size: 14px; color: #323233; display: flex; align-items: center; gap: 8px; }
 .gm-cand:active { background: #f2f3f5; }
-.clear-work { display: flex; align-items: center; gap: 4px; color: #ee0a24; font-size: 13px; }
+.chips-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 10px; }
+.chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.chip-empty { font-size: 12px; color: #c8c9cc; }
 </style>

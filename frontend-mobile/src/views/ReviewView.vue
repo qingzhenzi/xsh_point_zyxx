@@ -2,10 +2,11 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
-import { orgApi, type ScheduleChangeRequest } from "@/api";
+import { orgApi, type Schedule, type ScheduleAttachment, type ScheduleChangeRequest, type ScheduleEvent } from "@/api";
 const scheduleAttachmentUrlOf = (id: string, download = false) => orgApi.scheduleAttachmentUrl(id, download);
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { fmtDateTime } from "@app/utils/datetime";
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -68,12 +69,21 @@ function slotName(cr: ScheduleChangeRequest) {
   return ev?.scheduleSlot?.timeSlot?.name ?? cr.schedule?.timeSlot?.name ?? "";
 }
 
+/** 申请整体状态：open=待审核；closed 按最后一条审核结论 */
+function crStatus(cr: ScheduleChangeRequest): { text: string; type: "success" | "danger" | "warning" | "default" } {
+  if (cr.status === "open") return { text: "待审核", type: "warning" };
+  const g = reviewEvent(cr)?.getActive;
+  if (g === "done") return { text: "已通过", type: "success" };
+  if (g === "failed") return { text: "已驳回", type: "danger" };
+  if (g === "close") return { text: "已关闭", type: "default" };
+  return { text: "已结束", type: "default" };
+}
+
 /** 附件集合（提交事件上） */
 const attachmentsOf = (cr: ScheduleChangeRequest) => putEvent(cr)?.attachments ?? [];
 
 function fmt(iso: string) {
-  const d = new Date(iso);
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return fmtDateTime(iso);
 }
 
 function previewAtt(att: { id: string; mimeType: string }) {
@@ -100,6 +110,22 @@ const reviewTip = computed(() => {
   if (reviewMode.value === "done")
     return "通过后日程将置为已完成，并按模板发放奖励（可调整分值）";
   return "驳回后日程保持待处理，成员可重新提交（需填写原因）";
+});
+
+/** 审核确认框内的申请摘要（成员/类型/时段/期望分值/标题/说明） */
+const reviewSummary = computed(() => {
+  const cr = reviewTarget.value;
+  if (!cr) return [];
+  const ev = putEvent(cr);
+  const rows: [string, string][] = [
+    ["成员", cr.schedule?.orgMember?.name ?? cr.schedule?.orgUser?.name ?? "—"],
+    ["类型", ev?.putActive === "done" ? "完成申请" : "失败申请"],
+  ];
+  if (slotName(cr)) rows.push(["时段", slotName(cr)]);
+  if (ev?.point != null) rows.push(["期望分值", `${ev.point} 分`]);
+  if (ev?.title) rows.push(["标题", ev.title]);
+  if (ev?.content) rows.push(["说明", ev.content]);
+  return rows;
 });
 
 async function confirmReview() {
@@ -136,6 +162,58 @@ const beforeClose = ({ position }: { position: string }) => {
 function onSwipeClick(cr: ScheduleChangeRequest, mode: "done" | "failed") {
   openReview(cr, mode);
 }
+
+/* ---------- 日程详情弹层（点击卡片打开；对齐桌面 OrgSchedule 审核行 → 详情） ---------- */
+const STATUS_TEXT: Record<string, string> = { pending: "待完成", done: "已完成", failed: "已失败", error: "异常" };
+const EVT_TEXT: Record<string, string> = { create: "创建", edit: "编辑", status: "状态变更", task: "定时触发" };
+const detail = ref<Schedule | null>(null);
+const detailCr = ref<ScheduleChangeRequest | null>(null);
+const detailLoading = ref(false);
+
+async function openDetail(cr: ScheduleChangeRequest) {
+  detailCr.value = cr;
+  detail.value = (cr.schedule as Schedule) ?? null;
+  detailLoading.value = true;
+  try {
+    const d = await orgApi.schedule.detail(cr.scheduleId);
+    if (detailCr.value?.id === cr.id) detail.value = d;
+  } catch {
+    /* 拉取失败时保留列表数据展示 */
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+function closeDetail() {
+  detail.value = null;
+  detailCr.value = null;
+}
+
+const detailSlots = computed(() => {
+  const s = detail.value;
+  if (!s) return [];
+  return s.slots?.length ? s.slots.map((x) => x.timeSlot).filter(Boolean) : s.timeSlot ? [s.timeSlot] : [];
+});
+
+function fmtAttSize(n: number) {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)}KB`;
+  return `${n}B`;
+}
+
+function downloadAtt(att: ScheduleAttachment) {
+  const a = document.createElement("a");
+  a.href = scheduleAttachmentUrlOf(att.id, true);
+  a.click();
+}
+
+/** 详情弹层内直接审核：关闭详情、打开审核确认框 */
+function reviewFromDetail(mode: "done" | "failed") {
+  const cr = detailCr.value;
+  if (!cr || cr.status !== "open") return;
+  closeDetail();
+  openReview(cr, mode);
+}
 </script>
 
 <template>
@@ -152,9 +230,9 @@ function onSwipeClick(cr: ScheduleChangeRequest, mode: "done" | "failed") {
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <van-swipe-cell v-for="cr in items" :key="cr.id" :before-close="beforeClose">
-          <div class="m-card req-card">
+          <div class="m-card req-card" @click="openDetail(cr)">
             <div class="req-head">
-              <span class="req-member">{{ cr.schedule?.orgUser?.name ?? "成员" }}</span>
+              <span class="req-member">{{ cr.schedule?.orgMember?.name ?? cr.schedule?.orgUser?.name ?? "成员" }}</span>
               <van-tag :type="cr.status === 'open' ? 'warning' : reviewEvent(cr)?.getActive === 'done' ? 'success' : 'danger'">
                 {{ cr.status === "open" ? "待审核" : reviewEvent(cr)?.getActive === "done" ? "已通过" : reviewEvent(cr)?.getActive === "failed" ? "已驳回" : "已关闭" }}
               </van-tag>
@@ -188,8 +266,15 @@ function onSwipeClick(cr: ScheduleChangeRequest, mode: "done" | "failed") {
                 fit="cover"
                 radius="6"
                 :src="scheduleAttachmentUrlOf(att.id)"
-                @click="previewAtt(att)"
+                @click.stop="previewAtt(att)"
               />
+            </div>
+
+            <!-- 显式操作（左滑也可） -->
+            <div v-if="cr.status === 'open'" class="req-actions">
+              <span class="req-hint">点击卡片查看日程详情</span>
+              <van-button size="small" round type="success" plain @click.stop="onSwipeClick(cr, 'done')">通过</van-button>
+              <van-button size="small" round type="danger" plain @click.stop="onSwipeClick(cr, 'failed')">驳回</van-button>
             </div>
           </div>
 
@@ -204,6 +289,98 @@ function onSwipeClick(cr: ScheduleChangeRequest, mode: "done" | "failed") {
       </van-list>
     </van-pull-refresh>
 
+    <!-- 日程详情弹层 -->
+    <van-popup :show="!!detailCr" position="bottom" round :style="{ height: '88vh' }" @update:show="(v: boolean) => !v && closeDetail()">
+      <div class="popup-title">日程详情</div>
+      <div class="detail-scroll">
+        <van-loading v-if="detailLoading && !detail?.events" class="pg-pad" vertical>加载中…</van-loading>
+        <template v-if="detail">
+          <van-cell-group inset>
+            <van-cell title="标题" :value="detail.title" />
+            <van-cell title="成员" :value="detail.orgMember?.name ?? detail.snapshot?.memberName ?? '—'" />
+            <van-cell title="状态" :value="STATUS_TEXT[detail.status] ?? detail.status" />
+            <van-cell v-if="detail.content" title="说明" :label="detail.content" />
+            <van-cell v-if="detail.expireTime" title="截止" :value="new Date(detail.expireTime).toLocaleString()" />
+            <van-cell v-if="!detail.active" title="归档原因" :value="detail.archiveReason || '—'" />
+          </van-cell-group>
+          <div class="form-sec">时段</div>
+          <div class="chips">
+            <span v-for="sl in detailSlots" :key="sl!.id" class="chip">{{ sl!.name }}<template v-if="sl!.startTime"> {{ sl!.startTime }}~{{ sl!.endTime ?? '' }}</template></span>
+            <span v-if="!detailSlots.length" class="chip-empty">无时段</span>
+          </div>
+          <div class="form-sec">事件记录（{{ detail.events?.length ?? 0 }}）</div>
+          <van-cell-group inset>
+            <van-cell v-for="ev in detail.events ?? []" :key="ev.id">
+              <template #title>
+                <div class="ev-title">
+                  <van-tag plain type="primary">{{ EVT_TEXT[ev.type] ?? ev.type }}</van-tag>
+                  <span>{{ ev.title || STATUS_TEXT[ev.status] || ev.status }}</span>
+                </div>
+              </template>
+              <template #label>
+                <div>{{ new Date(ev.createdAt).toLocaleString() }}</div>
+                <div v-if="ev.statusNote" class="ev-note">{{ ev.statusNote }}</div>
+                <div v-if="ev.slots?.length" class="ev-note">时段：{{ ev.slots.map((x) => x.name).join("、") }}</div>
+              </template>
+            </van-cell>
+            <van-empty v-if="!detail.events?.length" description="暂无事件" :image-size="50" />
+          </van-cell-group>
+          <div class="form-sec">状态申请（{{ detail.changeRequests?.length ?? 0 }}）</div>
+          <template v-for="cr in detail.changeRequests ?? []" :key="cr.id">
+            <van-cell-group inset>
+              <van-cell :title="`申请 #${cr.id.slice(0, 6)}`" :value="crStatus(cr).text">
+                <template #title>
+                  <div class="ev-title">
+                    <van-tag :type="crStatus(cr).type">{{ crStatus(cr).text }}</van-tag>
+                    <span>申请 #{{ cr.id.slice(0, 6) }}</span>
+                  </div>
+                </template>
+                <template #label>
+                  <div>{{ new Date(cr.createdAt).toLocaleString() }}</div>
+                </template>
+              </van-cell>
+              <van-cell v-for="ev in cr.events" :key="ev.id">
+                <template #title>
+                  <div class="ev-title">
+                    <van-tag v-if="ev.getActive == null" plain type="primary">提交</van-tag>
+                    <van-tag v-else :type="ev.getActive === 'done' ? 'success' : ev.getActive === 'failed' ? 'danger' : 'default'">
+                      {{ ev.getActive === "done" ? "已通过" : ev.getActive === "failed" ? "已驳回" : "已关闭" }}
+                    </van-tag>
+                    <span>{{ ev.submitterName ?? "成员" }} 主张「{{ ev.putActive === "done" ? "完成" : "失败" }}」</span>
+                  </div>
+                </template>
+                <template #label>
+                  <div v-if="ev.scheduleSlot?.timeSlot?.name" class="ev-note">提交时段：{{ ev.scheduleSlot.timeSlot.name }}</div>
+                  <div v-if="ev.title">{{ ev.title }}</div>
+                  <div v-if="ev.content">{{ ev.content }}</div>
+                  <div v-if="ev.point != null" class="ev-note">期望：{{ ev.point }} 分</div>
+                  <div v-if="ev.reviewContent" class="ev-note">审核意见：{{ ev.reviewContent }}</div>
+                  <div v-if="ev.issuedPoint != null" class="ev-note">实发：{{ ev.issuedPoint }} 分</div>
+                  <div v-if="ev.attachments?.length" class="att-box">
+                    <div v-for="att in ev.attachments" :key="att.id" class="att-row" @click="previewAtt(att)">
+                      <van-icon :name="att.mimeType.startsWith('image/') ? 'photo-o' : 'description-o'" size="16" color="#1989fa" />
+                      <span class="att-name">{{ att.fileName }}</span>
+                      <span class="att-size">{{ fmtAttSize(att.fileSize) }}</span>
+                      <van-icon name="down" size="14" color="#969799" @click.stop="downloadAtt(att)" />
+                    </div>
+                  </div>
+                </template>
+              </van-cell>
+            </van-cell-group>
+          </template>
+          <van-empty v-if="!detail.changeRequests?.length" description="暂无状态申请" :image-size="50" />
+          <div style="height: 12px" />
+        </template>
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="closeDetail">关闭</van-button>
+        <template v-if="detailCr?.status === 'open'">
+          <van-button block round type="success" @click="reviewFromDetail('done')">通过</van-button>
+          <van-button block round type="danger" @click="reviewFromDetail('failed')">驳回</van-button>
+        </template>
+      </div>
+    </van-popup>
+
     <!-- 审核确认 -->
     <van-dialog
       :show="!!reviewTarget"
@@ -216,6 +393,13 @@ function onSwipeClick(cr: ScheduleChangeRequest, mode: "done" | "failed") {
     >
       <div class="review-body">
         <div class="review-tip">{{ reviewTip }}</div>
+        <!-- 申请摘要：成员/类型/时段/期望分值/标题/说明 -->
+        <div class="review-summary">
+          <div v-for="[k, v] in reviewSummary" :key="k" class="rs-row">
+            <span class="rs-k">{{ k }}</span>
+            <span class="rs-v">{{ v }}</span>
+          </div>
+        </div>
         <div v-if="reviewMode === 'done'" class="review-point">
           <van-field
             v-model.number="reviewPoint"
@@ -252,9 +436,31 @@ function onSwipeClick(cr: ScheduleChangeRequest, mode: "done" | "failed") {
 .req-content { margin-top: 4px; font-size: 13px; color: #969799; white-space: pre-wrap; }
 .req-review { margin-top: 6px; font-size: 12px; color: #969799; }
 .req-atts { display: flex; gap: 8px; margin-top: 8px; }
+.req-actions { margin-top: 10px; padding-top: 8px; border-top: 1px solid #f2f3f5; display: flex; align-items: center; gap: 8px; }
+.req-actions .van-button { margin-left: auto; }
+.req-actions .van-button + .van-button { margin-left: 0; }
+.req-hint { font-size: 11px; color: #c8c9cc; }
+.popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.detail-scroll { overflow-y: auto; max-height: calc(88vh - 150px); padding-bottom: 8px; }
+.pg-pad { padding: 24px 0; }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }
+.chip { padding: 5px 12px; border-radius: 14px; background: #f2f3f5; font-size: 12px; color: #323233; }
+.chip-empty { font-size: 12px; color: #c8c9cc; }
+.ev-title { display: flex; align-items: center; gap: 6px; }
+.att-box { margin-top: 4px; }
+.att-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px dashed #f2f3f5; }
+.att-name { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-size { font-size: 11px; color: #c8c9cc; }
+.popup-foot { display: flex; gap: 10px; padding: 12px 16px calc(12px + var(--safe-bottom)); }
 .swipe-btns { display: flex; height: 100%; }
 .swipe-btn { height: 100% !important; }
 .ev-note { font-size: 12px; color: #ee9c01; margin-top: 3px; }
 .review-body { padding: 8px 4px 16px; }
 .review-tip { font-size: 12px; color: #969799; background: #f7f8fa; border-radius: 8px; margin: 0 16px 10px; padding: 8px 10px; }
+.review-summary { margin: 0 16px 10px; border: 1px solid #f2f3f5; border-radius: 8px; overflow: hidden; }
+.rs-row { display: flex; gap: 10px; padding: 6px 10px; font-size: 13px; }
+.rs-row + .rs-row { border-top: 1px dashed #f2f3f5; }
+.rs-k { color: #969799; flex-shrink: 0; }
+.rs-v { color: #323233; word-break: break-all; white-space: pre-wrap; }
 </style>

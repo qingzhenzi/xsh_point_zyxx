@@ -25,7 +25,7 @@ async function loadPage(reset = false) {
   }
   loading.value = true;
   try {
-    const d = await orgApi.task.list(ctx.orgId, { page: page.value, pageSize: 20, active: active.value ? "true" : "false" });
+    const d = await orgApi.scheduleTask.list(ctx.orgId, { page: page.value, pageSize: 20, active: active.value ? "true" : "false" });
     list.value = reset ? d.list : [...list.value, ...d.list];
     if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
     else page.value += 1;
@@ -205,8 +205,8 @@ async function saveForm() {
   }
   saving.value = true;
   try {
-    if (editingTask.value) await orgApi.task.update(editingTask.value.id, buildPayload());
-    else await orgApi.task.create({ orgId: ctx.orgId!, ...buildPayload() });
+    if (editingTask.value) await orgApi.scheduleTask.update(editingTask.value.id, buildPayload());
+    else await orgApi.scheduleTask.create({ orgId: ctx.orgId!, ...buildPayload() });
     navigator.vibrate?.(20);
     showToast({ type: "success", message: editingTask.value ? "已保存" : "已创建" });
     showForm.value = false;
@@ -226,7 +226,7 @@ async function runNow(t: ScheduledTask) {
     return;
   }
   try {
-    await orgApi.task.runNow(t.id);
+    await orgApi.scheduleTask.runNow(t.id);
     navigator.vibrate?.(20);
     showToast({ type: "success", message: "已触发执行" });
     loadPage(true);
@@ -235,19 +235,51 @@ async function runNow(t: ScheduledTask) {
   }
 }
 
-async function archiveTask(t: ScheduledTask) {
+/* ---------- 归档/恢复（需填写归档原因，对齐桌面） ---------- */
+const showArchive = ref(false);
+const archiveTarget = ref<ScheduledTask | null>(null);
+const archiveReason = ref("");
+const archiveSaving = ref(false);
+
+function archiveTask(t: ScheduledTask) {
+  if (!t.active) {
+    // 恢复无需原因，直接确认
+    doArchiveTask(t, true, undefined);
+    return;
+  }
+  archiveTarget.value = t;
+  archiveReason.value = "";
+  showArchive.value = true;
+}
+
+async function doArchiveTask(t: ScheduledTask, active: boolean, reason?: string) {
   try {
-    await showConfirmDialog({ title: t.active ? "归档任务" : "恢复任务", message: t.active ? `归档「${t.name}」后不再自动执行` : `恢复「${t.name}」自动执行？` });
+    await showConfirmDialog({
+      title: active ? "恢复任务" : "归档任务",
+      message: active ? `恢复「${t.name}」自动执行？` : `归档「${t.name}」后不再自动执行`,
+    });
   } catch {
     return;
   }
+  archiveSaving.value = true;
   try {
-    await orgApi.task.archive(t.id, !t.active, t.active ? "手动归档" : undefined);
-    showToast({ type: "success", message: t.active ? "已归档" : "已恢复" });
+    await orgApi.scheduleTask.archive(t.id, active, active ? undefined : reason);
+    navigator.vibrate?.(20);
+    showToast({ type: "success", message: active ? "已恢复" : "已归档" });
+    showArchive.value = false;
     loadPage(true);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    archiveSaving.value = false;
   }
+}
+
+function confirmArchiveTask() {
+  const reason = archiveReason.value.trim();
+  if (!archiveTarget.value) return;
+  if (!reason) return showToast("归档必须填写归档原因");
+  doArchiveTask(archiveTarget.value, false, reason);
 }
 
 /* ---------- 执行记录 ---------- */
@@ -259,13 +291,52 @@ async function openRuns(t: ScheduledTask) {
   runs.value = [];
   runsLoading.value = true;
   try {
-    const d = await orgApi.task.runs(t.id, { page: 1, pageSize: 30 });
+    const d = await orgApi.scheduleTask.runs(t.id, { page: 1, pageSize: 30 });
     runs.value = d.list;
   } catch {
     /* ignore */
   } finally {
     runsLoading.value = false;
   }
+}
+
+/* ---------- 执行记录归档/恢复 ---------- */
+const showRunArchive = ref(false);
+const runArchiveTarget = ref<ScheduledTaskRun | null>(null);
+const runArchiveReason = ref("");
+
+function archiveRun(r: ScheduledTaskRun) {
+  if (r.active) {
+    runArchiveTarget.value = r;
+    runArchiveReason.value = "";
+    showRunArchive.value = true;
+    return;
+  }
+  doArchiveRun(r, true, undefined);
+}
+
+async function doArchiveRun(r: ScheduledTaskRun, active: boolean, reason?: string) {
+  if (!runsTarget.value) return;
+  try {
+    await showConfirmDialog({ title: active ? "恢复执行记录" : "归档执行记录", message: active ? "恢复该记录到默认列表？" : "归档后默认列表不显示" });
+  } catch {
+    return;
+  }
+  try {
+    await orgApi.scheduleTask.archiveRun(runsTarget.value.id, r.id, active, active ? undefined : reason);
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: active ? "已恢复" : "已归档" });
+    openRuns(runsTarget.value);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
+function confirmArchiveRun() {
+  const reason = runArchiveReason.value.trim();
+  if (!runArchiveTarget.value) return;
+  if (!reason) return showToast("归档必须填写归档原因");
+  doArchiveRun(runArchiveTarget.value, false, reason);
 }
 
 onMounted(async () => {
@@ -380,17 +451,48 @@ onMounted(async () => {
       <div class="popup-title">执行记录 · {{ runsTarget?.name }}</div>
       <div class="runs-scroll">
         <van-loading v-if="runsLoading" class="pg-pad" />
-        <div v-for="r in runs" :key="r.id" class="m-card run-row">
-          <div class="r-top">
-            <van-tag :type="r.result === 'success' ? 'success' : 'danger'">{{ r.result === "success" ? "成功" : "失败" }}</van-tag>
-            <span class="r-time">{{ new Date(r.executedAt).toLocaleString() }}</span>
+        <van-swipe-cell v-for="r in runs" :key="r.id">
+          <div class="m-card run-row">
+            <div class="r-top">
+              <van-tag :type="r.result === 'success' ? 'success' : 'danger'">{{ r.result === "success" ? "成功" : "失败" }}</van-tag>
+              <van-tag v-if="!r.active" plain type="warning">已归档</van-tag>
+              <span class="r-time">{{ new Date(r.executedAt).toLocaleString() }}</span>
+            </div>
+            <div class="r-detail">
+              {{ runDetailText(r) }}
+            </div>
+            <div v-if="r.detail?.errors?.length" class="r-err">{{ r.detail.errors.slice(0, 2).join("；") }}</div>
+            <div v-if="!r.active && r.archiveReason" class="r-reason">归档原因：{{ r.archiveReason }}</div>
           </div>
-          <div class="r-detail">
-            {{ runDetailText(r) }}
-          </div>
-          <div v-if="r.detail?.errors?.length" class="r-err">{{ r.detail.errors.slice(0, 2).join("；") }}</div>
-        </div>
+          <template #right>
+            <van-button square :type="r.active ? 'danger' : 'success'" :text="r.active ? '归档' : '恢复'" class="sq" @click="archiveRun(r)" />
+          </template>
+        </van-swipe-cell>
         <van-empty v-if="!runsLoading && !runs.length" description="暂无执行记录" :image-size="60" />
+      </div>
+    </van-popup>
+
+    <!-- 任务归档原因 -->
+    <van-popup :show="showArchive" position="bottom" round @update:show="(v: boolean) => !v && (showArchive = false)">
+      <div class="popup-title">归档任务 · {{ archiveTarget?.name }}</div>
+      <van-cell-group inset>
+        <van-field v-model="archiveReason" label="归档原因" type="textarea" rows="2" autosize maxlength="100" placeholder="必填，如：学期结束不再执行" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showArchive = false">取消</van-button>
+        <van-button block round type="danger" :loading="archiveSaving" @click="confirmArchiveTask">确认归档</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 执行记录归档原因 -->
+    <van-popup :show="showRunArchive" position="bottom" round @update:show="(v: boolean) => !v && (showRunArchive = false)">
+      <div class="popup-title">归档执行记录</div>
+      <van-cell-group inset>
+        <van-field v-model="runArchiveReason" label="归档原因" type="textarea" rows="2" autosize maxlength="100" placeholder="必填" />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showRunArchive = false">取消</van-button>
+        <van-button block round type="danger" @click="confirmArchiveRun">确认归档</van-button>
       </div>
     </van-popup>
 
@@ -429,4 +531,5 @@ onMounted(async () => {
 .r-time { font-size: 12px; color: #969799; }
 .r-detail { font-size: 13px; color: #323233; }
 .r-err { font-size: 12px; color: #ee0a24; }
+.r-reason { font-size: 12px; color: #969799; }
 </style>

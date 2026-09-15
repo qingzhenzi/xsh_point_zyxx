@@ -1,10 +1,11 @@
 <script setup lang="ts">
-/** 超管聚合页：系统状态 / 系统配置 / 公共配置 / 全局公告 / 用户管理（对齐桌面 SystemView + UsersView + AlertsView） */
+/** 超管聚合页：系统状态 / 系统配置 / 公共配置 / 全局公告 / 用户管理（含权限编辑，对齐桌面 SystemView + UsersView + AlertsView + SystemPermissionsView） */
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { systemApi, alertApi, userApi, type SystemStatus, type Alert, type User, type PermissionCatalog } from "@/api";
+import { systemApi, alertApi, userApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate } from "@/api";
 import { useAuthStore } from "@/stores/auth";
+import PermEditor from "@app/components/PermEditor.vue";
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -101,23 +102,66 @@ async function toggleAlert(a: Alert) {
 /* ---------- 用户管理 ---------- */
 const users = ref<User[]>([]);
 const userQ = ref("");
+const userPage = ref(1);
+const userTotal = ref(0);
+const userLoading = ref(false);
+const userFinished = ref(false);
 const showUser = ref(false);
-const userForm = ref({ id: "", email: "", name: "", password: "", prems: "user" as "user" | "admin" | "superadmin", active: true });
+const userForm = ref({
+  id: "",
+  email: "",
+  name: "",
+  password: "",
+  phone: "",
+  description: "",
+  prems: "user" as "user" | "admin" | "superadmin",
+  active: true,
+  permissions: [] as string[],
+});
 const userSaving = ref(false);
 
-async function loadUsers() {
+const userParams = () => ({ page: userPage.value, pageSize: 20, q: userQ.value || undefined });
+
+async function loadUsers(reset = false) {
+  if (reset) {
+    userPage.value = 1;
+    userFinished.value = false;
+  }
+  userLoading.value = true;
   try {
-    const d = await userApi.manage.list({ page: 1, pageSize: 100, q: userQ.value || undefined });
-    users.value = d.list;
+    const d = await userApi.list(userParams());
+    userTotal.value = d.total;
+    users.value = reset ? d.list : [...users.value, ...d.list];
+    if (users.value.length >= d.total || d.list.length < 20) userFinished.value = true;
+    else userPage.value += 1;
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
+    userFinished.value = true;
+  } finally {
+    userLoading.value = false;
   }
+}
+
+let userSearchTimer: ReturnType<typeof setTimeout> | undefined;
+function onUserSearch() {
+  clearTimeout(userSearchTimer);
+  userSearchTimer = setTimeout(() => loadUsers(true), 350);
 }
 
 function openUser(u?: User) {
   userForm.value = u
-    ? { id: u.id, email: u.email, name: u.name, password: "", prems: u.prems, active: u.active }
-    : { id: "", email: "", name: "", password: "", prems: "user", active: true };
+    ? {
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        password: "",
+        phone: u.phone ?? "",
+        description: u.description ?? "",
+        prems: u.prems,
+        active: u.active,
+        permissions: u.permissions ? (typeof u.permissions === "string" ? (JSON.parse(u.permissions) as string[]) : u.permissions) : [],
+      }
+    : { id: "", email: "", name: "", password: "", phone: "", description: "", prems: "user", active: true, permissions: [] };
   showUser.value = true;
 }
 
@@ -129,19 +173,29 @@ async function saveUser() {
   userSaving.value = true;
   try {
     if (f.id) {
-      await userApi.manage.update(f.id, {
+      await userApi.update(f.id, {
         name: f.name.trim(),
+        phone: f.phone.trim() || null,
+        description: f.description.trim() || null,
         prems: f.prems,
         active: f.active,
+        permissions: [...f.permissions],
         ...(f.password && { password: f.password }),
       });
     } else {
-      await userApi.manage.create({ email: f.email.trim(), name: f.name.trim(), password: f.password, prems: f.prems });
+      await userApi.create({
+        email: f.email.trim(),
+        name: f.name.trim(),
+        password: f.password,
+        phone: f.phone.trim() || undefined,
+        description: f.description.trim() || undefined,
+        prems: f.prems,
+      });
     }
     navigator.vibrate?.(15);
     showToast({ type: "success", message: f.id ? "已保存" : "已创建" });
     showUser.value = false;
-    loadUsers();
+    loadUsers(true);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "保存失败");
   } finally {
@@ -156,13 +210,55 @@ async function removeUser(u: User) {
     return;
   }
   try {
-    await userApi.manage.remove(u.id);
+    await userApi.remove(u.id);
     showToast({ type: "success", message: "已删除" });
-    loadUsers();
+    loadUsers(true);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "删除失败");
   }
 }
+
+/* ---------- 用户权限编辑 ---------- */
+const showPerm = ref(false);
+const permTemplates = ref<PermTemplate[]>([]);
+const permSaving = ref(false);
+
+async function openPermEditor() {
+  showPerm.value = true;
+  if (!permCatalog.value) {
+    try {
+      const c: PermissionCatalog = await systemApi.getPermissions();
+      permCatalog.value = c;
+      permTemplates.value = c.templates.system ?? [];
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "权限目录加载失败");
+    }
+  }
+}
+
+async function savePerms() {
+  if (!userForm.value.id) return;
+  permSaving.value = true;
+  try {
+    await userApi.update(userForm.value.id, { permissions: [...userForm.value.permissions] });
+    showToast({ type: "success", message: "权限已保存" });
+    showPerm.value = false;
+    loadUsers(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    permSaving.value = false;
+  }
+}
+
+const PERM_COUNT = (u: User) => {
+  if (!u.permissions) return 0;
+  try {
+    return typeof u.permissions === "string" ? (JSON.parse(u.permissions) as string[]).length : u.permissions.length;
+  } catch {
+    return 0;
+  }
+};
 
 const PREMS_TEXT: Record<string, string> = { superadmin: "超管", admin: "管理员", user: "用户" };
 
@@ -180,7 +276,7 @@ function onTabChange() {
   if (tab.value === 0) loadStatus();
   else if (tab.value === 1) loadConfig();
   else if (tab.value === 2) loadAlerts();
-  else if (tab.value === 3) loadUsers();
+  else if (tab.value === 3) loadUsers(true);
   else if (tab.value === 4) loadPerms();
 }
 
@@ -270,24 +366,27 @@ onMounted(() => {
       </van-tab>
 
       <van-tab title="用户管理">
-        <van-search v-model="userQ" placeholder="搜索邮箱/姓名" @search="loadUsers" />
-        <van-swipe-cell v-for="u in users" :key="u.id">
-          <div class="m-card user-row" @click="openUser(u)">
-            <div class="info">
-              <div class="name-line">
-                <span class="name">{{ u.name }}</span>
-                <van-tag plain :type="u.prems === 'superadmin' ? 'danger' : u.prems === 'admin' ? 'warning' : 'primary'">{{ PREMS_TEXT[u.prems] }}</van-tag>
-                <van-tag v-if="!u.active" type="default">停用</van-tag>
+        <van-search v-model="userQ" placeholder="搜索邮箱/姓名" @update:model-value="onUserSearch" />
+        <van-list v-model:loading="userLoading" :finished="userFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadUsers()">
+          <van-swipe-cell v-for="u in users" :key="u.id">
+            <div class="m-card user-row" @click="openUser(u)">
+              <div class="info">
+                <div class="name-line">
+                  <span class="name">{{ u.name }}</span>
+                  <van-tag plain :type="u.prems === 'superadmin' ? 'danger' : u.prems === 'admin' ? 'warning' : 'primary'">{{ PREMS_TEXT[u.prems] }}</van-tag>
+                  <van-tag v-if="!u.active" type="default">停用</van-tag>
+                  <van-tag v-if="PERM_COUNT(u)" plain type="success">{{ PERM_COUNT(u) }} 项权限</van-tag>
+                </div>
+                <div class="email">{{ u.email }}</div>
               </div>
-              <div class="email">{{ u.email }}</div>
             </div>
-          </div>
-          <template #right>
-            <van-button square type="primary" text="编辑" class="sq" @click="openUser(u)" />
-            <van-button square type="danger" text="删除" class="sq" @click="removeUser(u)" />
-          </template>
-        </van-swipe-cell>
-        <van-empty v-if="!users.length" description="无匹配用户" :image-size="60" />
+            <template #right>
+              <van-button square type="primary" text="编辑" class="sq" @click="openUser(u)" />
+              <van-button square type="danger" text="删除" class="sq" @click="removeUser(u)" />
+            </template>
+          </van-swipe-cell>
+          <van-empty v-if="userFinished && !users.length" description="无匹配用户" :image-size="60" />
+        </van-list>
       </van-tab>
 
       <!-- 权限目录（只读） -->
@@ -349,31 +448,55 @@ onMounted(() => {
     </van-popup>
 
     <!-- 用户编辑 -->
-    <van-popup v-model:show="showUser" position="bottom" round>
+    <van-popup v-model:show="showUser" position="bottom" round :style="{ height: '85vh' }">
       <div class="popup-title">{{ userForm.id ? "编辑用户" : "创建用户" }}</div>
-      <van-cell-group inset>
-        <van-field v-if="!userForm.id" v-model="userForm.email" label="邮箱" placeholder="登录邮箱" />
-        <van-field v-else :model-value="userForm.email" label="邮箱" disabled />
-        <van-field v-model="userForm.name" label="姓名" maxlength="20" />
-        <van-field v-model="userForm.password" label="密码" type="password" :placeholder="userForm.id ? '留空不修改' : '初始密码'" />
-        <van-field label="角色">
-          <template #input>
-            <van-radio-group v-model="userForm.prems" direction="horizontal">
-              <van-radio name="user">用户</van-radio>
-              <van-radio name="admin">管理员</van-radio>
-              <van-radio name="superadmin">超管</van-radio>
-            </van-radio-group>
-          </template>
-        </van-field>
-        <van-cell v-if="userForm.id" title="启用">
-          <template #right-icon>
-            <van-switch v-model="userForm.active" size="22" />
-          </template>
-        </van-cell>
-      </van-cell-group>
+      <div class="form-scroll">
+        <van-cell-group inset>
+          <van-field v-if="!userForm.id" v-model="userForm.email" label="邮箱" placeholder="登录邮箱" />
+          <van-field v-else :model-value="userForm.email" label="邮箱" disabled />
+          <van-field v-model="userForm.name" label="姓名" maxlength="20" />
+          <van-field v-model="userForm.password" label="密码" type="password" :placeholder="userForm.id ? '留空不修改' : '初始密码'" />
+          <van-field v-model="userForm.phone" label="手机号" type="tel" maxlength="20" placeholder="选填" />
+          <van-field v-model="userForm.description" label="描述" maxlength="50" placeholder="选填" />
+          <van-field label="角色">
+            <template #input>
+              <van-radio-group v-model="userForm.prems" direction="horizontal">
+                <van-radio name="user">用户</van-radio>
+                <van-radio name="admin">管理员</van-radio>
+                <van-radio name="superadmin">超管</van-radio>
+              </van-radio-group>
+            </template>
+          </van-field>
+          <van-cell v-if="userForm.id" title="启用">
+            <template #right-icon>
+              <van-switch v-model="userForm.active" size="22" />
+            </template>
+          </van-cell>
+        </van-cell-group>
+        <van-cell
+          v-if="userForm.id"
+          title="系统级权限"
+          :label="userForm.permissions.length ? `已选 ${userForm.permissions.length} 项` : '未配置'"
+          is-link
+          @click="openPermEditor"
+        />
+      </div>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showUser = false">取消</van-button>
         <van-button block round type="primary" :loading="userSaving" @click="saveUser">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 用户权限编辑 -->
+    <van-popup :show="showPerm" position="bottom" round :style="{ height: '88vh' }" @update:show="(v: boolean) => !v && (showPerm = false)">
+      <div class="popup-title">系统权限 · {{ userForm.name }}</div>
+      <div class="form-scroll">
+        <van-loading v-if="!permCatalog" class="pg-pad" vertical>加载目录中…</van-loading>
+        <PermEditor v-else v-model="userForm.permissions" :catalog="permCatalog.system" :templates="permTemplates" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showPerm = false">取消</van-button>
+        <van-button block round type="primary" :loading="permSaving" @click="savePerms">保存权限</van-button>
       </div>
     </van-popup>
   </div>
@@ -403,6 +526,7 @@ onMounted(() => {
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.form-scroll { overflow-y: auto; max-height: calc(85vh - 130px); padding-bottom: 10px; }
 .perm-row { background: #fff; border-radius: 10px; padding: 10px 12px; margin: 0 12px 8px; }
 .perm-key { font-family: monospace; font-size: 12px; color: #1989fa; margin-bottom: 4px; }
 .perm-desc { font-size: 12px; color: #646566; }

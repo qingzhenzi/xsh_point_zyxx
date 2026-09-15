@@ -59,7 +59,7 @@ async function loadSection(kind: Kind) {
       case "groups": groups.value = (await orgApi.listGroups(ctx.orgId, { page: 1, pageSize: 200, active: false })).list; break;
       case "schedules": schedules.value = (await orgApi.schedule.list(ctx.orgId, { page: 1, pageSize: 200, active: "false" })).list; break;
       case "requests": requests.value = (await orgApi.scheduleRequest.list(ctx.orgId, { page: 1, pageSize: 200, active: "false", status: "all" })).list; break;
-      case "tasks": tasks.value = (await orgApi.task.list(ctx.orgId, { page: 1, pageSize: 200, active: "false" })).list; break;
+      case "tasks": tasks.value = (await orgApi.scheduleTask.list(ctx.orgId, { page: 1, pageSize: 200, active: "false" })).list; break;
     }
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
@@ -102,7 +102,7 @@ async function restore(kind: Kind, id: string) {
     groups: () => orgApi.updateGroup(id, { active: true }),
     schedules: () => orgApi.schedule.archive(id, true),
     requests: () => orgApi.scheduleRequest.archive(id, true),
-    tasks: () => orgApi.task.archive(id, true),
+    tasks: () => orgApi.scheduleTask.archive(id, true),
   };
   try {
     await actions[kind]();

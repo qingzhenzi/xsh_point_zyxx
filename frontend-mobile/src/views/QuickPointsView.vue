@@ -2,8 +2,9 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, type OrgMember, type PointTemplate } from "@/api";
+import { orgApi, type OrgMember, type PointTemplate, type TimeSlot } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import FilesUpload from "@app/components/FilesUpload.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -104,14 +105,21 @@ async function loadTemplates() {
   if (!ctx.orgId) return;
   tplLoading.value = true;
   try {
-    const data = await orgApi.listTemplates(ctx.orgId, { page: 1, pageSize: 100, active: true });
-    templates.value = data.list;
+    const [t, s] = await Promise.all([
+      orgApi.listTemplates(ctx.orgId, { page: 1, pageSize: 100, active: true }),
+      orgApi.listTimeSlots(ctx.orgId, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as TimeSlot[] })),
+    ]);
+    templates.value = t.list;
+    slots.value = s.list;
   } catch {
     templates.value = [];
   } finally {
     tplLoading.value = false;
   }
 }
+
+const slots = ref<TimeSlot[]>([]);
+const slotId = ref("");
 
 onMounted(() => {
   loadMembers(true);
@@ -121,20 +129,25 @@ onMounted(() => {
 /* ---------- 提交 ---------- */
 const submitting = ref(false);
 const note = ref("");
+const files = ref<File[]>([]);
 
 async function doSubmit() {
   if (!pointValue.value || pointValue.value === 0) return;
   submitting.value = true;
   const results = await Promise.allSettled(
     pickedIds.value.map((mid) =>
-      orgApi.execPoint({
-        orgId: ctx.orgId!,
-        orgMemberId: mid,
-        point: pointValue.value!,
-        ...(tplId.value && { pointTemplateId: tplId.value }),
-        ...(note.value.trim() && { note: note.value.trim() }),
-        action: "add",
-      })
+      orgApi.execPoint(
+        {
+          orgId: ctx.orgId!,
+          orgMemberId: mid,
+          point: pointValue.value!,
+          ...(tplId.value && { pointTemplateId: tplId.value }),
+          ...(slotId.value && { timeSlotId: slotId.value }),
+          ...(note.value.trim() && { note: note.value.trim() }),
+          action: "add",
+        },
+        files.value.length ? files.value : undefined
+      )
     )
   );
   submitting.value = false;
@@ -147,6 +160,8 @@ async function doSubmit() {
     step.value = 0;
     pickedIds.value = [];
     note.value = "";
+    files.value = [];
+    slotId.value = "";
     customPoint.value = undefined;
     tplId.value = null;
   } else {
@@ -252,6 +267,16 @@ async function submit() {
 
       <van-field v-model="note" label="备注" placeholder="备注（选填，将记入流水）" class="note-field" />
 
+      <div class="form-sec">时段（选填）</div>
+      <div class="chips">
+        <span class="chip" :class="{ on: !slotId }" @click="slotId = ''">不指定</span>
+        <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: slotId === s.id }" @click="slotId = s.id">{{ s.name }}</span>
+        <span v-if="!slots.length" class="chip-empty">暂无可用时段</span>
+      </div>
+
+      <div class="form-sec">附件（选填）</div>
+      <FilesUpload v-model="files" />
+
       <div class="step-bar safe-bottom">
         <van-button round @click="step = 0">上一步</van-button>
         <van-button type="primary" round @click="step = 2">下一步</van-button>
@@ -298,6 +323,11 @@ async function submit() {
 .tpl-point.minus { color: #ee0a24; }
 .tpl-point-input { flex: none; width: 150px; padding: 4px 0; }
 .note-field { margin-top: 12px; border-radius: 10px; background: #fff; }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 0 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 6px; }
+.chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.chip-empty { font-size: 12px; color: #c8c9cc; }
 .confirm-card { padding: 16px; }
 .confirm-row { display: flex; gap: 12px; padding: 8px 0; font-size: 14px; color: #323233; align-items: baseline; }
 .confirm-row + .confirm-row { border-top: 1px dashed #f2f3f5; }

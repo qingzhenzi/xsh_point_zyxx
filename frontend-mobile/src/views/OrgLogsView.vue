@@ -1,10 +1,11 @@
 <script setup lang="ts">
-/** 组织积分流水（全组织）：多维度筛选 + 快照详情 + 归档/恢复（权限 org.point.log，对齐桌面 OrgPointLogs） */
+/** 组织积分流水（全组织）：多维度筛选 + 快照详情 + 附件预览下载 + 归档/恢复 + CSV 导出（权限 org.point.log，对齐桌面 OrgPointLogs） */
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type PointLog, type PointTemplate, type TimeSlot, type OrgMember } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import PointAttaches from "@app/components/PointAttaches.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -123,9 +124,32 @@ function onRefresh() {
 /* ---------- 详情 ---------- */
 const showDetail = ref(false);
 const detail = ref<PointLog | null>(null);
+const detailLoading = ref(false);
 function openDetail(l: PointLog) {
   detail.value = l;
   showDetail.value = true;
+  // 拉取详情补齐附件等字段
+  detailLoading.value = true;
+  orgApi
+    .getPointLog(l.id)
+    .then((d) => {
+      if (detail.value?.id === l.id) detail.value = d;
+    })
+    .catch(() => {
+      /* 保留列表数据 */
+    })
+    .finally(() => {
+      detailLoading.value = false;
+    });
+}
+
+/* ---------- CSV 导出（当前筛选） ---------- */
+function exportCsv() {
+  if (!ctx.orgId) return;
+  const a = document.createElement("a");
+  a.href = orgApi.exportPointLogsUrl(ctx.orgId, query());
+  a.click();
+  navigator.vibrate?.(10);
 }
 
 /* ---------- 归档/恢复 ---------- */
@@ -167,7 +191,11 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar title="积分流水" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="积分流水" left-arrow fixed placeholder @click-left="router.back()">
+      <template #right>
+        <van-icon name="description" size="18" @click="exportCsv" />
+      </template>
+    </van-nav-bar>
 
     <!-- 筛选区 -->
     <div class="filter-bar">
@@ -200,7 +228,10 @@ onMounted(async () => {
                 {{ l.orgMember?.name ?? l.snapshot?.memberName ?? "未知成员" }}
                 <van-tag v-if="!l.active" plain type="warning" class="arch-tag">已归档</van-tag>
               </div>
-              <div class="log-sub">{{ l.note || l.snapshot?.templateName || l.pointTemplate?.name || "积分变动" }}</div>
+              <div class="log-sub">
+                {{ l.note || l.snapshot?.templateName || l.pointTemplate?.name || "积分变动" }}
+                <span v-if="l.attachments?.length" class="att-count">📎{{ l.attachments.length }}</span>
+              </div>
             </div>
             <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
           </div>
@@ -255,6 +286,12 @@ onMounted(async () => {
           <van-cell v-if="detail.snapshot?.operator" title="操作人" :value="detail.snapshot.operator.name ?? '系统'" />
           <van-cell v-if="!detail.active" title="归档原因" :value="detail.archiveReason || '—'" />
         </van-cell-group>
+        <template v-if="detail.attachments?.length">
+          <div class="form-sec">附件（{{ detail.attachments.length }}）</div>
+          <van-cell-group inset>
+            <PointAttaches :attachments="detail.attachments" />
+          </van-cell-group>
+        </template>
         <div class="popup-foot safe-bottom">
           <van-button block round :type="detail.active ? 'danger' : 'success'" @click="toggleArchive(detail)">
             {{ detail.active ? "归档此流水" : "恢复此流水" }}
@@ -282,10 +319,12 @@ onMounted(async () => {
 .log-name { font-size: 15px; color: #323233; display: flex; align-items: center; gap: 6px; }
 .arch-tag { transform: scale(0.85); }
 .log-sub { font-size: 12px; color: #969799; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-sub .att-count { color: #1989fa; }
 .log-time { font-size: 11px; color: #c8c9cc; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
 .pick-list { max-height: 40vh; overflow-y: auto; padding-bottom: 12px; }
 .pick-item { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; font-size: 14px; color: #323233; }
 .pick-item:active { background: #f2f3f5; }

@@ -21,10 +21,78 @@ const q = ref("");
 /** 选中的操作环境（点击 actors 列表项后过滤日志） */
 const actorFilter = ref<AuditActorSummary | null>(null);
 
+const OPERATOR_TEXT: Record<string, string> = { user: "用户", system: "系统" };
+const SCOPE_TEXT: Record<string, string> = {
+  org: "组织",
+  orgUser: "组织成员",
+  point: "积分发放",
+  pointLog: "积分流水",
+  pointTemplate: "积分模板",
+  work: "工作模板",
+  timeSlot: "时段",
+  group: "组",
+  groupMember: "组成员",
+  schedule: "日程",
+  scheduleRequest: "日程申请",
+  task: "定时任务",
+  alert: "公告",
+  user: "用户管理",
+  systemCfg: "系统配置",
+};
+const ACTION_TEXT: Record<string, string> = {
+  create: "创建",
+  update: "修改",
+  archive: "归档",
+  restore: "恢复",
+  delete: "删除",
+  exec: "发放",
+  review: "审核",
+  submit: "提交申请",
+  run: "手动执行",
+  "system-run": "自动触发",
+  "password-reset": "重置密码",
+};
+
+/** 筛选：scope / operatorType / 日期范围 */
+const scope = ref("");
+const operatorType = ref("");
+const startDate = ref("");
+const endDate = ref("");
+const showCal = ref(false);
+const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
+const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function fmtDate(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function onCalConfirm(dates: [Date, Date]) {
+  startDate.value = fmtDate(dates[0]);
+  endDate.value = fmtDate(dates[1]);
+  showCal.value = false;
+  loadPage(true);
+}
+function clearDate() {
+  startDate.value = "";
+  endDate.value = "";
+  loadPage(true);
+}
+const scopeOptions = [
+  { text: "全部范围", value: "" },
+  ...Object.entries(SCOPE_TEXT).map(([value, text]) => ({ text, value })),
+];
+const operatorOptions = [
+  { text: "全部操作人", value: "" },
+  { text: "用户", value: "user" },
+  { text: "系统", value: "system" },
+];
+
 const listParams = () => ({
   orgId: ctx.orgId,
   q: q.value || undefined,
   ...(actorFilter.value && { operatorActorId: actorFilter.value.id }),
+  ...(scope.value && { scope: scope.value }),
+  ...(operatorType.value && { operatorType: operatorType.value }),
+  ...(startDate.value && { startDate: startDate.value }),
+  ...(endDate.value && { endDate: endDate.value }),
 });
 
 async function loadPage(reset = false) {
@@ -113,8 +181,6 @@ async function exportCsv() {
 
 onMounted(() => loadPage(true));
 
-const OPERATOR_TEXT: Record<string, string> = { user: "用户", system: "系统" };
-
 function fmt(iso: string) {
   const d = new Date(iso);
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -144,6 +210,17 @@ function fmt(iso: string) {
 
     <template v-if="mode === 'logs'">
       <van-search v-model="q" placeholder="搜索操作/对象/操作人" @update:model-value="onSearch" />
+      <van-dropdown-menu>
+        <van-dropdown-item v-model="scope" :options="scopeOptions" @change="() => loadPage(true)" />
+        <van-dropdown-item v-model="operatorType" :options="operatorOptions" @change="() => loadPage(true)" />
+        <van-dropdown-item :title="startDate ? `${startDate} ~ ${endDate || '今天'}` : '全部时间'">
+          <div class="date-panel">
+            <van-cell title="开始日期" :value="startDate || '不限'" is-link @click="showCal = true" />
+            <van-cell v-if="startDate" title="清除日期" is-link @click="clearDate" />
+            <div class="date-hint">选择起止日期后自动筛选</div>
+          </div>
+        </van-dropdown-item>
+      </van-dropdown-menu>
       <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
         <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
           <div v-for="a in items" :key="a.id" class="m-card audit-row">
@@ -152,7 +229,7 @@ function fmt(iso: string) {
               <span class="audit-operator">{{ a.operatorName ?? "—" }}</span>
               <span class="audit-time">{{ fmt(a.createdAt) }}</span>
             </div>
-            <div class="audit-action">{{ a.action }} · {{ a.scope }}</div>
+            <div class="audit-action">{{ ACTION_TEXT[a.action] ?? a.action }} · {{ SCOPE_TEXT[a.scope] ?? a.scope }}</div>
             <div v-if="a.targetLabel" class="audit-target">{{ a.targetLabel }}</div>
             <div v-if="a.operatorActor" class="audit-env">
               <template v-if="a.operatorActor.ip">{{ a.operatorActor.ip }}</template>
@@ -184,11 +261,16 @@ function fmt(iso: string) {
         <van-empty v-if="!actorsLoading && !actors.length" description="暂无操作环境记录" />
       </van-pull-refresh>
     </template>
+
+    <!-- 日期范围日历 -->
+    <van-calendar :show="showCal" type="range" :min-date="calMin" :max-date="calMax" allow-same-day title="选择操作时间范围" color="#1989fa" @confirm="onCalConfirm" @update:show="(v: boolean) => (showCal = v)" />
   </div>
 </template>
 
 <style scoped>
 .actor-filter { padding: 8px 12px 0; }
+.date-panel { padding: 4px 0 8px; }
+.date-hint { font-size: 11px; color: #c8c9cc; text-align: center; padding-top: 4px; }
 .audit-row { display: flex; flex-direction: column; gap: 5px; }
 .audit-head { display: flex; align-items: center; gap: 8px; }
 .audit-operator { font-size: 14px; font-weight: 600; color: #323233; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

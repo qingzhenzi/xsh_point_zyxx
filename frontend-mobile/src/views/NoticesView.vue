@@ -1,8 +1,9 @@
 <script setup lang="ts">
+/** 公告：组织公告（可发布，管理员可编辑/删除）+ 系统公告（只读，对齐桌面 OrgAlerts + AlertsView） */
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { showToast } from "vant";
-import { orgApi, type Alert } from "@/api";
+import { showConfirmDialog, showToast } from "vant";
+import { orgApi, alertApi, type Alert } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 
@@ -10,32 +11,12 @@ const router = useRouter();
 const ctx = useOrgCtx();
 const auth = useAuthStore();
 
-/** 管理入口：超管/管理员 或 组织所有者 */
+const tab = ref<"org" | "system">("org");
 const canManage = computed(
   () => auth.user?.prems === "superadmin" || auth.user?.prems === "admin" || (ctx.org && auth.user && ctx.org.ownerUserId === auth.user.id)
 );
 
-/* ---------- 发布公告 ---------- */
-const showPublish = ref(false);
-const content = ref("");
-const publishing = ref(false);
-async function publish() {
-  if (!content.value.trim()) return showToast("请输入公告内容");
-  publishing.value = true;
-  try {
-    await orgApi.createAlert(ctx.orgId!, content.value.trim());
-    navigator.vibrate?.(15);
-    showToast({ type: "success", message: "已发布" });
-    showPublish.value = false;
-    content.value = "";
-    loadPage(true);
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "发布失败");
-  } finally {
-    publishing.value = false;
-  }
-}
-
+/* ---------- 组织公告列表 ---------- */
 const items = ref<Alert[]>([]);
 const page = ref(1);
 const pageSize = 20;
@@ -67,8 +48,104 @@ async function loadPage(reset = false) {
 }
 
 function onRefresh() {
-  loadPage(true);
+  if (tab.value === "org") loadPage(true);
+  else loadSystem(true);
   navigator.vibrate?.(10);
+}
+
+/* ---------- 系统公告（只读） ---------- */
+const sysItems = ref<Alert[]>([]);
+const sysPage = ref(1);
+const sysTotal = ref(0);
+const sysLoading = ref(false);
+const sysFinished = ref(false);
+
+async function loadSystem(reset = false) {
+  if (reset) {
+    sysPage.value = 1;
+    sysFinished.value = false;
+  }
+  sysLoading.value = true;
+  try {
+    const d = await alertApi.list({ page: sysPage.value, pageSize });
+    sysTotal.value = d.total;
+    sysItems.value = reset ? d.list : [...sysItems.value, ...d.list];
+    if (sysItems.value.length >= d.total || d.list.length < pageSize) sysFinished.value = true;
+    else sysPage.value += 1;
+  } catch {
+    sysFinished.value = true;
+  } finally {
+    sysLoading.value = false;
+  }
+}
+
+/* ---------- 发布 / 编辑 ---------- */
+const showPublish = ref(false);
+const content = ref("");
+const publishing = ref(false);
+
+async function publish() {
+  if (!content.value.trim()) return showToast("请输入公告内容");
+  publishing.value = true;
+  try {
+    await orgApi.createAlert(ctx.orgId!, content.value.trim());
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已发布" });
+    showPublish.value = false;
+    content.value = "";
+    loadPage(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "发布失败");
+  } finally {
+    publishing.value = false;
+  }
+}
+
+const editing = ref<Alert | null>(null);
+const editContent = ref("");
+const editSaving = ref(false);
+
+function openEdit(a: Alert) {
+  editing.value = a;
+  editContent.value = a.content;
+}
+async function saveEdit() {
+  if (!editing.value) return;
+  if (!editContent.value.trim()) return showToast("请输入公告内容");
+  editSaving.value = true;
+  try {
+    await alertApi.update(editing.value.id, { content: editContent.value.trim() });
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已保存" });
+    editing.value = null;
+    loadPage(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    editSaving.value = false;
+  }
+}
+
+async function removeAlert(a: Alert) {
+  try {
+    await showConfirmDialog({ title: "删除公告", message: "删除后成员端不可见，确认删除？" });
+  } catch {
+    return;
+  }
+  try {
+    await alertApi.remove(a.id);
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已删除" });
+    loadPage(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "删除失败");
+  }
+}
+
+function onTabChange(name: string | number) {
+  tab.value = name as "org" | "system";
+  if (tab.value === "org") loadPage(true);
+  else loadSystem(true);
 }
 
 function fmt(iso: string) {
@@ -81,18 +158,41 @@ onMounted(() => loadPage(true));
 
 <template>
   <div>
-    <van-nav-bar title="组织公告" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="公告" left-arrow fixed placeholder @click-left="router.back()">
       <template #right>
-        <span v-if="canManage" class="nav-add" @click="showPublish = true">发布</span>
+        <span v-if="tab === 'org' && canManage" class="nav-add" @click="showPublish = true">发布</span>
       </template>
     </van-nav-bar>
-    <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
+    <van-tabs v-model:active="tab" @change="onTabChange">
+      <van-tab title="组织公告" name="org" />
+      <van-tab title="系统公告" name="system" />
+    </van-tabs>
+
+    <!-- 组织公告 -->
+    <van-pull-refresh v-if="tab === 'org'" v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <div v-for="a in items" :key="a.id" class="m-card notice-card">
           <div class="notice-content">{{ a.content }}</div>
-          <div class="notice-time">{{ fmt(a.createdAt) }}</div>
+          <div class="notice-foot">
+            <span class="notice-time">{{ fmt(a.createdAt) }}</span>
+            <span v-if="canManage" class="notice-ops">
+              <span class="op" @click="openEdit(a)">编辑</span>
+              <span class="op danger" @click="removeAlert(a)">删除</span>
+            </span>
+          </div>
         </div>
         <van-empty v-if="finished && !items.length" description="暂无公告" />
+      </van-list>
+    </van-pull-refresh>
+
+    <!-- 系统公告 -->
+    <van-pull-refresh v-else v-model="refreshing" @refresh="onRefresh">
+      <van-list v-model:loading="sysLoading" :finished="sysFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadSystem()">
+        <div v-for="a in sysItems" :key="a.id" class="m-card notice-card sys">
+          <div class="notice-content">{{ a.content }}</div>
+          <div class="notice-foot"><span class="notice-time">{{ fmt(a.createdAt) }}</span></div>
+        </div>
+        <van-empty v-if="sysFinished && !sysItems.length" description="暂无系统公告" />
       </van-list>
     </van-pull-refresh>
 
@@ -107,6 +207,18 @@ onMounted(() => loadPage(true));
         <van-button block round type="primary" :loading="publishing" @click="publish">发布</van-button>
       </div>
     </van-popup>
+
+    <!-- 编辑公告 -->
+    <van-popup :show="!!editing" position="bottom" round @update:show="(v: boolean) => !v && (editing = null)">
+      <div class="popup-title">编辑公告</div>
+      <van-cell-group inset>
+        <van-field v-model="editContent" type="textarea" rows="4" autosize maxlength="500" show-word-limit />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="editing = null">取消</van-button>
+        <van-button block round type="primary" :loading="editSaving" @click="saveEdit">保存</van-button>
+      </div>
+    </van-popup>
   </div>
 </template>
 
@@ -115,16 +227,17 @@ onMounted(() => loadPage(true));
 .notice-card {
   white-space: pre-wrap;
 }
+.notice-card.sys { border-left: 3px solid #1989fa; }
 .notice-content {
   font-size: 14px;
   color: #323233;
   line-height: 1.6;
 }
-.notice-time {
-  margin-top: 8px;
-  font-size: 12px;
-  color: #c8c9cc;
-}
+.notice-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+.notice-time { font-size: 12px; color: #c8c9cc; }
+.notice-ops { display: flex; gap: 14px; }
+.op { font-size: 12px; color: #1989fa; }
+.op.danger { color: #ee0a24; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
 </style>
