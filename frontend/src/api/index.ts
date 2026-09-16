@@ -59,6 +59,44 @@ export interface PublicMemberRankData {
   list: PublicMemberRankItem[];
 }
 
+/** 公示页筛选分类目录 */
+export interface PublicCategories {
+  groups: { id: string; name: string }[];
+  works: { id: string; name: string }[];
+  templates: { id: string; name: string }[];
+  slots: { id: string; name: string }[];
+}
+
+/** 公示页单人详情（高级查询） */
+export interface PublicMemberDetail {
+  member: { name: string; description: string | null; active: boolean; balance: number; rank: number; totalActive: number; rangeNet: number };
+  total: number;
+  page: number;
+  pageSize: number;
+  list: { point: number; active: boolean; createdAt: string; note: string | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[];
+}
+
+/** 系统设置项视图 */
+export interface SystemSettingItem {
+  key: string;
+  label: string;
+  type: "string" | "password" | "number" | "bool" | "info" | "orglist";
+  description: string;
+  group: "mail" | "site" | "security";
+  value: string;
+  hasValue: boolean;
+  source: "db" | "env" | "unset";
+}
+
+/** 首页公开组织（免登录接口） */
+export interface PublicOrgItem {
+  id: string;
+  name: string;
+  description: string | null;
+  publicStats: boolean;
+  memberCount: number;
+}
+
 export interface PublicOrgStatsData {
   org: { name: string; description: string | null; createdAt: string };
   stats: {
@@ -624,19 +662,27 @@ export const orgApi = {
   /** 公示页：成员积分榜（免登录，分页）；sort=rangeNet 范围净分 / balance 累计余额 */
   publicMemberRank: (
     orgId: string,
-    params?: { page?: number; pageSize?: number; sort?: "rangeNet" | "balance"; startDate?: string; endDate?: string }
+    params?: {
+      page?: number;
+      pageSize?: number;
+      sort?: "rangeNet" | "balance";
+      startDate?: string;
+      endDate?: string;
+      q?: string;
+      groupId?: string;
+      workId?: string;
+      template?: string;
+      slot?: string;
+    }
   ) => request<PublicMemberRankData>({ method: "GET", url: `/org/public/${orgId}/members`, params }),
+  /** 公示页：筛选分类目录（分组/工作/模板/时段，免登录） */
+  publicCategories: (orgId: string) => request<PublicCategories>({ method: "GET", url: `/org/public/${orgId}/categories` }),
   /** 公示页：成员详细流水（免登录，仅当组织开启 publicStats） */
   publicMemberLogs: (
     orgId: string,
     orgMemberId: string,
-    params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }
-  ) =>
-    request<PublicMemberLogsData>({
-      method: "GET",
-      url: `/org/public/${orgId}/member/${orgMemberId}`,
-      params,
-    }),
+    params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string; template?: string; slot?: string }
+  ) => request<PublicMemberDetail>({ method: "GET", url: `/org/public/${orgId}/member/${orgMemberId}`, params }),
 
   // ---- 组织公告（GET 仅登录即可读启用中的，POST owner/superadmin） ----
   listAlerts: (orgId: string, params?: { page?: number; pageSize?: number }) =>
@@ -1253,6 +1299,14 @@ export const systemApi = {
       url: "/system/cfg",
       data: { key, value },
     }),
+  /** 系统设置（表单化，仅 superadmin）：读视图 / 批量保存 / 测试邮件 */
+  getSettings: () => request<{ items: SystemSettingItem[] }>({ method: "GET", url: "/system/settings" }),
+  setSettings: (values: Record<string, string>) =>
+    request<{ changed: string[] }>({ method: "PUT", url: "/system/settings", data: { values } }),
+  testMail: (to?: string) =>
+    request<{ dev: boolean; message: string }>({ method: "POST", url: "/system/settings", data: to ? { to } : {} }),
+  /** 首页公开组织列表（免登录，登录页可拉取） */
+  publicOrgs: () => request<{ list: PublicOrgItem[] }>({ method: "GET", url: "/public/orgs" }),
 };
 
 // ===== 审计日志 =====

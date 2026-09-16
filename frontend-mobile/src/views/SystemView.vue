@@ -354,6 +354,91 @@ function onTabChange() {
   else if (tab.value === 3) loadUsers(true);
   else if (tab.value === 4) loadPerms();
   else if (tab.value === 5) loadExportOrgs();
+  else if (tab.value === 6) {
+    loadSettings();
+    loadExportOrgs();
+  }
+}
+
+/* ---------- 系统设置（表单化） ---------- */
+interface SettingItem {
+  key: string;
+  label: string;
+  type: "string" | "password" | "number" | "bool" | "info";
+  description: string;
+  group: "mail" | "site" | "security";
+  value: string;
+  hasValue: boolean;
+  source: "db" | "env" | "unset";
+}
+const settingItems = ref<SettingItem[]>([]);
+const settingForm = ref<Record<string, string>>({});
+const settingSaving = ref(false);
+const testMailTo = ref("");
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全" };
+
+async function loadSettings() {
+  try {
+    const d = await systemApi.getSettings();
+    settingItems.value = d.items;
+    const f: Record<string, string> = {};
+    for (const it of d.items) f[it.key] = it.type === "password" ? "" : it.value;
+    settingForm.value = f;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+  }
+}
+
+async function saveSettings() {
+  const values: Record<string, string> = {};
+  for (const it of settingItems.value) {
+    if (it.type === "info") continue;
+    const v = (settingForm.value[it.key] ?? "").trim();
+    if (it.type === "password" && v === "") continue;
+    values[it.key] = it.type === "bool" ? (v === "1" ? "1" : "0") : v;
+  }
+  settingSaving.value = true;
+  try {
+    await systemApi.setSettings(values);
+    showToast({ type: "success", message: "设置已保存" });
+    await loadSettings();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    settingSaving.value = false;
+  }
+}
+
+async function sendTestMail() {
+  try {
+    const r = await systemApi.testMail(testMailTo.value.trim() || undefined);
+    showToast(r.dev ? r.message : { type: "success", message: r.message });
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "发送失败");
+  }
+}
+
+/* 首页公开组织多选（chips 弹层） */
+const showOrgPicker = ref(false);
+const orgPickDraft = ref<string[]>([]);
+const pickedOrgCount = computed(() => (settingForm.value.public_org_ids || "").split(",").filter(Boolean).length);
+const pickedOrgNames = computed(() =>
+  (settingForm.value.public_org_ids || "")
+    .split(",")
+    .filter(Boolean)
+    .map((id) => exOrgs.value.find((o) => o.id === id)?.name ?? "?")
+);
+function openOrgPicker() {
+  orgPickDraft.value = (settingForm.value.public_org_ids || "").split(",").filter(Boolean);
+  if (!exOrgs.value.length) loadExportOrgs();
+  showOrgPicker.value = true;
+}
+function toggleOrgPick(id: string) {
+  orgPickDraft.value = orgPickDraft.value.includes(id) ? orgPickDraft.value.filter((x) => x !== id) : [...orgPickDraft.value, id];
+}
+function confirmOrgPick() {
+  settingForm.value.public_org_ids = orgPickDraft.value.join(",");
+  showOrgPicker.value = false;
 }
 
 onMounted(() => {
@@ -531,7 +616,75 @@ onMounted(() => {
           <div class="ex-hint" style="margin-top: 8px">导出行为会记录审计日志；系统用户导出不含密码。</div>
         </div>
       </van-tab>
+      <van-tab title="设置">
+        <div class="set-tip">设置优先存数据库，未设置时回退 .env 环境变量；密码留空 = 不修改</div>
+        <template v-for="g in ['site', 'mail', 'security']" :key="g">
+          <div class="sec-title">{{ GROUP_LABELS[g] }}</div>
+          <div class="set-group">
+            <template v-for="it in settingItems.filter((x) => x.group === g)" :key="it.key">
+              <!-- 只读 -->
+              <van-cell v-if="it.type === 'info'" :title="it.label" :label="it.value + '；' + it.description" />
+              <!-- 开关 -->
+              <van-cell v-else-if="it.type === 'bool'" center :title="it.label">
+                <template #label>{{ it.description }}</template>
+                <template #value>
+                  <van-switch :model-value="(settingForm[it.key] ?? it.value) === '1'" size="20px" @update:model-value="(v: unknown) => (settingForm[it.key] = v ? '1' : '0')" />
+                </template>
+              </van-cell>
+              <!-- 密码 -->
+              <van-field
+                v-else-if="it.type === 'password'"
+                v-model="settingForm[it.key]"
+                type="password"
+                :label="it.label"
+                :placeholder="it.hasValue ? '已配置，留空不修改' : '未配置'"
+              />
+              <!-- 首页公开组织多选 -->
+              <van-cell v-else-if="it.type === 'orglist'" is-link center :title="it.label" @click="openOrgPicker">
+                <template #label>{{ it.description }}</template>
+                <template #value>
+                  <span v-if="pickedOrgCount" class="org-picked">{{ pickedOrgNames.join("、") }}</span>
+                  <span v-else class="org-none">未选择</span>
+                </template>
+              </van-cell>
+              <!-- 文本/数字 -->
+              <van-field
+                v-else
+                v-model="settingForm[it.key]"
+                :label="it.label"
+                :placeholder="it.source === 'env' ? `环境变量：${it.value}` : it.description"
+                clearable
+              />
+            </template>
+            <van-field v-if="g === 'mail'" v-model="testMailTo" label="测试邮件" placeholder="收件邮箱（留空发给自己）" clearable>
+              <template #button>
+                <van-button size="small" plain round @click="sendTestMail">发送</van-button>
+              </template>
+            </van-field>
+          </div>
+        </template>
+        <div class="pg-pad" style="padding-bottom: 76px">
+          <van-button type="primary" round block :loading="settingSaving" @click="saveSettings">保存设置</van-button>
+        </div>
+      </van-tab>
     </van-tabs>
+
+    <!-- 首页公开组织选择弹层 -->
+    <van-popup :show="showOrgPicker" position="bottom" round :style="{ height: '60vh' }" @update:show="(v: boolean) => !v && (showOrgPicker = false)">
+      <div class="popup-title">选择首页公开组织（可多选）</div>
+      <div class="org-pick-body">
+        <div class="pf-chips">
+          <span v-for="o in exOrgs" :key="o.id" class="chip" :class="{ on: orgPickDraft.includes(o.id) }" @click="toggleOrgPick(o.id)">{{ o.name }}</span>
+        </div>
+        <van-empty v-if="!exOrgs.length" description="暂无组织" />
+      </div>
+      <div class="filter-actions">
+        <van-button round block plain @click="orgPickDraft = []">清空</van-button>
+        <van-button round block type="primary" @click="confirmOrgPick">确定</van-button>
+      </div>
+    </van-popup>
+
+    <!-- KV 弹层 -->
 
     <van-floating-bubble v-if="tab === 2" axis="y" icon="plus" @click="openAlert()" />
 
@@ -625,6 +778,11 @@ onMounted(() => {
 .ex-org { margin-top: 10px; }
 .ex-label { font-size: 12px; color: #969799; padding: 0 16px 4px; }
 .ex-hint { font-size: 12px; color: #969799; padding: 4px 16px 0; }
+.set-tip { font-size: 12px; color: #969799; padding: 4px 16px 0; }
+.set-group { background: #fff; border-radius: 8px; margin: 0 12px 4px; overflow: hidden; }
+.org-picked { font-size: 12px; color: #1989fa; max-width: 180px; display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-none { font-size: 12px; color: #c8c9cc; }
+.org-pick-body { padding: 4px 16px 8px; overflow-y: auto; max-height: calc(60vh - 130px); }
 .ex-arch { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; }
 .kv-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 12px; }
 .kv { background: #fff; border-radius: 10px; padding: 10px 6px; text-align: center; }

@@ -1,15 +1,18 @@
 import { createChallenge, verifySolution, sha } from "altcha/lib";
+import { getSetting } from "@/lib/settings";
 
 const ALGORITHM = "SHA-256";
 const COST = 1; // altcha 默认：难度由 keyPrefix("00") 控制，cost 保持 1
 
-export function getAltchaHmacKey(): string {
-  return process.env.ALTCHA_HMAC_KEY || "";
+/** 人机验证密钥：优先系统设置（数据库），回退环境变量 */
+export async function getAltchaHmacKey(): Promise<string> {
+  const fromDb = await getSetting("altcha_hmac_key");
+  return fromDb || process.env.ALTCHA_HMAC_KEY || "";
 }
 
 /** 创建 challenge（供前端 altcha-widget 通过 challengeurl 获取） */
 export async function createAltchaChallenge() {
-  const hmacKey = getAltchaHmacKey();
+  const hmacKey = await getAltchaHmacKey();
   if (!hmacKey) return null;
 
   return createChallenge({
@@ -25,7 +28,7 @@ export async function createAltchaChallenge() {
  * 开发环境未设置 ALTCHA_HMAC_KEY 时跳过校验（仅打印警告）。
  */
 export async function verifyAltcha(payloadRaw: string | null | undefined): Promise<boolean> {
-  const hmacKey = getAltchaHmacKey();
+  const hmacKey = await getAltchaHmacKey();
 
   if (!payloadRaw) {
     if (!hmacKey) {

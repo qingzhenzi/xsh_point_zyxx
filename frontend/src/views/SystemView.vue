@@ -171,11 +171,74 @@ async function saveRow(target: "config" | "cfg", row: CfgRow, index: number) {
   }
 }
 
+/* ---------- 系统设置（表单化） ---------- */
+interface SettingItem {
+  key: string;
+  label: string;
+  type: "string" | "password" | "number" | "bool" | "info";
+  description: string;
+  group: "mail" | "site" | "security";
+  value: string;
+  hasValue: boolean;
+  source: "db" | "env" | "unset";
+}
+const settingItems = ref<SettingItem[]>([]);
+const settingForm = reactive<Record<string, string>>({});
+const settingSaving = ref(false);
+const testMailTo = ref("");
+const testMailSending = ref(false);
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全" };
+
+async function loadSettings() {
+  const d = await systemApi.getSettings();
+  settingItems.value = d.items;
+  for (const it of d.items) settingForm[it.key] = it.type === "password" ? "" : it.value;
+}
+
+/** public_org_ids 的多选绑定（逗号串 ↔ 数组） */
+const publicOrgIdsSelected = computed<string[]>({
+  get: () => (settingForm.public_org_ids || "").split(",").filter(Boolean),
+  set: (v) => (settingForm.public_org_ids = v.join(",")),
+});
+
+async function saveSettings() {
+  const values: Record<string, string> = {};
+  for (const it of settingItems.value) {
+    if (it.type === "info") continue;
+    const v = (settingForm[it.key] ?? "").trim();
+    if (it.type === "password" && v === "") continue; // 空密码 = 不修改
+    values[it.key] = it.type === "bool" ? (v === "1" ? "1" : "0") : v;
+  }
+  settingSaving.value = true;
+  try {
+    await systemApi.setSettings(values);
+    ElMessage.success("设置已保存");
+    await loadSettings();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    settingSaving.value = false;
+  }
+}
+
+async function sendTestMail() {
+  testMailSending.value = true;
+  try {
+    const r = await systemApi.testMail(testMailTo.value.trim() || undefined);
+    ElMessage[r.dev ? "warning" : "success"](r.message);
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "发送失败");
+  } finally {
+    testMailSending.value = false;
+  }
+}
+
 onMounted(() => {
   loadCfg();
   if (auth.isSuperadmin) {
     loadConfig();
     loadExportOrgs();
+    loadSettings().catch(() => {});
   }
 });
 </script>
@@ -333,6 +396,72 @@ onMounted(() => {
             </el-form-item>
           </el-form>
         </el-tab-pane>
+        <!-- 系统设置 -->
+        <el-tab-pane v-if="auth.isSuperadmin" name="settings">
+          <template #label>
+            <span class="tab-label"><el-icon><Lock /></el-icon> 系统设置</span>
+          </template>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="设置项优先存数据库，未设置时回退 .env 环境变量。密码类留空 = 不修改。"
+            style="margin-bottom: 16px"
+          />
+          <template v-for="g in ['site', 'mail', 'security']" :key="g">
+            <div class="set-group">{{ GROUP_LABELS[g] }}</div>
+            <el-form label-width="150px" style="max-width: 760px">
+              <template v-for="it in settingItems.filter((x) => x.group === g)" :key="it.key">
+                <!-- 只读项 -->
+                <el-form-item v-if="it.type === 'info'" :label="it.label">
+                  <el-input :model-value="it.value" disabled />
+                  <div class="set-desc">{{ it.description }}</div>
+                </el-form-item>
+                <!-- 布尔开关 -->
+                <el-form-item v-else-if="it.type === 'bool'" :label="it.label">
+                  <el-switch
+                    :model-value="(settingForm[it.key] ?? it.value) === '1'"
+                    active-text="开启"
+                    inactive-text="关闭"
+                    @update:model-value="(v: unknown) => (settingForm[it.key] = v ? '1' : '0')"
+                  />
+                  <div class="set-desc">{{ it.description }}</div>
+                </el-form-item>
+                <!-- 公开组织多选 -->
+                <el-form-item v-else-if="it.type === 'orglist'" :label="it.label">
+                  <el-select v-model="publicOrgIdsSelected" multiple filterable placeholder="选择要展示的公开组织（可多个）" style="width: 100%">
+                    <el-option v-for="o in exportOrgs" :key="o.id" :value="o.id" :label="o.name" />
+                  </el-select>
+                  <div class="set-desc">{{ it.description }}（当前 {{ publicOrgIdsSelected.length }} 个）</div>
+                </el-form-item>
+                <!-- 密码 -->
+                <el-form-item v-else-if="it.type === 'password'" :label="it.label">
+                  <el-input
+                    v-model="settingForm[it.key]"
+                    type="password"
+                    show-password
+                    :placeholder="it.hasValue ? '已配置（留空不修改）' : '未配置'"
+                  />
+                  <div class="set-desc">{{ it.description }}</div>
+                </el-form-item>
+                <!-- 文本/数字 -->
+                <el-form-item v-else :label="it.label">
+                  <el-input v-model="settingForm[it.key]" :placeholder="it.source === 'env' ? `环境变量已配置：${it.value}（清空保存 = 回退环境变量）` : it.description" clearable />
+                  <div class="set-desc">{{ it.description }}{{ it.source === 'db' ? '（当前来自数据库设置）' : it.source === 'env' ? '（当前来自环境变量）' : '（未配置）' }}</div>
+                </el-form-item>
+              </template>
+              <el-form-item v-if="g === 'mail'" label="测试邮件">
+                <div class="mail-test">
+                  <el-input v-model="testMailTo" placeholder="收件邮箱（留空发给自己）" clearable />
+                  <el-button :loading="testMailSending" @click="sendTestMail">发送测试邮件</el-button>
+                </div>
+              </el-form-item>
+            </el-form>
+          </template>
+          <div class="set-save">
+            <el-button type="primary" :loading="settingSaving" @click="saveSettings">保存设置</el-button>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -348,5 +477,23 @@ onMounted(() => {
   margin-left: 10px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+.set-group {
+  font-weight: 600;
+  margin: 8px 0 12px;
+}
+.set-desc {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 2px;
+}
+.mail-test {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+}
+.set-save {
+  margin: 8px 0 16px 150px;
 }
 </style>

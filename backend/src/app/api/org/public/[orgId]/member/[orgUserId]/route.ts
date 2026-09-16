@@ -6,6 +6,7 @@ import { ok, fail, handleError } from "@/lib/response";
  * 公示页成员详细流水（免登录）：
  * 仅当组织开启 publicStats 时可用；仅返回展示字段（时间/变动/模板/时段/状态/备注），
  * 不暴露操作人、内部 id 与附件。
+ * 高级查询：startDate/endDate 时间段；template/slot 模板/时段名筛选；返回余额与全组织排名。
  */
 export async function GET(
   req: Request,
@@ -32,13 +33,35 @@ export async function GET(
     if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
     if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
 
+    const template = (searchParams.get("template") || "").trim();
+    const slot = (searchParams.get("slot") || "").trim();
+
     // URL 参数名保持 orgUserId（历史路径），PointLog 外键字段为 orgMemberId
-    const where = { orgMemberId: orgUserId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
+    const logWhere: Record<string, unknown> = { orgMemberId: orgUserId, active: true };
+    if (Object.keys(createdAt).length) logWhere.createdAt = createdAt;
+    if (template) logWhere.pointTemplate = { name: template };
+    if (slot) logWhere.timeSlot = { name: slot };
+
+    // 排名与汇总（全部 active 流水口径）
+    const [rankAgg, netAgg] = await Promise.all([
+      prisma.point.findMany({
+        where: { orgId },
+        orderBy: [{ point: "desc" }, { orgMemberId: "asc" }],
+        select: { orgMemberId: true, point: true },
+      }),
+      prisma.pointLog.groupBy({
+        by: ["orgMemberId"],
+        where: { orgId, orgMemberId: orgUserId, active: true },
+        _sum: { point: true },
+      }),
+    ]);
+    const rank = rankAgg.findIndex((r) => r.orgMemberId === orgUserId) + 1;
+    const totalActive = rankAgg.length;
 
     const [total, list] = await Promise.all([
-      prisma.pointLog.count({ where }),
+      prisma.pointLog.count({ where: logWhere }),
       prisma.pointLog.findMany({
-        where,
+        where: logWhere,
         orderBy: { createdAt: "desc" },
         skip,
         take,
@@ -60,6 +83,9 @@ export async function GET(
         description: member.description,
         active: member.active,
         balance: member.point?.point ?? 0,
+        rank,
+        totalActive,
+        rangeNet: netAgg[0]?._sum.point ?? 0,
       },
       total,
       page,

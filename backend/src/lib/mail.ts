@@ -1,9 +1,11 @@
 import nodemailer from "nodemailer";
+import { getSettingsMap } from "@/lib/settings";
 
 type MailResult = { dev: boolean; previewUrl?: string };
 
 /**
- * 发送邮件。未配置 SMTP_HOST 时进入开发模式：内容打印到控制台。
+ * 发送邮件。SMTP 配置优先读系统设置（Config 表），回退环境变量；
+ * 两者都未配置 SMTP_HOST 时进入开发模式：内容打印到控制台。
  */
 export async function sendMail(
   to: string,
@@ -11,8 +13,9 @@ export async function sendMail(
   text: string,
   html?: string
 ): Promise<MailResult> {
-  const host = process.env.SMTP_HOST;
-  const from = process.env.SMTP_FROM || "no-reply@example.com";
+  const s = await getSettingsMap();
+  const host = s.smtp_host;
+  const from = s.mail_from || "no-reply@example.com";
 
   if (!host) {
     console.log(
@@ -23,15 +26,12 @@ export async function sendMail(
     return { dev: true };
   }
 
-  const port = Number(process.env.SMTP_PORT) || 587;
+  const port = Number(s.smtp_port) || 587;
   const transporter = nodemailer.createTransport({
     host,
     port,
     secure: port === 465,
-    auth:
-      process.env.SMTP_USER && process.env.SMTP_PASS
-        ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
-        : undefined,
+    auth: s.smtp_user && s.smtp_pass ? { user: s.smtp_user, pass: s.smtp_pass } : undefined,
   });
 
   await transporter.sendMail({ from, to, subject, text, html });

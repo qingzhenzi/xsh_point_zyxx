@@ -72,8 +72,9 @@ export function maskIp(ip: string): string {
  */
 export async function resolveIpView(isSuperadmin: boolean): Promise<(ip: string | null) => string | null> {
   if (isSuperadmin) return (ip) => ip;
-  const cfg = await prisma.config.findUnique({ where: { key: "audit_ip_mask_org" }, select: { value: true } });
-  if (cfg?.value !== "1") return (ip) => ip;
+  const { getSetting } = await import("@/lib/settings");
+  const cfg = await getSetting("audit_ip_mask_org");
+  if (cfg !== "1") return (ip) => ip;
   return (ip) => (ip ? maskIp(ip) : null);
 }
 

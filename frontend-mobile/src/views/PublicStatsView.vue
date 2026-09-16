@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /** 组织公示页（免登录）：概览统计 + 快捷时间范围（全部/今天/昨天/近7天/上周/上个月/自定义）+ 模板/时段榜 + 成员积分榜（跟随所选时期）+ 成员流水查看 */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { showToast } from "vant";
-import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem } from "@/api";
+import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories } from "@/api";
 import RangeChips from "@app/components/RangeChips.vue";
 
 const route = useRoute();
@@ -49,7 +49,14 @@ async function loadRank(reset = false) {
   }
   rankLoading.value = true;
   try {
-    const d = await orgApi.publicMemberRank(orgId, { page: rankPage.value, pageSize: 20, sort: sortBy.value, ...rangeParams() });
+    const d = await orgApi.publicMemberRank(orgId, {
+      page: rankPage.value,
+      pageSize: 20,
+      sort: sortBy.value,
+      ...rangeParams(),
+      ...(q.value.trim() && { q: q.value.trim() }),
+      ...filter.value,
+    });
     rank.value = reset ? d.list : [...rank.value, ...d.list];
     if (rank.value.length >= d.total || d.list.length < 20) rankFinished.value = true;
     else rankPage.value += 1;
@@ -65,6 +72,43 @@ function switchSort(v: "rangeNet" | "balance") {
   loadRank(true);
 }
 
+/* ---------- 高级查询：姓名搜索 + 分类筛选（分组/工作/模板/时段） ---------- */
+const q = ref("");
+let qTimer: ReturnType<typeof setTimeout> | null = null;
+watch(q, () => {
+  if (qTimer) clearTimeout(qTimer);
+  qTimer = setTimeout(() => loadRank(true), 400);
+});
+
+const cats = ref<PublicCategories | null>(null);
+const filter = ref({ groupId: "", workId: "", template: "", slot: "" });
+const showFilter = ref(false);
+const activeFilterCount = computed(() => Object.values(filter.value).filter(Boolean).length);
+const activeFilterNames = computed(() => {
+  const f = filter.value;
+  const names: string[] = [];
+  if (f.groupId) names.push(`组：${cats.value?.groups.find((g) => g.id === f.groupId)?.name ?? "?"}`);
+  if (f.workId) names.push(`工作：${cats.value?.works.find((w) => w.id === f.workId)?.name ?? "?"}`);
+  if (f.template) names.push(`模板：${f.template}`);
+  if (f.slot) names.push(`时段：${f.slot}`);
+  return names;
+});
+function clearFilterKey(k: keyof typeof filter.value) {
+  filter.value = { ...filter.value, [k]: "" };
+  loadRank(true);
+}
+function clearAllFilters() {
+  filter.value = { groupId: "", workId: "", template: "", slot: "" };
+  loadRank(true);
+}
+async function loadCats() {
+  try {
+    cats.value = await orgApi.publicCategories(orgId);
+  } catch {
+    cats.value = null; // 未开启公示或无分类，隐藏筛选入口
+  }
+}
+
 /* ---------- 趋势 / 榜单（趋势为全期累计；榜单跟随日期筛选） ---------- */
 const trend = computed(() => data.value?.trend ?? []);
 const trendMax = computed(() => Math.max(1, ...trend.value.map((t) => Math.abs(t.delta))));
@@ -76,16 +120,37 @@ const slotRank = computed(() => (data.value?.slotRank ?? []).slice(0, 8));
 const TPL_MAX = computed(() => Math.max(1, ...tplRank.value.map((t) => Math.max(t.earned, t.spent))));
 const SLOT_MAX = computed(() => Math.max(1, ...slotRank.value.map((s) => Math.abs(s.points))));
 
-/* ---------- 成员流水弹层 ---------- */
+/* ---------- 成员流水弹层（高级查询：时间段 + 模板/时段筛选 + 排名） ---------- */
 const showLogs = ref(false);
 const logsMember = ref<{ id: string; name: string; balance: number } | null>(null);
-const logs = ref<{ point: number; createdAt: string; note: string | null; templateName: string | null; slotName: string | null }[]>([]);
+const logsMeta = ref<{ rank: number; totalActive: number; rangeNet: number } | null>(null);
+const logs = ref<{ point: number; createdAt: string; note: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[]>([]);
 const logsPage = ref(1);
 const logsLoading = ref(false);
 const logsFinished = ref(false);
+const logsStart = ref("");
+const logsEnd = ref("");
+const logsTemplate = ref("");
+const logsSlot = ref("");
+
+function onLogsRange({ start, end }: { start: string; end: string }) {
+  logsStart.value = start;
+  logsEnd.value = end;
+  loadLogs(true);
+}
+function setLogsFilter(k: "template" | "slot", v: string) {
+  if (k === "template") logsTemplate.value = v;
+  else logsSlot.value = v;
+  loadLogs(true);
+}
 
 async function openLogs(m: PublicMemberRankItem) {
   logsMember.value = { id: m.id, name: m.name, balance: m.balance };
+  logsMeta.value = null;
+  logsStart.value = "";
+  logsEnd.value = "";
+  logsTemplate.value = "";
+  logsSlot.value = "";
   logs.value = [];
   showLogs.value = true;
   loadLogs(true);
@@ -99,7 +164,15 @@ async function loadLogs(reset = false) {
   }
   logsLoading.value = true;
   try {
-    const d = await orgApi.publicMemberLogs(orgId, logsMember.value.id, { page: logsPage.value, pageSize: 20 });
+    const d = await orgApi.publicMemberLogs(orgId, logsMember.value.id, {
+      page: logsPage.value,
+      pageSize: 20,
+      ...(logsStart.value && { startDate: logsStart.value }),
+      ...(logsEnd.value && { endDate: logsEnd.value }),
+      ...(logsTemplate.value && { template: logsTemplate.value }),
+      ...(logsSlot.value && { slot: logsSlot.value }),
+    });
+    logsMeta.value = { rank: d.member.rank, totalActive: d.member.totalActive, rangeNet: d.member.rangeNet };
     logs.value = reset ? d.list : [...logs.value, ...d.list];
     if (logs.value.length >= d.total || d.list.length < 20) logsFinished.value = true;
     else logsPage.value += 1;
@@ -113,6 +186,7 @@ async function loadLogs(reset = false) {
 onMounted(() => {
   load();
   loadRank(true);
+  loadCats();
 });
 </script>
 
@@ -187,6 +261,18 @@ onMounted(() => {
         </div>
       </div>
 
+      <!-- 搜索 + 分类筛选 -->
+      <div class="adv-bar">
+        <van-search v-model="q" class="adv-search" placeholder="搜索成员姓名" shape="round" />
+        <div v-if="cats && (cats.groups.length || cats.works.length || cats.templates.length || cats.slots.length)" class="adv-chips">
+          <span class="chip" :class="{ on: activeFilterCount }" @click="showFilter = true">
+            分类筛选{{ activeFilterCount ? ` · ${activeFilterCount}` : "" }}
+          </span>
+          <span v-for="n in activeFilterNames" :key="n" class="chip on">{{ n }}</span>
+          <span v-if="activeFilterCount" class="chip clear" @click="clearAllFilters">清除</span>
+        </div>
+      </div>
+
       <!-- 排行 -->
       <div class="rank-head">
         <span class="rank-title">成员排行<span v-if="hasRange" class="rank-period">{{ startDate }}~{{ endDate }} 净分</span></span>
@@ -213,9 +299,29 @@ onMounted(() => {
 
     <van-empty v-else description="组织不存在或未开启公示" />
 
-    <!-- 成员流水 -->
-    <van-popup :show="showLogs" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
+    <!-- 成员流水（高级查询：时间段 + 模板/时段） -->
+    <van-popup :show="showLogs" position="bottom" round :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
       <div class="popup-title">{{ logsMember?.name }} 的积分流水（余额 {{ logsMember?.balance }}）</div>
+      <div v-if="logsMeta" class="popup-meta">
+        排名 {{ logsMeta.rank }}/{{ logsMeta.totalActive }} · 全部净 {{ logsMeta.rangeNet > 0 ? "+" : "" }}{{ logsMeta.rangeNet }}
+      </div>
+      <RangeChips v-model:start="logsStart" v-model:end="logsEnd" title="流水时间" @change="onLogsRange" />
+      <div v-if="cats" class="popup-filters">
+        <template v-if="cats.templates.length">
+          <div class="pf-label">模板</div>
+          <div class="pf-chips">
+            <span class="chip" :class="{ on: !logsTemplate }" @click="setLogsFilter('template', '')">全部</span>
+            <span v-for="t in cats.templates.slice(0, 12)" :key="t.id" class="chip" :class="{ on: logsTemplate === t.name }" @click="setLogsFilter('template', t.name)">{{ t.name }}</span>
+          </div>
+        </template>
+        <template v-if="cats.slots.length">
+          <div class="pf-label">时段</div>
+          <div class="pf-chips">
+            <span class="chip" :class="{ on: !logsSlot }" @click="setLogsFilter('slot', '')">全部</span>
+            <span v-for="s in cats.slots.slice(0, 12)" :key="s.id" class="chip" :class="{ on: logsSlot === s.name }" @click="setLogsFilter('slot', s.name)">{{ s.name }}</span>
+          </div>
+        </template>
+      </div>
       <van-list v-model:loading="logsLoading" :finished="logsFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
         <div v-for="(l, i) in logs" :key="i" class="log-row">
           <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
@@ -224,6 +330,45 @@ onMounted(() => {
         </div>
         <van-empty v-if="logsFinished && !logs.length" description="暂无流水" :image-size="50" />
       </van-list>
+    </van-popup>
+
+    <!-- 分类筛选弹层 -->
+    <van-popup :show="showFilter" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showFilter = false)">
+      <div class="popup-title">分类筛选</div>
+      <div v-if="cats" class="filter-sheet">
+        <template v-if="cats.groups.length">
+          <div class="pf-label">分组</div>
+          <div class="pf-chips">
+            <span class="chip" :class="{ on: !filter.groupId }" @click="filter.groupId = ''">全部</span>
+            <span v-for="g in cats.groups" :key="g.id" class="chip" :class="{ on: filter.groupId === g.id }" @click="filter.groupId = filter.groupId === g.id ? '' : g.id">{{ g.name }}</span>
+          </div>
+        </template>
+        <template v-if="cats.works.length">
+          <div class="pf-label">工作</div>
+          <div class="pf-chips">
+            <span class="chip" :class="{ on: !filter.workId }" @click="filter.workId = ''">全部</span>
+            <span v-for="w in cats.works" :key="w.id" class="chip" :class="{ on: filter.workId === w.id }" @click="filter.workId = filter.workId === w.id ? '' : w.id">{{ w.name }}</span>
+          </div>
+        </template>
+        <template v-if="cats.templates.length">
+          <div class="pf-label">积分模板</div>
+          <div class="pf-chips">
+            <span class="chip" :class="{ on: !filter.template }" @click="filter.template = ''">全部</span>
+            <span v-for="t in cats.templates" :key="t.id" class="chip" :class="{ on: filter.template === t.name }" @click="filter.template = filter.template === t.name ? '' : t.name">{{ t.name }}</span>
+          </div>
+        </template>
+        <template v-if="cats.slots.length">
+          <div class="pf-label">时段</div>
+          <div class="pf-chips">
+            <span class="chip" :class="{ on: !filter.slot }" @click="filter.slot = ''">全部</span>
+            <span v-for="s in cats.slots" :key="s.id" class="chip" :class="{ on: filter.slot === s.name }" @click="filter.slot = filter.slot === s.name ? '' : s.name">{{ s.name }}</span>
+          </div>
+        </template>
+      </div>
+      <div class="filter-actions">
+        <van-button round block plain type="default" @click="clearAllFilters(); showFilter = false">清除全部</van-button>
+        <van-button round block type="primary" @click="loadRank(true); showFilter = false">确定</van-button>
+      </div>
     </van-popup>
   </div>
 </template>
@@ -271,6 +416,16 @@ onMounted(() => {
 .balance { font-size: 17px; font-weight: 700; color: #1989fa; }
 .net { display: block; font-size: 11px; color: #969799; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; font-size: 14px; }
+.adv-bar { padding: 0 12px; }
+.adv-search { padding: 6px 0; background: transparent; }
+.adv-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 10px; }
+.chip.clear { color: #ee0a24; border-color: #ee0a24; background: #fff; }
+.popup-meta { text-align: center; font-size: 12px; color: #969799; padding-bottom: 8px; }
+.popup-filters { padding: 0 16px 8px; }
+.pf-label { font-size: 12px; color: #969799; margin: 6px 0 4px; }
+.pf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-sheet { padding: 4px 16px 8px; overflow-y: auto; max-height: calc(70vh - 120px); }
+.filter-actions { display: flex; gap: 12px; padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); }
 .log-row { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; background: #fff; }
 .log-point { font-weight: 700; font-size: 15px; color: #07c160; min-width: 44px; }
 .log-point.minus { color: #ee0a24; }

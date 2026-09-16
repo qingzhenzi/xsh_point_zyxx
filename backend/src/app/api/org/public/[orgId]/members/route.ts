@@ -7,6 +7,7 @@ import { ok, fail, handleError } from "@/lib/response";
  * 仅当组织开启 publicStats 时可用。
  * sort=rangeNet（默认）：范围内净分降序；sort=balance：启用优先、累计余额降序。
  * startDate/endDate 可选（不传 = 全部 active 流水的净分），余额始终为累计值。
+ * 高级筛选：q 姓名模糊搜索；groupId 分组；workId 工作；template/slot 模板/时段名（范围内有相关 active 流水）。
  */
 export async function GET(
   req: Request,
@@ -23,6 +24,11 @@ export async function GET(
 
     const startDate = searchParams.get("startDate") || undefined;
     const endDate = searchParams.get("endDate") || undefined;
+    const q = (searchParams.get("q") || "").trim();
+    const groupId = searchParams.get("groupId") || undefined;
+    const workId = searchParams.get("workId") || undefined;
+    const template = (searchParams.get("template") || "").trim();
+    const slot = (searchParams.get("slot") || "").trim();
     const createdAt: { gte?: Date; lte?: Date } = {};
     if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
     if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
@@ -36,8 +42,17 @@ export async function GET(
     });
     const rangeNetMap = new Map(grouped.map((g) => [g.orgMemberId, g._sum.point ?? 0]));
 
+    // 高级筛选：姓名 / 分组 / 工作 / 模板 / 时段（后两者 = 范围内有相关 active 流水）
+    const memberWhere: Record<string, unknown> = { orgId };
+    if (q) memberWhere.name = { contains: q };
+    if (groupId || workId) {
+      memberWhere.groupMembers = { some: { ...(groupId && { groupId }), ...(workId && { workTemplateId: workId }) } };
+    }
+    if (template) memberWhere.pointLogs = { some: { active: true, ...(inRange ? { createdAt } : {}), pointTemplate: { name: template } } };
+    if (slot) memberWhere.pointLogs = { some: { active: true, ...(inRange ? { createdAt } : {}), timeSlot: { name: slot } } };
+
     const members = await prisma.orgMember.findMany({
-      where: { orgId },
+      where: memberWhere,
       include: { point: { select: { point: true } } },
     });
     const all = members.map((m) => ({

@@ -1,15 +1,28 @@
 <script setup lang="ts">
-import { reactive, ref } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { Message, Lock } from "@element-plus/icons-vue";
 import AltchaWidget from "@/components/AltchaWidget.vue";
-import { authApi, ApiError } from "@/api";
+import { authApi, systemApi, ApiError, type PublicOrgItem } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
+
+/* 首页公开组织（免登录接口，超管在系统设置中配置） */
+const pubOrgs = ref<PublicOrgItem[]>([]);
+onMounted(async () => {
+  try {
+    pubOrgs.value = (await systemApi.publicOrgs()).list;
+  } catch {
+    /* 静默：未配置或网络失败时不展示 */
+  }
+});
+function openPublic(o: PublicOrgItem) {
+  router.push(`/public/org/${o.id}`);
+}
 
 const formRef = ref<FormInstance>();
 const form = reactive({ email: "", password: "" });
@@ -102,6 +115,20 @@ async function submit() {
           <router-link to="/reset">忘记密码？</router-link>
         </div>
       </el-card>
+
+      <!-- 公开组织（系统设置配置，可多个） -->
+      <div v-if="pubOrgs.length" class="pub-orgs">
+        <div class="pub-orgs-title">公开组织</div>
+        <div class="pub-org-list">
+          <div v-for="o in pubOrgs" :key="o.id" class="pub-org-card">
+            <div class="pub-org-info">
+              <div class="pub-org-name">{{ o.name }}</div>
+              <div class="pub-org-meta">{{ o.memberCount }} 名成员<template v-if="o.description"> · {{ o.description }}</template></div>
+            </div>
+            <el-button v-if="o.publicStats" size="small" round plain type="primary" @click="openPublic(o)">查看公示</el-button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -214,6 +241,45 @@ async function submit() {
 .form-card {
   width: 400px;
   padding: 12px 8px;
+}
+.pub-orgs {
+  width: 400px;
+  margin-top: 16px;
+}
+.pub-orgs-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #606266;
+  margin-bottom: 10px;
+}
+.pub-org-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.pub-org-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid #ebeef5;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.pub-org-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+}
+.pub-org-meta {
+  font-size: 12px;
+  color: #909399;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
 }
 .form-title {
   margin: 0 0 6px;

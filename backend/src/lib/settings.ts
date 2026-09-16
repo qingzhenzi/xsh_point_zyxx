@@ -1,0 +1,165 @@
+import { prisma } from "@/lib/prisma";
+
+/**
+ * 系统设置服务：设置项存 Config 表（KV），未配置时回退环境变量。
+ * - string：留空 = 清除数据库值（回退 env / 未配置）
+ * - password：回显遮蔽；"" = 不修改，"-" = 清除
+ * - bool：存 "1"/"0"
+ * SESSION_SECRET / UPLOAD_DIR 属部署级环境变量，不支持在线修改（只读展示）。
+ */
+
+export type SettingType = "string" | "password" | "number" | "bool" | "info" | "orglist";
+
+export interface SettingDef {
+  key: string;
+  label: string;
+  type: SettingType;
+  description: string;
+  group: "mail" | "site" | "security";
+  env?: string; // 环境变量兜底键名
+}
+
+export const SETTING_DEFS: SettingDef[] = [
+  { key: "app_url", label: "站点对外地址", type: "string", description: "用于邮件中的链接等，如 https://kms.example.com", group: "site", env: "APP_URL" },
+  { key: "public_org_ids", label: "首页公开组织", type: "orglist", description: "登录页展示的公开组织（可多选，按选择顺序展示，需组织启用）", group: "site" },
+  { key: "smtp_host", label: "SMTP 主机", type: "string", description: "如 smtp.exmail.qq.com；留空 = 未配置（重置码打印到服务端日志）", group: "mail", env: "SMTP_HOST" },
+  { key: "smtp_port", label: "SMTP 端口", type: "number", description: "465 = SSL，587 = STARTTLS，默认 587", group: "mail", env: "SMTP_PORT" },
+  { key: "smtp_user", label: "SMTP 账号", type: "string", description: "发信邮箱账号", group: "mail", env: "SMTP_USER" },
+  { key: "smtp_pass", label: "SMTP 密码/授权码", type: "password", description: "留空不修改，输入 - 清除", group: "mail", env: "SMTP_PASS" },
+  { key: "mail_from", label: "发件人显示", type: "string", description: `如 "积分系统 <noreply@example.com>"`, group: "mail", env: "SMTP_FROM" },
+  { key: "altcha_hmac_key", label: "人机验证密钥", type: "password", description: "altcha HMAC 密钥；未配置时人机验证会被跳过，生产必须设置。留空不修改，输入 - 清除", group: "security", env: "ALTCHA_HMAC_KEY" },
+  { key: "audit_ip_mask_org", label: "组织端审计 IP 打码", type: "bool", description: "开启后组织管理端看到的操作 IP 部分隐藏", group: "security" },
+  { key: "SESSION_SECRET", label: "Session 签名密钥", type: "info", description: "部署级环境变量，仅可随 .env 修改；更换后所有登录会话失效", group: "security" },
+  { key: "UPLOAD_DIR", label: "附件存储目录", type: "info", description: "部署级环境变量（默认 backend/uploads），仅可随 .env 修改", group: "site" },
+];
+
+const DB_KEYS = new Set(SETTING_DEFS.filter((d) => d.type !== "info").map((d) => d.key));
+
+/** 读取单个设置：数据库 → 环境变量 → 空 */
+export async function getSetting(key: string): Promise<string> {
+  const def = SETTING_DEFS.find((d) => d.key === key);
+  const row = await prisma.config.findUnique({ where: { key }, select: { value: true } });
+  if (row?.value) return row.value;
+  if (def?.env) return process.env[def.env] ?? "";
+  return "";
+}
+
+/** 全量读取（合并 env 兜底），供业务层使用 */
+export async function getSettingsMap(): Promise<Record<string, string>> {
+  const rows = await prisma.config.findMany({ where: { key: { in: [...DB_KEYS] } }, select: { key: true, value: true } });
+  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  for (const def of SETTING_DEFS) {
+    if (!map[def.key] && def.env) map[def.key] = process.env[def.env] ?? "";
+  }
+  return map;
+}
+
+export interface SettingView {
+  key: string;
+  label: string;
+  type: SettingType;
+  description: string;
+  group: SettingDef["group"];
+  /** password 类型：有值但回显空；info 类型：来自环境变量 */
+  value: string;
+  hasValue: boolean;
+  source: "db" | "env" | "unset";
+}
+
+/** 面向设置界面的视图（密码遮蔽） */
+export async function getSettingsView(): Promise<SettingView[]> {
+  const rows = await prisma.config.findMany({ where: { key: { in: [...DB_KEYS] } }, select: { key: true, value: true } });
+  const dbMap = new Map(rows.map((r) => [r.key, r.value]));
+  return SETTING_DEFS.map((def) => {
+    if (def.type === "info") {
+      const v = def.env ? (process.env[def.env] ?? "") : "";
+      return { ...def, value: def.key === "SESSION_SECRET" ? `（已配置，长度 ${v.length}）` : v || "（未设置，使用默认 backend/uploads）", hasValue: !!v, source: "env" as const };
+    }
+    const dbv = dbMap.get(def.key) ?? "";
+    const envv = def.env ? (process.env[def.env] ?? "") : "";
+    const hasValue = !!(dbv || envv);
+    return {
+      ...def,
+      value: def.type === "password" ? "" : dbv || envv,
+      hasValue,
+      source: dbv ? ("db" as const) : envv ? ("env" as const) : ("unset" as const),
+    };
+  });
+}
+
+export class SettingError extends Error {}
+
+/** 写入设置。返回实际发生变化的 key 列表。 */
+export async function setSettings(values: Record<string, string>): Promise<string[]> {
+  const changed: string[] = [];
+  for (const [key, raw] of Object.entries(values)) {
+    const def = SETTING_DEFS.find((d) => d.key === key);
+    if (!def || def.type === "info") throw new SettingError(`不支持的设置项: ${key}`);
+
+    if (def.type === "bool") {
+      const v = raw === "1" ? "1" : "0";
+      const cur = await getSetting(key);
+      if (cur !== v) changed.push(key);
+      await prisma.config.upsert({ where: { key }, create: { key, value: v }, update: { value: v } });
+      continue;
+    }
+
+    if (def.type === "number") {
+      if (raw && !/^\d{1,5}$/.test(raw.trim())) throw new SettingError(`${def.label} 必须为数字`);
+      const v = raw.trim();
+      if (!v) {
+        const del = await prisma.config.deleteMany({ where: { key } });
+        if (del.count) changed.push(key);
+      } else {
+        const cur = await getSetting(key);
+        if (cur !== v) changed.push(key);
+        await prisma.config.upsert({ where: { key }, create: { key, value: v }, update: { value: v } });
+      }
+      continue;
+    }
+
+    if (def.type === "password") {
+      // "" = 不修改；"-" = 清除；其他 = 新值
+      if (raw === "") continue;
+      if (raw === "-") {
+        const del = await prisma.config.deleteMany({ where: { key } });
+        if (del.count) changed.push(key);
+        continue;
+      }
+      if (raw.length < 6) throw new SettingError(`${def.label} 至少 6 位`);
+      const cur = await prisma.config.findUnique({ where: { key }, select: { value: true } });
+      if (cur?.value !== raw) changed.push(key);
+      await prisma.config.upsert({ where: { key }, create: { key, value: raw }, update: { value: raw } });
+      continue;
+    }
+
+    if (def.type === "orglist") {
+      // 逗号分隔的组织 id 列表：去空/去重；非空时校验组织存在，剔除无效 id
+      const ids = [...new Set(raw.split(",").map((x) => x.trim()).filter(Boolean))];
+      let valid = ids;
+      if (ids.length) {
+        const found = await prisma.org.findMany({ where: { id: { in: ids } }, select: { id: true } });
+        const foundSet = new Set(found.map((o) => o.id));
+        valid = ids.filter((id) => foundSet.has(id));
+      }
+      const v = valid.join(",");
+      const cur = await getSetting(key);
+      if (cur !== v) changed.push(key);
+      if (v) await prisma.config.upsert({ where: { key }, create: { key, value: v }, update: { value: v } });
+      else await prisma.config.deleteMany({ where: { key } });
+      continue;
+    }
+
+    // string：空 = 清除回退 env
+    const v = raw.trim();
+    if (!v) {
+      const del = await prisma.config.deleteMany({ where: { key } });
+      if (del.count) changed.push(key);
+    } else {
+      const cur = await getSetting(key);
+      if (cur !== v) changed.push(key);
+      await prisma.config.upsert({ where: { key }, create: { key, value: v }, update: { value: v } });
+    }
+  }
+  return changed;
+}

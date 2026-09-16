@@ -1,14 +1,27 @@
 <script setup lang="ts">
-import { reactive, ref } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showToast } from "vant";
 import AltchaWidget from "@/components/AltchaWidget.vue";
-import { authApi, ApiError } from "@/api";
+import { authApi, systemApi, ApiError, type PublicOrgItem } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
+
+/* 首页公开组织（免登录接口，超管在系统设置中配置） */
+const pubOrgs = ref<PublicOrgItem[]>([]);
+onMounted(async () => {
+  try {
+    pubOrgs.value = (await systemApi.publicOrgs()).list;
+  } catch {
+    /* 静默：未配置或网络失败时不展示 */
+  }
+});
+function openPublic(o: PublicOrgItem) {
+  router.push(`/public/org/${o.id}`);
+}
 
 const form = reactive({ email: "", password: "" });
 const altchaPayload = ref("");
@@ -93,6 +106,18 @@ async function submit() {
         </div>
       </van-form>
     </div>
+
+    <!-- 公开组织（系统设置配置，可多个） -->
+    <div v-if="pubOrgs.length" class="pub-orgs">
+      <div class="pub-orgs-title">公开组织</div>
+      <div v-for="o in pubOrgs" :key="o.id" class="pub-org-card">
+        <div class="pub-org-info">
+          <div class="pub-org-name">{{ o.name }}</div>
+          <div class="pub-org-meta">{{ o.memberCount }} 名成员<template v-if="o.description"> · {{ o.description }}</template></div>
+        </div>
+        <van-button v-if="o.publicStats" size="small" plain round type="primary" @click="openPublic(o)">查看公示</van-button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -143,5 +168,39 @@ async function submit() {
 }
 .login-submit {
   margin: 20px 16px 0;
+}
+.pub-orgs {
+  margin: 22px 16px 30px;
+}
+.pub-orgs-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #646566;
+  margin-bottom: 10px;
+}
+.pub-org-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #fff;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+}
+.pub-org-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #323233;
+}
+.pub-org-meta {
+  font-size: 11px;
+  color: #969799;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
 }
 </style>
