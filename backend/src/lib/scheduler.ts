@@ -171,6 +171,7 @@ async function executeTask(
             templateId: tplId,
             note: `${task.triggerType === "member_created" ? "条件任务" : "定时任务"}：${task.name}`,
             operator: operator ?? { id: null, name: "系统" },
+            notify: true,
           })
         );
         issued++;
@@ -321,9 +322,104 @@ export function startScheduler() {
   // 启动 2s 后先补跑一轮错过的触发
   setTimeout(() => {
     runDueTasks().catch((e) => console.error("[scheduler] 启动补跑失败:", e));
+    dispatchMailQueue().catch((e) => console.error("[mail-queue] 启动投递失败:", e));
   }, 2_000);
   const timer = setInterval(() => {
     runDueTasks().catch((e) => console.error("[scheduler] 巡检失败:", e));
   }, TICK_INTERVAL);
   if (typeof timer.unref === "function") timer.unref();
+
+  // 邮件队列：独立间隔（系统设置 notify_interval_sec，默认 60s），改动后下一轮生效
+  const mailTimer = setInterval(() => {
+    dispatchMailQueue().catch((e) => console.error("[mail-queue] 投递失败:", e));
+  }, MAIL_TICK_INTERVAL);
+  if (typeof mailTimer.unref === "function") mailTimer.unref();
+}
+
+/** 邮件队列扫描间隔（毫秒）：固定 30s 巡检，但每轮投递前检查 notify_interval_sec 节流 */
+const MAIL_TICK_INTERVAL = 30_000;
+let lastMailDispatchAt = 0;
+
+/**
+ * 邮件队列投递一轮：
+ * 1) 回收卡死的 sending（>10min）→ pending；2) 节流检查（notify_interval_sec）；
+ * 3) 取到期 pending 批量发送（dev 模式打印并标记成功）；4) 失败重试退避 / 超限入死信；
+ * 5) 清理过期已发送记录。
+ * force=true 时忽略节流（管理端手动触发）。
+ */
+export async function dispatchMailQueue(force = false): Promise<{ sent: number; failed: number; dead: number }> {
+  const { prisma } = await import("@/lib/prisma");
+  const { sendMail } = await import("@/lib/mail");
+  const { getNotifyConfig } = await import("@/lib/notify");
+
+  const cfg = await getNotifyConfig();
+  const now = Date.now();
+  if (!force && now - lastMailDispatchAt < cfg.intervalSec * 1000) return { sent: 0, failed: 0, dead: 0 };
+  lastMailDispatchAt = now;
+
+  // 回收卡死任务：sending 超过 10 分钟视为进程中断
+  await prisma.mailJob.updateMany({
+    where: { status: "sending", nextAttemptAt: { lt: new Date(now - 10 * 60 * 1000) } },
+    data: { status: "pending" },
+  });
+
+  const stats = { sent: 0, failed: 0, dead: 0 };
+  if (!cfg.enabled) return stats;
+
+  const jobs = await prisma.mailJob.findMany({
+    where: { status: "pending", nextAttemptAt: { lte: new Date() } },
+    orderBy: { createdAt: "asc" },
+    take: cfg.batchSize,
+  });
+
+  for (const job of jobs) {
+    // 抢占：pending → sending（单实例部署，updateMany 条件抢占足够）
+    const claimed = await prisma.mailJob.updateMany({
+      where: { id: job.id, status: "pending" },
+      data: { status: "sending" },
+    });
+    if (!claimed.count) continue;
+
+    try {
+      const r = await sendMail(job.to, job.subject, job.text, job.html ?? undefined);
+      await prisma.mailJob.update({
+        where: { id: job.id },
+        data: {
+          status: "sent",
+          sentAt: new Date(),
+          attempts: { increment: 1 },
+          lastError: r.dev ? "dev 模式（未配置 SMTP，内容已打印到服务端日志）" : null,
+        },
+      });
+      stats.sent++;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.slice(0, 300) : String(err);
+      const attempts = job.attempts + 1;
+      if (attempts >= cfg.retryMax + 1) {
+        await prisma.mailJob.update({
+          where: { id: job.id },
+          data: { status: "dead", attempts, lastError: msg },
+        });
+        stats.dead++;
+      } else {
+        const delay = cfg.backoffSec * Math.pow(2, attempts - 1) * 1000;
+        await prisma.mailJob.update({
+          where: { id: job.id },
+          data: { status: "failed", attempts, lastError: msg, nextAttemptAt: new Date(Date.now() + delay) },
+        });
+        stats.failed++;
+      }
+    }
+  }
+
+  // 清理过期已发送记录
+  if (stats.sent > 0) {
+    await prisma.mailJob.deleteMany({
+      where: { status: "sent", sentAt: { lt: new Date(Date.now() - cfg.sentKeepDays * 86400 * 1000) } },
+    });
+  }
+  if (stats.sent || stats.failed || stats.dead) {
+    console.log(`[mail-queue] 本轮：发送 ${stats.sent}，重试 ${stats.failed}，死信 ${stats.dead}`);
+  }
+  return stats;
 }

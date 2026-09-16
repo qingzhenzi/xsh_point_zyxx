@@ -15,7 +15,7 @@ export interface SettingDef {
   label: string;
   type: SettingType;
   description: string;
-  group: "mail" | "site" | "security";
+  group: "mail" | "site" | "security" | "notify";
   env?: string; // 环境变量兜底键名
 }
 
@@ -29,11 +29,27 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: "mail_from", label: "发件人显示", type: "string", description: `如 "积分系统 <noreply@example.com>"`, group: "mail", env: "SMTP_FROM" },
   { key: "altcha_hmac_key", label: "人机验证密钥", type: "password", description: "altcha HMAC 密钥；未配置时人机验证会被跳过，生产必须设置。留空不修改，输入 - 清除", group: "security", env: "ALTCHA_HMAC_KEY" },
   { key: "audit_ip_mask_org", label: "组织端审计 IP 打码", type: "bool", description: "开启后组织管理端看到的操作 IP 部分隐藏", group: "security" },
+  { key: "notify_enabled", label: "邮件通知总开关", type: "bool", description: "关闭后队列暂停投递（新邮件仍会入队），用户订阅同时失效", group: "notify" },
+  { key: "notify_batch_size", label: "每轮投递上限", type: "number", description: "调度器每轮最多发送的邮件数（1-500，默认 10）", group: "notify" },
+  { key: "notify_interval_sec", label: "调度间隔（秒）", type: "number", description: "队列扫描间隔，改动后下一轮生效（10-3600，默认 60）", group: "notify" },
+  { key: "notify_retry_max", label: "最大重试次数", type: "number", description: "发送失败后重试上限，超过进入死信（0-10，默认 3）", group: "notify" },
+  { key: "notify_retry_backoff_sec", label: "重试退避基数（秒）", type: "number", description: "第 n 次重试等待 基数×2^(n-1) 秒（10-86400，默认 300）", group: "notify" },
+  { key: "notify_sent_keep_days", label: "已发送保留天数", type: "number", description: "超期已发送记录自动清理（1-365，默认 30）", group: "notify" },
   { key: "SESSION_SECRET", label: "Session 签名密钥", type: "info", description: "部署级环境变量，仅可随 .env 修改；更换后所有登录会话失效", group: "security" },
   { key: "UPLOAD_DIR", label: "附件存储目录", type: "info", description: "部署级环境变量（默认 backend/uploads），仅可随 .env 修改", group: "site" },
 ];
 
 const DB_KEYS = new Set(SETTING_DEFS.filter((d) => d.type !== "info").map((d) => d.key));
+
+/** 数值设置项的合法范围（超出自动截断到边界） */
+const NUM_RANGES: Record<string, [number, number]> = {
+  smtp_port: [1, 65535],
+  notify_batch_size: [1, 500],
+  notify_interval_sec: [10, 3600],
+  notify_retry_max: [0, 10],
+  notify_retry_backoff_sec: [10, 86400],
+  notify_sent_keep_days: [1, 365],
+};
 
 /** 读取单个设置：数据库 → 环境变量 → 空 */
 export async function getSetting(key: string): Promise<string> {
@@ -106,7 +122,11 @@ export async function setSettings(values: Record<string, string>): Promise<strin
 
     if (def.type === "number") {
       if (raw && !/^\d{1,5}$/.test(raw.trim())) throw new SettingError(`${def.label} 必须为数字`);
-      const v = raw.trim();
+      let v = raw.trim();
+      if (v && NUM_RANGES[key]) {
+        const [min, max] = NUM_RANGES[key];
+        v = String(Math.min(max, Math.max(min, Number(v))));
+      }
       if (!v) {
         const del = await prisma.config.deleteMany({ where: { key } });
         if (del.count) changed.push(key);

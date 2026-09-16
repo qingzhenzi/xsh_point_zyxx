@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import { Refresh, Trophy } from "@element-plus/icons-vue";
-import { orgApi, type PublicOrgStatsData, type PublicMemberLogsData, type PublicMemberRankItem } from "@/api";
+import { orgApi, type PublicOrgStatsData, type PublicMemberLogsData, type PublicMemberRankItem, type PublicLogsData } from "@/api";
 import DateRangeQuick from "@/components/DateRangeQuick.vue";
 import EChart from "@/components/charts/EChart.vue";
 
@@ -44,7 +44,10 @@ const rangeLabel = computed(() => {
   return "全部";
 });
 
-watch([quickMode, customRange], () => load());
+watch([quickMode, customRange], () => {
+  load();
+  loadLogs(1);
+});
 
 async function load() {
   loading.value = true;
@@ -181,6 +184,7 @@ const medal = (i: number) => (i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "�
 const rankVisible = ref(false);
 const rankLoading = ref(false);
 const rankSort = ref<"rangeNet" | "balance">("rangeNet");
+const rankOrder = ref<"desc" | "asc">("desc");
 const rankRange = ref<[string, string] | null>(null);
 const rankPage = ref(1);
 const rankPageSize = 20;
@@ -209,6 +213,7 @@ async function loadRank() {
       page: rankPage.value,
       pageSize: rankPageSize,
       sort: rankSort.value,
+      order: rankOrder.value,
       startDate,
       endDate,
     });
@@ -233,7 +238,7 @@ function onRankFilterChange() {
 
 const rankNumber = (index: number) => (rankPage.value - 1) * rankPageSize + index + 1;
 
-watch(rankSort, () => {
+watch([rankSort, rankOrder], () => {
   rankPage.value = 1;
   if (rankVisible.value) loadRank();
 });
@@ -245,6 +250,48 @@ const currentMemberId = ref("");
 const currentMemberName = ref("");
 const currentMemberActive = ref(true);
 const memberLogs = ref<PublicMemberLogsData | null>(null);
+
+/** 单条流水详情（点行查看完整备注/原因；公示记录行带成员名，成员流水行不带） */
+interface LogDetailRow {
+  point: number;
+  createdAt: string;
+  note: string | null;
+  active?: boolean;
+  archiveReason?: string | null;
+  memberName?: string;
+  templateName: string | null;
+  slotName: string | null;
+  slotTime: string | null;
+}
+const logDetail = ref<LogDetailRow | null>(null);
+const logDetailVisible = ref(false);
+function openLogDetail(row: LogDetailRow) {
+  logDetail.value = row;
+  logDetailVisible.value = true;
+}
+
+/* ---------- 公示积分记录流（主页直览，含完整原因备注） ---------- */
+const mainLogs = ref<PublicLogsData | null>(null);
+const mainLogsPage = ref(1);
+const mainLogsLoading = ref(false);
+
+async function loadLogs(page = 1) {
+  mainLogsLoading.value = true;
+  try {
+    mainLogs.value = await orgApi.publicLogs(orgId, { page, pageSize: 8, ...rangeParams.value });
+    mainLogsPage.value = page;
+  } catch {
+    /* 公示页静默失败 */
+  } finally {
+    mainLogsLoading.value = false;
+  }
+}
+
+/** 空状态快捷入口：切到「全部」并重查记录 */
+function showAllLogs() {
+  customRange.value = null;
+  quickMode.value = "all";
+}
 
 function openMemberLogs(row: PublicMemberRankItem) {
   currentMemberId.value = row.id;
@@ -280,7 +327,10 @@ function fmtPublicTime(d: string) {
   return new Date(d).toLocaleString("zh-CN", { hour12: false });
 }
 
-onMounted(load);
+onMounted(() => {
+  load();
+  loadLogs(1);
+});
 </script>
 
 <template>
@@ -355,6 +405,61 @@ onMounted(load);
         </section>
       </div>
 
+      <!-- 积分记录（主页直览，点行看完整备注） -->
+      <section class="panel">
+        <div class="panel-head"><h2>积分记录（{{ rangeLabel }}）<span class="hint">点击任意一行查看完整备注</span></h2></div>
+        <div v-loading="mainLogsLoading">
+          <el-table
+            v-if="mainLogs?.list.length"
+            :data="mainLogs.list"
+            size="small"
+            stripe
+            class="logs-table"
+            @row-click="openLogDetail"
+          >
+            <el-table-column label="时间" width="160">
+              <template #default="{ row }">
+                <span class="muted">{{ fmtPublicTime(row.createdAt) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="memberName" label="成员" min-width="100" />
+            <el-table-column label="变动" width="80" align="right">
+              <template #default="{ row }">
+                <span class="balance" :class="row.point >= 0 ? 'plus' : 'minus'">
+                  {{ row.point > 0 ? `+${row.point}` : row.point }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="模板" min-width="110">
+              <template #default="{ row }">
+                <span :class="{ muted: !row.templateName }">{{ row.templateName || "-" }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="原因备注" min-width="200">
+              <template #default="{ row }">
+                <span class="note-text">{{ row.note || "-" }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div v-else-if="!mainLogsLoading" class="logs-empty">
+            当前范围（{{ rangeLabel }}）内暂无积分记录
+            <el-button v-if="quickMode !== 'all' || customRange" link type="primary" size="small" @click="showAllLogs">
+              查看全部记录
+            </el-button>
+          </div>
+          <div v-if="mainLogs && mainLogs.total > mainLogs.pageSize" class="pager">
+            <el-pagination
+              layout="total, prev, pager, next"
+              :total="mainLogs.total"
+              :page-size="mainLogs.pageSize"
+              :current-page="mainLogsPage"
+              @current-change="loadLogs"
+              small
+            />
+          </div>
+        </div>
+      </section>
+
       <footer class="foot">数据定期更新 · 由本组织管理者公示</footer>
     </div>
 
@@ -376,7 +481,7 @@ onMounted(load);
               <span class="muted">共 {{ memberLogs.total }} 条（含归档）</span>
             </div>
           </div>
-          <el-table :data="memberLogs.list" size="small" stripe>
+          <el-table :data="memberLogs.list" size="small" stripe class="logs-table" @row-click="openLogDetail">
             <el-table-column label="时间" width="160">
               <template #default="{ row }">
                 <span class="muted">{{ fmtPublicTime(row.createdAt) }}</span>
@@ -389,33 +494,32 @@ onMounted(load);
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="模板" min-width="110">
+            <el-table-column label="模板" min-width="100">
               <template #default="{ row }">
                 <span :class="{ muted: !row.templateName }">{{ row.templateName || "-" }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="时段" min-width="110">
+            <el-table-column label="时段" min-width="100">
               <template #default="{ row }">
                 <span v-if="row.slotName">{{ row.slotName }} <span class="muted">({{ row.slotTime }})</span></span>
                 <span v-else class="muted">-</span>
               </template>
             </el-table-column>
-            <el-table-column label="状态" width="80">
+            <el-table-column label="状态" width="76">
               <template #default="{ row }">
                 <el-tag :type="row.active ? 'primary' : 'info'" size="small" effect="light">
                   {{ row.active ? "流水" : "归档" }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="note" label="备注" min-width="120" show-overflow-tooltip>
+            <el-table-column label="备注" min-width="150">
               <template #default="{ row }">
-                <span class="muted">{{ row.note || "-" }}</span>
-                <div v-if="!row.active && row.archiveReason" class="archive-reason" :title="row.archiveReason">
-                  归档原因：{{ row.archiveReason }}
-                </div>
+                <span class="note-text">{{ row.note || "-" }}</span>
+                <div v-if="!row.active && row.archiveReason" class="archive-reason">归档原因：{{ row.archiveReason }}</div>
               </template>
             </el-table-column>
           </el-table>
+          <div class="muted log-tip">点击任意一行可查看该条流水的完整详情</div>
           <div class="pager">
             <el-pagination
               layout="total, prev, pager, next"
@@ -430,13 +534,51 @@ onMounted(load);
       </div>
     </el-dialog>
 
+    <!-- 单条流水详情对话框（公示页可完整查看备注/原因） -->
+    <el-dialog v-model="logDetailVisible" :title="logDetail?.memberName ? `${logDetail.memberName} 的流水详情` : '流水详情'" width="480px" append-to-body>
+      <template v-if="logDetail">
+        <div class="log-detail">
+          <div class="log-detail-point">
+            <span class="balance" :class="logDetail.point >= 0 ? 'plus' : 'minus'">
+              {{ logDetail.point > 0 ? `+${logDetail.point}` : logDetail.point }}
+            </span>
+            <span class="muted">分</span>
+          </div>
+          <div class="log-detail-grid">
+            <template v-if="logDetail.memberName">
+              <span class="k">成员</span><span>{{ logDetail.memberName }}</span>
+            </template>
+            <span class="k">时间</span><span>{{ fmtPublicTime(logDetail.createdAt) }}</span>
+            <span class="k">模板</span><span>{{ logDetail.templateName || "未用模板" }}</span>
+            <span class="k">时段</span>
+            <span>{{ logDetail.slotName ? `${logDetail.slotName}（${logDetail.slotTime ?? ""}）` : "未标记时段" }}</span>
+            <template v-if="logDetail.active !== undefined">
+              <span class="k">状态</span>
+              <span>{{ logDetail.active ? "计入余额" : "已归档（不计入余额）" }}</span>
+            </template>
+            <template v-if="logDetail.note">
+              <span class="k">原因备注</span><span class="log-detail-note">{{ logDetail.note }}</span>
+            </template>
+            <template v-if="!logDetail.active && logDetail.archiveReason">
+              <span class="k">归档原因</span><span class="log-detail-note">{{ logDetail.archiveReason }}</span>
+            </template>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
+
     <!-- 成员积分榜对话框 -->
     <el-dialog v-model="rankVisible" title="成员积分榜" width="720px" top="6vh">
       <div v-loading="rankLoading" class="rank-dialog">
+        <div class="muted rank-tip">点击成员行可查看该成员的积分流水明细</div>
         <div class="rank-toolbar">
           <el-radio-group v-model="rankSort" size="small">
             <el-radio-button value="rangeNet">净分排序</el-radio-button>
             <el-radio-button value="balance">累计余额</el-radio-button>
+          </el-radio-group>
+          <el-radio-group v-model="rankOrder" size="small">
+            <el-radio-button value="desc">降序</el-radio-button>
+            <el-radio-button value="asc">升序</el-radio-button>
           </el-radio-group>
           <div class="rank-filter">
             <DateRangeQuick v-model="rankRange" width="230px" size="small" placeholder="日期" @change="onRankFilterChange" />
@@ -666,10 +808,61 @@ onMounted(load);
   margin-top: 2px;
   font-size: 12px;
   color: #b8860b;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-all;
+  white-space: normal;
   max-width: 200px;
+}
+/* 流水表格：行可点击，备注完整换行展示 */
+.logs-table :deep(tbody tr) {
+  cursor: pointer;
+}
+.logs-table .note-text {
+  color: #606266;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.log-tip {
+  margin-top: 8px;
+  text-align: right;
+  font-size: 12px;
+}
+.logs-empty {
+  padding: 24px 0;
+  text-align: center;
+  color: #909399;
+  font-size: 13px;
+}
+.rank-tip {
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+/* 单条流水详情 */
+.log-detail {
+  padding: 4px 6px;
+}
+.log-detail-point {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.log-detail-point .balance {
+  font-size: 28px;
+  font-weight: 600;
+}
+.log-detail-grid {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 10px 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.log-detail-grid .k {
+  color: #909399;
+}
+.log-detail-note {
+  word-break: break-all;
+  white-space: pre-wrap;
 }
 .rank-filter {
   display: flex;

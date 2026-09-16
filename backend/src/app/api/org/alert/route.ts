@@ -4,6 +4,8 @@ import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { notifyAlert } from "@/lib/notify";
+import { userOperator } from "@/lib/audit";
 
 /** 组织公告列表（分页） */
 export async function GET(req: Request) {
@@ -47,6 +49,8 @@ export async function POST(req: Request) {
     if (!(await canManageOrg(auth.user, orgId))) return fail("无权操作该组织", 403);
 
     const alert = await prisma.alert.create({ data: { orgId, content, active } });
+    // 邮件通知：orgId 空 = 系统公告（全体启用用户）；有值 = 组织公告（该组织启用成员账号）
+    notifyAlert(orgId, content, auth.user.name).catch((err) => console.error("[notify] 公告邮件入队失败:", err));
     return ok(alert, 201);
   } catch (e) {
     return handleError(e, "org/alert");

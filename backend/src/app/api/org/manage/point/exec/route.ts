@@ -6,6 +6,7 @@ import { canWriteOrg } from "@/lib/org";
 import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { notifyPointLog } from "@/lib/notify";
 
 const schema = z.object({
   orgId: z.string().min(1),
@@ -165,6 +166,18 @@ export async function POST(req: Request) {
       targetLabel: orgMember.name,
       detail: briefDetail({ point, note, balanceAfter: result.balance, template: tpl?.name, timeSlotId }),
     });
+
+    // 邮件通知：积分变动（成员绑定了账号且订阅开启时入队）
+    notifyPointLog({
+      orgMemberId,
+      orgId,
+      point: point!,
+      note: note ?? null,
+      templateName: tpl?.name ?? null,
+      slotName: slot?.name ?? null,
+      balanceAfter: result.balance,
+      operatorName: auth.user.name,
+    }).catch((err) => console.error("[notify] 积分变动邮件入队失败:", err));
 
     return ok({ ...result, log: logWithAttachments });
   } catch (e) {

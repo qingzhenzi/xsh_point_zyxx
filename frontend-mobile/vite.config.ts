@@ -47,12 +47,15 @@ export default defineConfig({
     port: 5174,
     // 监听 0.0.0.0：同一局域网内手机可通过 http://<电脑IP>:5174 访问
     host: true,
+    // 允许通过绑定域名访问 dev server（否则 Vite 会拦截 Host 不在白名单的请求）
+    allowedHosts: ["edu.sgrkvp.top"],
     proxy: { "/api": "http://localhost:3000" },
   },
   // preview 同样需要 LAN 监听 + API 代理（手机真机验证生产构建）
   preview: {
     port: 4174,
     host: true,
+    allowedHosts: ["edu.sgrkvp.top"],
     proxy: { "/api": "http://localhost:3000" },
   },
   build: { outDir: "dist" },

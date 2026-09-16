@@ -64,9 +64,12 @@ export async function GET(
       rangeNet: rangeNetMap.get(m.id) ?? 0,
     }));
 
+    const order = searchParams.get("order") === "asc" ? "asc" : "desc";
+    const dir = order === "asc" ? 1 : -1;
     const sorted = all.sort((a, b) => {
-      if (sort === "rangeNet") return b.rangeNet - a.rangeNet || b.balance - a.balance;
-      return a.active === b.active ? b.balance - a.balance : a.active ? -1 : 1;
+      if (sort === "rangeNet") return (a.rangeNet - b.rangeNet) * dir || (a.balance - b.balance) * dir;
+      if (a.active !== b.active) return a.active ? -1 : 1; // 余额排序：启用成员始终优先展示，升降序仅反转数值
+      return (a.balance - b.balance) * dir;
     });
 
     return ok({

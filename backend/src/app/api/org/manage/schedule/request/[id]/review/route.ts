@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { notifyReviewResult } from "@/lib/notify";
 import { buildScheduleSnapshot, issueTemplatePoints, maybeCompleteSchedule } from "@/lib/schedule";
 import type { Prisma } from "@prisma/client";
 
@@ -68,6 +69,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         });
       }
       await prisma.scheduleChangeRequest.update({ where: { id }, data: { status: "closed" } });
+      if (pendingEvent) {
+        notifyReviewResult(pendingEvent.submitterUserId, request.schedule.title, false, auth.user.name).catch(
+          (err) => console.error("[notify] 审核结果邮件入队失败:", err)
+        );
+      }
       await recordAudit({
         ...userOperator(auth.user),
         orgId: request.orgId,
@@ -95,6 +101,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           reviewerName: auth.user.name,
         },
       });
+      notifyReviewResult(pendingEvent.submitterUserId, request.schedule.title, false, auth.user.name).catch(
+        (err) => console.error("[notify] 审核结果邮件入队失败:", err)
+      );
       await recordAudit({
         ...userOperator(auth.user),
         orgId: request.orgId,
@@ -197,6 +206,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           note: `日程完成：${schedule.title}${slotLabel}`,
           timeSlotId: issueTimeSlotId,
           operator: { id: auth.user.id, name: auth.user.name },
+          notify: true,
         });
       } else if (putActive === "failed" && schedule.failPointTemplateId) {
         issued = await issueTemplatePoints(tx, {
@@ -207,6 +217,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           note: `日程失败：${schedule.title}${slotLabel}`,
           timeSlotId: issueTimeSlotId,
           operator: { id: auth.user.id, name: auth.user.name },
+          notify: true,
         });
       }
       // 回写实际发放分（未配置模板/未发分 → null）
@@ -224,6 +235,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
       },
     });
+    // 邮件通知：审核结果 → 申请人（积分变动通知已由 issueTemplatePoints 同事务入队）
+    notifyReviewResult(pendingEvent.submitterUserId, schedule.title, true, auth.user.name).catch(
+      (err) => console.error("[notify] 审核结果邮件入队失败:", err)
+    );
     await recordAudit({
       ...userOperator(auth.user),
       orgId: request.orgId,

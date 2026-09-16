@@ -2,6 +2,8 @@
 import { onMounted, ref } from "vue";
 import { showToast } from "vant";
 import { myApi, type MyPointLog, type MySummary } from "@app/api/my";
+import DayGroups from "@app/components/DayGroups.vue";
+import { dayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
 
 const ctx = useOrgCtx();
@@ -14,6 +16,13 @@ const total = ref(0);
 const loading = ref(false);
 const finished = ref(false);
 const refreshing = ref(false);
+
+/** 按天折叠展开状态；重置后仅一天有记录时默认展开 */
+const logGroupsActive = ref<string[]>([]);
+function soloDayActive() {
+  const days = new Set(logs.value.map((l) => dayKey(l.createdAt)));
+  logGroupsActive.value = days.size === 1 ? [[...days][0]] : [];
+}
 
 async function loadPage(reset = false) {
   if (!ctx.orgId) return;
@@ -33,6 +42,7 @@ async function loadPage(reset = false) {
     logs.value = reset ? data.list : [...logs.value, ...data.list];
     if (logs.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
+    if (reset) soloDayActive();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
@@ -129,16 +139,20 @@ function fmtDate(iso: string) {
       </div>
 
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
-        <div v-for="log in logs" :key="log.id" class="m-card log-row">
-          <div class="log-main">
-            <div class="log-title">{{ log.pointTemplate?.name ?? log.note ?? "积分变动" }}</div>
-            <div class="log-note">{{ log.note ?? "" }}<template v-if="log.timeSlot"> · {{ log.timeSlot.name }}</template></div>
-            <div class="log-time">{{ fmtDate(log.createdAt) }}</div>
-          </div>
-          <div class="log-point" :class="log.point >= 0 ? 'plus' : 'minus'">
-            {{ log.point >= 0 ? "+" : "" }}{{ log.point }}
-          </div>
-        </div>
+        <DayGroups v-model:active="logGroupsActive" :logs="logs">
+          <template #row="{ log }">
+            <div class="log-line">
+              <div class="log-main">
+                <div class="log-title">{{ log.pointTemplate?.name ?? log.note ?? "积分变动" }}</div>
+                <div class="log-note">{{ log.note ?? "" }}<template v-if="log.timeSlot"> · {{ log.timeSlot.name }}</template></div>
+                <div class="log-time">{{ fmtDate(log.createdAt) }}</div>
+              </div>
+              <div class="log-point" :class="log.point >= 0 ? 'plus' : 'minus'">
+                {{ log.point >= 0 ? "+" : "" }}{{ log.point }}
+              </div>
+            </div>
+          </template>
+        </DayGroups>
         <van-empty v-if="finished && !logs.length" description="暂无积分流水" />
       </van-list>
     </van-pull-refresh>
@@ -182,11 +196,8 @@ function fmtDate(iso: string) {
   font-size: 12px;
   opacity: 0.8;
 }
-.log-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
+.log-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #f7f8fa; }
+.log-line:last-child { border-bottom: none; }
 .log-title {
   font-size: 15px;
   color: #323233;

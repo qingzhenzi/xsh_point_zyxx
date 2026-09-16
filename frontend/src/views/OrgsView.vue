@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import { Plus, Search, User, OfficeBuilding } from "@element-plus/icons-vue";
 import { orgApi, type Org } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
+const route = useRoute();
 const auth = useAuthStore();
 
 const list = ref<Org[]>([]);
@@ -170,7 +171,15 @@ function fmtDate(d: string) {
   return new Date(d).toLocaleDateString("zh-CN");
 }
 
-onMounted(load);
+// 支持 /orgs?tab=all 深链（如首页「管理全部」直达）
+onMounted(() => {
+  if (showTabs && route.query.tab === "all") {
+    activeTab.value = "all";
+    loadAll();
+  } else {
+    load();
+  }
+});
 </script>
 
 <template>

@@ -3,8 +3,10 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { showToast } from "vant";
-import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories } from "@/api";
+import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories, type PublicPointLogItem } from "@/api";
 import RangeChips from "@app/components/RangeChips.vue";
+import DayGroups from "@app/components/DayGroups.vue";
+import { dayKey } from "@app/utils/day";
 
 const route = useRoute();
 const orgId = route.params.orgId as string;
@@ -15,7 +17,19 @@ const rankPage = ref(1);
 const rankLoading = ref(false);
 const rankFinished = ref(false);
 const sortBy = ref<"rangeNet" | "balance">("balance");
+const rankOrder = ref<"desc" | "asc">("desc");
 const loading = ref(true);
+
+/* ---------- 下拉刷新（静默重拉统计/排行/分类，不触发整页 loading） ---------- */
+const refreshing = ref(false);
+async function onRefresh() {
+  try {
+    await Promise.all([load(), loadRank(true), loadCats()]);
+    navigator.vibrate?.(10);
+  } finally {
+    refreshing.value = false; // 收尾，避免一直显示“刷新中”
+  }
+}
 
 /* ---------- 快捷时间范围（模板/时段榜与排行跟随；趋势始终全期累计） ---------- */
 const startDate = ref("");
@@ -30,6 +44,7 @@ function onRangeChange({ start, end }: { start: string; end: string }) {
   if ((start || end) && sortBy.value === "balance") sortBy.value = "rangeNet";
   load();
   loadRank(true);
+  loadRec(true); // 积分记录跟随主页时间范围
 }
 
 async function load() {
@@ -53,6 +68,7 @@ async function loadRank(reset = false) {
       page: rankPage.value,
       pageSize: 20,
       sort: sortBy.value,
+      order: rankOrder.value,
       ...rangeParams(),
       ...(q.value.trim() && { q: q.value.trim() }),
       ...filter.value,
@@ -68,7 +84,14 @@ async function loadRank(reset = false) {
 }
 
 function switchSort(v: "rangeNet" | "balance") {
+  if (sortBy.value === v) return;
   sortBy.value = v;
+  loadRank(true);
+}
+
+function switchOrder(v: "desc" | "asc") {
+  if (rankOrder.value === v) return;
+  rankOrder.value = v;
   loadRank(true);
 }
 
@@ -124,7 +147,7 @@ const SLOT_MAX = computed(() => Math.max(1, ...slotRank.value.map((s) => Math.ab
 const showLogs = ref(false);
 const logsMember = ref<{ id: string; name: string; balance: number } | null>(null);
 const logsMeta = ref<{ rank: number; totalActive: number; rangeNet: number } | null>(null);
-const logs = ref<{ point: number; createdAt: string; note: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[]>([]);
+const logs = ref<{ point: number; active: boolean; createdAt: string; note: string | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[]>([]);
 const logsPage = ref(1);
 const logsLoading = ref(false);
 const logsFinished = ref(false);
@@ -132,6 +155,7 @@ const logsStart = ref("");
 const logsEnd = ref("");
 const logsTemplate = ref("");
 const logsSlot = ref("");
+const logsActive = ref<string[]>([]);
 
 function onLogsRange({ start, end }: { start: string; end: string }) {
   logsStart.value = start;
@@ -151,6 +175,7 @@ async function openLogs(m: PublicMemberRankItem) {
   logsEnd.value = "";
   logsTemplate.value = "";
   logsSlot.value = "";
+  logsActive.value = [];
   logs.value = [];
   showLogs.value = true;
   loadLogs(true);
@@ -176,6 +201,7 @@ async function loadLogs(reset = false) {
     logs.value = reset ? d.list : [...logs.value, ...d.list];
     if (logs.value.length >= d.total || d.list.length < 20) logsFinished.value = true;
     else logsPage.value += 1;
+    if (reset) logsActive.value = soloDayActive(logs.value);
   } catch {
     logsFinished.value = true;
   } finally {
@@ -183,14 +209,72 @@ async function loadLogs(reset = false) {
   }
 }
 
+/* ---------- 单条流水详情弹层（完整备注/原因） ---------- */
+const showLogDetail = ref(false);
+const logDetail = ref<(typeof logs.value)[number] | null>(null);
+function openLogDetail(l: (typeof logs.value)[number]) {
+  logDetail.value = l;
+  detailName.value = null; // 成员流水场景：详情弹层用 logsMember.name
+  showLogDetail.value = true;
+}
+
+/* ---------- 积分记录（按天折叠；优先跟随主页所选时间范围） ---------- */
+const recLogs = ref<PublicPointLogItem[]>([]);
+const recPage = ref(1);
+const recLoading = ref(false);
+const recFinished = ref(false);
+const REC_PAGE = 50;
+const recActive = ref<string[]>([]);
+
+/** 重置后：仅一天有记录时默认展开，多天默认收起（点击展开） */
+function soloDayActive(list: { createdAt: string }[]) {
+  const days = new Set(list.map((l) => dayKey(l.createdAt)));
+  return days.size === 1 ? [[...days][0]] : [];
+}
+
+async function loadRec(reset = false) {
+  if (reset) {
+    recPage.value = 1;
+    recFinished.value = false;
+  }
+  recLoading.value = true;
+  try {
+    const d = await orgApi.publicLogs(orgId, { page: recPage.value, pageSize: REC_PAGE, ...rangeParams() });
+    recLogs.value = reset ? d.list : [...recLogs.value, ...d.list];
+    if (recLogs.value.length >= d.total || d.list.length < REC_PAGE) recFinished.value = true;
+    else recPage.value += 1;
+    if (reset) recActive.value = soloDayActive(recLogs.value);
+  } catch {
+    recFinished.value = true;
+  } finally {
+    recLoading.value = false;
+  }
+}
+
+function clearRecRange() {
+  startDate.value = "";
+  endDate.value = "";
+  onRangeChange({ start: "", end: "" });
+}
+
+/** 记录行点击 → 复用单条详情弹层（成员名来自记录行） */
+const detailName = ref<string | null>(null);
+function openRecDetail(l: PublicPointLogItem) {
+  logDetail.value = { point: l.point, active: true, createdAt: l.createdAt, note: l.note, archiveReason: null, templateName: l.templateName, slotName: l.slotName, slotTime: l.slotTime };
+  detailName.value = l.memberName;
+  showLogDetail.value = true;
+}
+
 onMounted(() => {
   load();
   loadRank(true);
   loadCats();
+  loadRec(true);
 });
 </script>
 
 <template>
+  <van-pull-refresh v-model="refreshing" success-text="已刷新" @refresh="onRefresh">
   <div class="public-page">
     <van-loading v-if="loading" class="pg-pad" vertical>加载中…</van-loading>
 
@@ -261,6 +345,26 @@ onMounted(() => {
         </div>
       </div>
 
+      <!-- 积分记录（按天折叠；跟随上方所选时间范围） -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">积分记录<span v-if="hasRange" class="panel-tag" style="margin-left: 6px">{{ startDate }} ~ {{ endDate }}</span></span>
+          <span v-if="hasRange" class="panel-link" @click="clearRecRange">查看全部</span>
+        </div>
+        <van-list v-model:loading="recLoading" :finished="recFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRec()">
+          <DayGroups v-model:active="recActive" :logs="recLogs">
+            <template #row="{ log }">
+              <div class="rec-row" @click="openRecDetail(log)">
+                <span class="rec-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
+                <span class="rec-note">{{ log.memberName }} · {{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template></span>
+                <span class="rec-time">{{ new Date(log.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) }}</span>
+              </div>
+            </template>
+          </DayGroups>
+          <van-empty v-if="recFinished && !recLogs.length" description="当前范围暂无积分记录" :image-size="50" />
+        </van-list>
+      </div>
+
       <!-- 搜索 + 分类筛选 -->
       <div class="adv-bar">
         <van-search v-model="q" class="adv-search" placeholder="搜索成员姓名" shape="round" />
@@ -279,6 +383,8 @@ onMounted(() => {
         <div class="sort-chips">
           <span class="chip" :class="{ on: sortBy === 'balance' }" @click="switchSort('balance')">按余额</span>
           <span class="chip" :class="{ on: sortBy === 'rangeNet' }" @click="switchSort('rangeNet')">按净分</span>
+          <span class="chip" :class="{ on: rankOrder === 'desc' }" @click="switchOrder('desc')">降序</span>
+          <span class="chip" :class="{ on: rankOrder === 'asc' }" @click="switchOrder('asc')">升序</span>
         </div>
       </div>
       <van-list v-model:loading="rankLoading" :finished="rankFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRank()">
@@ -289,8 +395,13 @@ onMounted(() => {
             <div v-if="m.description" class="rank-desc">{{ m.description }}</div>
           </div>
           <div class="rank-points">
-            <span class="balance">{{ m.balance }}</span>
-            <span v-if="sortBy === 'rangeNet'" class="net">净 {{ m.rangeNet > 0 ? "+" : "" }}{{ m.rangeNet }}</span>
+            <template v-if="sortBy === 'rangeNet'">
+              <span class="balance">{{ m.rangeNet > 0 ? "+" : "" }}{{ m.rangeNet }}</span>
+              <span class="net">余额 {{ m.balance }}</span>
+            </template>
+            <template v-else>
+              <span class="balance">{{ m.balance }}</span>
+            </template>
           </div>
         </div>
         <van-empty v-if="rankFinished && !rank.length" description="暂无成员数据" :image-size="70" />
@@ -298,6 +409,8 @@ onMounted(() => {
     </template>
 
     <van-empty v-else description="组织不存在或未开启公示" />
+  </div>
+  </van-pull-refresh>
 
     <!-- 成员流水（高级查询：时间段 + 模板/时段） -->
     <van-popup :show="showLogs" position="bottom" round :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
@@ -323,13 +436,40 @@ onMounted(() => {
         </template>
       </div>
       <van-list v-model:loading="logsLoading" :finished="logsFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
-        <div v-for="(l, i) in logs" :key="i" class="log-row">
-          <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
-          <span class="log-note">{{ l.note || l.templateName || "积分变动" }}<template v-if="l.slotName"> · {{ l.slotName }}</template></span>
-          <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
-        </div>
+        <DayGroups v-model:active="logsActive" :logs="logs">
+          <template #row="{ log }">
+            <div class="log-row" @click="openLogDetail(log)">
+              <span class="log-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
+              <span class="log-note">{{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template></span>
+              <span class="log-time">{{ new Date(log.createdAt).toLocaleDateString() }}</span>
+            </div>
+          </template>
+        </DayGroups>
         <van-empty v-if="logsFinished && !logs.length" description="暂无流水" :image-size="50" />
       </van-list>
+      <div class="log-tip">点击流水可查看完整备注</div>
+    </van-popup>
+
+    <!-- 单条流水详情弹层 -->
+    <van-popup :show="showLogDetail" position="bottom" round style="max-height: 80vh" @update:show="(v: boolean) => !v && (showLogDetail = false)">
+      <div v-if="logDetail" class="log-detail">
+        <div class="ld-point" :class="{ minus: logDetail.point < 0 }">
+          {{ logDetail.point > 0 ? "+" : "" }}{{ logDetail.point }}<span class="ld-unit">分</span>
+        </div>
+        <div class="ld-grid">
+          <span class="k">成员</span><span>{{ detailName ?? logsMember?.name ?? "-" }}</span>
+          <span class="k">时间</span><span>{{ new Date(logDetail.createdAt).toLocaleString() }}</span>
+          <span class="k">模板</span><span>{{ logDetail.templateName || "未用模板" }}</span>
+          <span class="k">时段</span><span>{{ logDetail.slotName ? `${logDetail.slotName}（${logDetail.slotTime ?? ""}）` : "未标记时段" }}</span>
+          <span class="k">状态</span><span>{{ logDetail.active ? "计入余额" : "已归档（不计入余额）" }}</span>
+          <template v-if="logDetail.note">
+            <span class="k">原因备注</span><span class="ld-note">{{ logDetail.note }}</span>
+          </template>
+          <template v-if="!logDetail.active && logDetail.archiveReason">
+            <span class="k">归档原因</span><span class="ld-note">{{ logDetail.archiveReason }}</span>
+          </template>
+        </div>
+      </div>
     </van-popup>
 
     <!-- 分类筛选弹层 -->
@@ -370,7 +510,6 @@ onMounted(() => {
         <van-button round block type="primary" @click="loadRank(true); showFilter = false">确定</van-button>
       </div>
     </van-popup>
-  </div>
 </template>
 
 <style scoped>
@@ -426,7 +565,25 @@ onMounted(() => {
 .pf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-sheet { padding: 4px 16px 8px; overflow-y: auto; max-height: calc(70vh - 120px); }
 .filter-actions { display: flex; gap: 12px; padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); }
-.log-row { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; background: #fff; }
+.log-row { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; background: #fff; cursor: pointer; }
+.log-row:active { background: #f7f8fa; }
+.log-tip { text-align: center; font-size: 11px; color: #c8c9cc; padding: 10px 0 14px; }
+.panel-link { font-size: 12px; color: #1989fa; }
+/* 积分记录按天折叠 */
+.rec-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #f7f8fa; cursor: pointer; }
+.rec-row:last-child { border-bottom: none; }
+.rec-point { font-weight: 700; font-size: 14px; color: #07c160; min-width: 40px; }
+.rec-point.minus { color: #ee0a24; }
+.rec-note { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-time { font-size: 11px; color: #c8c9cc; }
+/* 单条流水详情 */
+.log-detail { padding: 22px 18px calc(18px + env(safe-area-inset-bottom)); }
+.ld-point { font-size: 32px; font-weight: 700; color: #07c160; text-align: center; margin-bottom: 16px; }
+.ld-point.minus { color: #ee0a24; }
+.ld-unit { font-size: 13px; font-weight: 400; color: #969799; margin-left: 4px; }
+.ld-grid { display: grid; grid-template-columns: 72px 1fr; gap: 10px 12px; font-size: 14px; line-height: 1.5; }
+.ld-grid .k { color: #969799; }
+.ld-note { word-break: break-all; white-space: pre-wrap; }
 .log-point { font-weight: 700; font-size: 15px; color: #07c160; min-width: 44px; }
 .log-point.minus { color: #ee0a24; }
 .log-note { flex: 1; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

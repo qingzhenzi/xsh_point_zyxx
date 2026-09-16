@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { notifyReviewRequest } from "@/lib/notify";
 import { getMyOrgMember } from "../../route";
 import { assertOrgActive } from "@/lib/org";
 
@@ -175,6 +176,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       targetId: request.id,
       detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, scheduleSlotId: parsed.data.scheduleSlotId ?? null, point: parsed.data.point ?? null, attachments: attachments.length }),
     });
+
+    // 邮件通知：待审核申请 → 组织内有日程审核权限的管理者
+    notifyReviewRequest(schedule.orgId, auth.user.name, schedule.title, parsed.data.targetType, auth.user.name).catch(
+      (err) => console.error("[notify] 审核请求邮件入队失败:", err)
+    );
     const full = await prisma.scheduleChangeRequest.findUnique({
       where: { id: request.id },
       include: {

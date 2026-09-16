@@ -6,6 +6,11 @@
 const BASE = process.env.BASE_URL || "http://localhost:5173/api";
 const altchaLib = await import("altcha/lib");
 
+/** E2E 专用账号（与真实用户隔离；密码固定，方便重复跑测试） */
+const E2E_SA = { email: "e2e_sa@example.com", password: "admin123" };
+const E2E_AD = { email: "e2e_ad@example.com", password: "admin123" };
+const E2E_US = { email: "e2e_user@example.com", password: "user123" };
+
 const stamp = Date.now().toString(36);
 let userCreatedOrgId = "";
 let rbacOrgId = "";
@@ -89,18 +94,18 @@ const us = session(); // 普通用户
 
 {
   const payload = await solveAltcha();
-  const bad = await sa("POST", "/user/login", { email: "superadmin@example.com", password: "wrong", altcha: payload });
+  const bad = await sa("POST", "/user/login", { email: E2E_SA.email, password: "wrong", altcha: payload });
   ok("错误密码 → 401", bad.status === 401);
 
-  const noAltcha = await sa("POST", "/user/login", { email: "superadmin@example.com", password: "admin123" });
+  const noAltcha = await sa("POST", "/user/login", { email: E2E_SA.email, password: E2E_SA.password });
   ok("缺少 altcha → 400/401", noAltcha.status === 400 || noAltcha.status === 401, `status=${noAltcha.status}`);
 
-  ok("superadmin 登录", (await login(sa, "superadmin@example.com", "admin123")).json?.ok === true);
-  ok("admin 登录", (await login(ad, "admin@example.com", "admin123")).json?.ok === true);
-  ok("user 登录", (await login(us, "user@example.com", "user123")).json?.ok === true);
+  ok("superadmin 登录", (await login(sa, E2E_SA.email, E2E_SA.password)).json?.ok === true);
+  ok("admin 登录", (await login(ad, E2E_AD.email, E2E_AD.password)).json?.ok === true);
+  ok("user 登录", (await login(us, E2E_US.email, E2E_US.password)).json?.ok === true);
 
   const info = await sa("GET", "/user/info");
-  ok("GET /user/info", info.json?.ok === true && info.json.data.email === "superadmin@example.com");
+  ok("GET /user/info", info.json?.ok === true && info.json.data.email === E2E_SA.email);
 }
 
 /* ============================ 3. 用户管理 ============================ */
@@ -126,8 +131,8 @@ let testUserId = "";
   ok("PATCH 更新用户", patched.json?.ok === true && patched.json.data.name === "__测试用户改__");
 
   // 权限：admin 不能操作 superadmin（用邮箱精确查，避免依赖不存在的 prems 筛选参数）
-  const saList = await sa("GET", "/user/manage?page=1&pageSize=5&q=superadmin@example.com");
-  const saId = saList.json?.data?.list?.find((u) => u.email === "superadmin@example.com")?.id;
+  const saList = await sa("GET", `/user/manage?page=1&pageSize=5&q=${E2E_SA.email}`);
+  const saId = saList.json?.data?.list?.find((u) => u.email === E2E_SA.email)?.id;
   if (saId) {
     const forbidden = await ad("PATCH", `/user/manage/${saId}`, { name: "越权" });
     ok("admin 改 superadmin → 拒绝", forbidden.status === 403, `status=${forbidden.status}`);
@@ -611,6 +616,50 @@ console.log("\n── 流水分析 /org/manage/point/analyze ──");
   const pubMembersYest = await (await fetch(`${BASE}/org/public/${aid}/members?startDate=${yestStr}&endDate=${yestStr}`)).json();
   ok("公开页昨天：范围内无流水（0笔/全员rangeNet=0）", pubYest.data.range.logCount === 0 && pubMembersYest.data?.list?.every((m) => m.rangeNet === 0) === true);
   ok("总余额不受时间筛选影响（全=今=昨）", pubAll.data.stats.totalBalance === pubToday.data.stats.totalBalance && pubToday.data.stats.totalBalance === pubYest.data.stats.totalBalance);
+
+  // 公示积分记录流（免登录，仅 active，含完整备注/成员名）
+  const pubLogs = await (await fetch(`${BASE}/org/public/${aid}/logs`)).json();
+  ok(
+    "公示记录流：3条 active + 备注齐全 + 成员名返回",
+    pubLogs?.ok === true && pubLogs.data.total === 3 && pubLogs.data.list.every((l) => typeof l.memberName === "string" && (l.note === null || typeof l.note === "string"))
+  );
+  const pubLogsToday = await (await fetch(`${BASE}/org/public/${aid}/logs?startDate=${todayStr}&endDate=${todayStr}`)).json();
+  ok("公示记录流：今天筛选 3 条（与范围口径一致）", pubLogsToday.data.total === 3);
+  const pubLogsYest = await (await fetch(`${BASE}/org/public/${aid}/logs?startDate=${yestStr}&endDate=${yestStr}`)).json();
+  ok("公示记录流：昨天筛选 0 条", pubLogsYest.data.total === 0);
+  const pubLogsPage = await (await fetch(`${BASE}/org/public/${aid}/logs?page=1&pageSize=2`)).json();
+  ok("公示记录流：分页 pageSize=2 生效", pubLogsPage.data.list.length === 2 && pubLogsPage.data.total === 3);
+  const pubLogsOpen = await (await fetch(`${BASE}/org/public/${aid}/logs`)).json();
+
+  // 公示单条流水详情（免登录；取列表首条 id）
+  const firstLogId = (await (async () => {
+    const { PrismaClient: PC } = await import("file:////path/to/project/backend/node_modules/@prisma/client/index.js").catch(() => ({ PrismaClient: null }));
+    if (!PC) return null;
+    const p3 = new PC();
+    const row = await p3.pointLog.findFirst({ where: { orgId: aid, active: true }, orderBy: { createdAt: "desc" }, select: { id: true } });
+    await p3.$disconnect();
+    return row?.id ?? null;
+  })());
+  const logDetail = await (await fetch(`${BASE}/org/public/${aid}/log/${firstLogId}`)).json();
+  ok(
+    "公示单条详情：字段齐全（备注/模板/时段/成员名）",
+    logDetail?.ok === true && typeof logDetail.data.memberName === "string" && "note" in logDetail.data && "archiveReason" in logDetail.data && "active" in logDetail.data
+  );
+  const logDetail404 = await (await fetch(`${BASE}/org/public/${aid}/log/nonexistent`)).json();
+  ok("公示单条详情：不存在 → 拒绝", logDetail404?.ok === false);
+
+  // 排行升降序（order=asc/desc）
+  const rankDesc = await (await fetch(`${BASE}/org/public/${aid}/members?sort=rangeNet`)).json();
+  const rankAsc = await (await fetch(`${BASE}/org/public/${aid}/members?sort=rangeNet&order=asc`)).json();
+  ok(
+    "公示排行：order=asc 生效（首名净分 ≤ 末名净分，与 desc 首名相反）",
+    rankAsc?.ok === true && rankAsc.data.list.length === 2 && rankAsc.data.list[0].rangeNet <= rankAsc.data.list[1].rangeNet && rankAsc.data.list[0].rangeNet !== rankDesc.data.list[0].rangeNet
+  );
+
+  await ad("PATCH", `/org/info?id=${aid}`, { publicStats: false });
+  const pubLogsClosed = await (await fetch(`${BASE}/org/public/${aid}/logs`)).json();
+  const logClosed = await (await fetch(`${BASE}/org/public/${aid}/log/${firstLogId}`)).json();
+  ok("公示记录流/单条详情：publicStats 关闭后 → 拒绝访问", pubLogsOpen?.ok === true && pubLogsClosed?.ok === false && logClosed?.ok === false);
   await ad("PATCH", `/org/info?id=${aid}`, { publicStats: false });
 
   // 清理（DELETE /org/info 不存在，用 prisma 按 id 级联删）
@@ -948,12 +997,32 @@ console.log("\n── 日程系统 ──");
 console.log("\n── 密码重置 /user/reset ──");
 {
   const payload = await solveAltcha();
-  const send = await us("POST", "/user/reset", { email: "user@example.com", altcha: payload });
+  const send = await us("POST", "/user/reset", { email: E2E_US.email, altcha: payload });
   // 未配置 SMTP 时会失败（500），配置了则 200；两者都算路由正常
   ok("POST /user/reset 路由可用", [200, 400, 500].includes(send.status), `status=${send.status} ${send.json?.error ?? ""}`);
 
-  const confirm = await us("POST", "/user/reset/confirm", { email: "user@example.com", code: "000000", password: "newpass123" });
+  const confirm = await us("POST", "/user/reset/confirm", { email: E2E_US.email, code: "000000", password: "newpass123" });
   ok("POST /user/reset/confirm（错误码被拒）", confirm.status >= 400, `status=${confirm.status}`);
+}
+
+/* ============================ 6.9 通知订阅 ============================ */
+console.log("\n── 通知订阅 /user/notify-prefs ──");
+{
+  const got = await us("GET", "/user/notify-prefs");
+  ok("GET notify-prefs（默认全开）", got.json?.ok === true && got.json.data.pointChange === "1" && got.json.data.notice === "1");
+
+  const upd = await us("PUT", "/user/notify-prefs", { pointChange: "0", quietStart: "22:00", quietEnd: "08:00" });
+  ok("PUT notify-prefs 关积分+免打扰 22:00-08:00", upd.json?.ok === true && upd.json.data.pointChange === "0" && upd.json.data.quietStart === "22:00");
+
+  const reread = await us("GET", "/user/notify-prefs");
+  ok("回读一致（跨天时段保留）", reread.json?.data?.quietStart === "22:00" && reread.json?.data?.quietEnd === "08:00");
+
+  const bad = await us("PUT", "/user/notify-prefs", { quietStart: "25:99" });
+  ok("非法 HH:MM → 400", bad.status === 400, `status=${bad.status}`);
+
+  // 还原默认（免打扰清空 = null）
+  const reset = await us("PUT", "/user/notify-prefs", { pointChange: "1", quietStart: null, quietEnd: null });
+  ok("还原默认（null 清除时段）", reset.json?.ok === true && reset.json.data.pointChange === "1" && reset.json.data.quietStart === null);
 }
 
 /* ============================ 7.5 审计日志 ============================ */
@@ -1189,7 +1258,7 @@ console.log("\n── 两级 RBAC 权限 ──");
   ok("member.export 不含组织用户列表查看权 → 403", orgUser403.status === 403, `status=${orgUser403.status}`);
   const expUs = await fetch(`${BASE}/org/manage/user/export?orgId=${rbacOrgId}`, { headers: { Cookie: us._cookie() } });
   const expTxt = await expUs.text();
-  ok("us 凭 member.export 导出成员 CSV → 200", expUs.status === 200 && expTxt.length > 30 && expTxt.includes("乙,user@example.com"), `status=${expUs.status} len=${expTxt.length}`);
+  ok("us 凭 member.export 导出成员 CSV → 200", expUs.status === 200 && expTxt.length > 30 && expTxt.includes(`乙,${E2E_US.email}`), `status=${expUs.status} len=${expTxt.length}`);
 
   // 移除组织用户后权限立即失效
   const delSelf = await us("DELETE", `/org/manage/orguser/${ouId}`);

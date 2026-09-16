@@ -5,6 +5,7 @@ import { canManageOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, buildSlotsSnapshot, validateScheduleRefs, validateScheduleSlots } from "@/lib/schedule";
+import { notifyScheduleLifecycle } from "@/lib/notify";
 import type { Prisma } from "@prisma/client";
 
 const scheduleInclude = {
@@ -196,6 +197,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       targetLabel: updated.title,
       detail: briefDetail({ ...(parsed.data as Record<string, unknown>) }),
     });
+    // 邮件通知：日程更新 → 新目标成员；若指派对象变更，旧成员收到取消通知
+    const when = updated.slots.map((s) => s.timeSlot?.name).filter(Boolean).join("、") || "未指定时段";
+    notifyScheduleLifecycle("updated", [{ orgMemberId: next.orgMemberId, orgId: schedule.orgId }], updated.title, when, auth.user.name).catch(
+      (err) => console.error("[notify] 日程更新邮件入队失败:", err)
+    );
+    if (schedule.orgMemberId && schedule.orgMemberId !== next.orgMemberId) {
+      notifyScheduleLifecycle("cancelled", [{ orgMemberId: schedule.orgMemberId, orgId: schedule.orgId }], schedule.title, when, auth.user.name).catch(
+        (err) => console.error("[notify] 日程取消（换人）邮件入队失败:", err)
+      );
+    }
     return ok(updated);
   } catch (e) {
     return handleError(e, "org/manage/schedule/[id]");

@@ -52,6 +52,23 @@ export interface PublicMemberRankItem {
   rangeNet: number;
 }
 
+export interface PublicPointLogItem {
+  point: number;
+  createdAt: string;
+  note: string | null;
+  memberName: string;
+  templateName: string | null;
+  slotName: string | null;
+  slotTime: string | null;
+}
+
+export interface PublicLogsData {
+  total: number;
+  page: number;
+  pageSize: number;
+  list: PublicPointLogItem[];
+}
+
 export interface PublicMemberRankData {
   total: number;
   page: number;
@@ -74,6 +91,20 @@ export interface PublicMemberDetail {
   page: number;
   pageSize: number;
   list: { point: number; active: boolean; createdAt: string; note: string | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[];
+}
+
+/** 公示页单条流水详情（/org/public/:orgId/log/:logId） */
+export interface PublicLogDetail {
+  point: number;
+  active: boolean;
+  createdAt: string;
+  note: string | null;
+  archiveReason: string | null;
+  memberName: string;
+  memberActive: boolean;
+  templateName: string | null;
+  slotName: string | null;
+  slotTime: string | null;
 }
 
 /** 系统设置项视图 */
@@ -570,6 +601,10 @@ export const userApi = {
     }
   ) => request<User>({ method: "PATCH", url: `/user/manage/${id}`, data }),
   remove: (id: string) => request<null>({ method: "DELETE", url: `/user/manage/${id}` }),
+  /** 我的通知订阅 */
+  getNotifyPrefs: () => request<NotifyPref>({ method: "GET", url: "/user/notify-prefs" }),
+  updateNotifyPrefs: (data: Partial<{ pointChange: "0" | "1"; schedule: "0" | "1"; reviewPending: "0" | "1"; reviewResult: "0" | "1"; notice: "0" | "1"; quietStart: string | null; quietEnd: string | null }>) =>
+    request<NotifyPref>({ method: "PUT", url: "/user/notify-prefs", data }),
 };
 
 // ===== 系统公告（GET 公开，仅返回启用中的；写操作 admin+） =====
@@ -666,6 +701,7 @@ export const orgApi = {
       page?: number;
       pageSize?: number;
       sort?: "rangeNet" | "balance";
+      order?: "asc" | "desc";
       startDate?: string;
       endDate?: string;
       q?: string;
@@ -683,6 +719,12 @@ export const orgApi = {
     orgMemberId: string,
     params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string; template?: string; slot?: string }
   ) => request<PublicMemberDetail>({ method: "GET", url: `/org/public/${orgId}/member/${orgMemberId}`, params }),
+  /** 公示页：单条流水详情（免登录；按 id 取完整备注/原因，供列表点击进详情） */
+  publicLogDetail: (orgId: string, logId: string) =>
+    request<PublicLogDetail>({ method: "GET", url: `/org/public/${orgId}/log/${logId}` }),
+  /** 公示页：全组织积分记录流（免登录，分页，仅 active 流水） */
+  publicLogs: (orgId: string, params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }) =>
+    request<PublicLogsData>({ method: "GET", url: `/org/public/${orgId}/logs`, params }),
 
   // ---- 组织公告（GET 仅登录即可读启用中的，POST owner/superadmin） ----
   listAlerts: (orgId: string, params?: { page?: number; pageSize?: number }) =>
@@ -1307,7 +1349,56 @@ export const systemApi = {
     request<{ dev: boolean; message: string }>({ method: "POST", url: "/system/settings", data: to ? { to } : {} }),
   /** 首页公开组织列表（免登录，登录页可拉取） */
   publicOrgs: () => request<{ list: PublicOrgItem[] }>({ method: "GET", url: "/public/orgs" }),
+  /** 邮件通知队列（仅超管）：列表 + 统计 */
+  mailQueue: (params: { status?: string; kind?: string; page?: number; pageSize?: number }) =>
+    request<MailQueueResp>({ method: "GET", url: "/system/notify/queue", params }),
+  /** 队列操作：retry/delete/clearSent/clearDead/dispatch */
+  mailQueueAction: (action: "retry" | "delete" | "clearSent" | "clearDead" | "dispatch", id?: string) =>
+    request<{ retried?: number; deleted?: number; dispatched?: { sent: number; failed: number; dead: number } }>({
+      method: "POST",
+      url: "/system/notify/queue",
+      data: { action, ...(id ? { id } : {}) },
+    }),
 };
+
+// ===== 通知订阅（登录用户） =====
+export interface NotifyPref {
+  id: string;
+  userId: string;
+  pointChange: string;
+  schedule: string;
+  reviewPending: string;
+  reviewResult: string;
+  notice: string;
+  quietStart: string | null;
+  quietEnd: string | null;
+  updatedAt: string;
+}
+
+export interface MailJobItem {
+  id: string;
+  to: string;
+  subject: string;
+  text: string;
+  kind: string;
+  orgId: string | null;
+  userId: string | null;
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  lastError: string | null;
+  sentAt: string | null;
+  createdAt: string;
+}
+
+export interface MailQueueResp {
+  stats: { pending: number; sending: number; sent: number; failed: number; dead: number };
+  list: MailJobItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
 
 // ===== 审计日志 =====
 /** 审计操作主体：谁在什么环境下操作（同环境去重复用，审计日志引用绑定） */

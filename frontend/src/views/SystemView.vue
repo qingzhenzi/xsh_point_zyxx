@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { Plus, Delete, Lock, Collection, Download } from "@element-plus/icons-vue";
-import { systemApi, orgApi } from "@/api";
+import { Plus, Delete, Lock, Collection, Download, Bell, Message } from "@element-plus/icons-vue";
+import { systemApi, orgApi, type MailJobItem, type MailQueueResp } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const auth = useAuthStore();
@@ -177,7 +177,7 @@ interface SettingItem {
   label: string;
   type: "string" | "password" | "number" | "bool" | "info";
   description: string;
-  group: "mail" | "site" | "security";
+  group: "mail" | "site" | "security" | "notify";
   value: string;
   hasValue: boolean;
   source: "db" | "env" | "unset";
@@ -187,7 +187,7 @@ const settingForm = reactive<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
 const testMailSending = ref(false);
-const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全" };
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "通知队列" };
 
 async function loadSettings() {
   const d = await systemApi.getSettings();
@@ -239,8 +239,57 @@ onMounted(() => {
     loadConfig();
     loadExportOrgs();
     loadSettings().catch(() => {});
+    loadMailQueue().catch(() => {});
   }
 });
+
+/* ---------- 邮件通知队列 ---------- */
+const mailQueueData = ref<MailQueueResp | null>(null);
+const mqStatus = ref("");
+const mqKind = ref("");
+const mqPage = ref(1);
+const mqLoading = ref(false);
+const mqActing = ref(false);
+const KIND_LABEL: Record<string, string> = { point: "积分变动", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "其他" };
+const STATUS_META: Record<string, { label: string; type: "info" | "warning" | "success" | "danger" | "primary" }> = {
+  pending: { label: "待发送", type: "warning" },
+  sending: { label: "发送中", type: "primary" },
+  sent: { label: "已发送", type: "success" },
+  failed: { label: "待重试", type: "warning" },
+  dead: { label: "死信", type: "danger" },
+};
+
+async function loadMailQueue() {
+  mqLoading.value = true;
+  try {
+    mailQueueData.value = await systemApi.mailQueue({ status: mqStatus.value || undefined, kind: mqKind.value || undefined, page: mqPage.value, pageSize: 15 });
+  } finally {
+    mqLoading.value = false;
+  }
+}
+
+function fmtTime(v: string | null) {
+  if (!v) return "—";
+  return new Date(v).toLocaleString("zh-CN", { hour12: false });
+}
+
+async function mailQueueAct(action: "retry" | "delete" | "clearSent" | "clearDead" | "dispatch", id?: string) {
+  mqActing.value = true;
+  try {
+    const r = await systemApi.mailQueueAction(action, id);
+    if (action === "dispatch") {
+      const d = r.dispatched!;
+      ElMessage.success(`投递完成：发送 ${d.sent}，重试 ${d.failed}，死信 ${d.dead}`);
+    } else if (action === "retry") ElMessage.success("已重置为待发送");
+    else if (action === "delete") ElMessage.success("已删除");
+    else ElMessage.success(`已清理 ${r.deleted} 条`);
+    await loadMailQueue();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    mqActing.value = false;
+  }
+}
 </script>
 
 <template>
@@ -408,7 +457,7 @@ onMounted(() => {
             title="设置项优先存数据库，未设置时回退 .env 环境变量。密码类留空 = 不修改。"
             style="margin-bottom: 16px"
           />
-          <template v-for="g in ['site', 'mail', 'security']" :key="g">
+          <template v-for="g in ['site', 'mail', 'security', 'notify']" :key="g">
             <div class="set-group">{{ GROUP_LABELS[g] }}</div>
             <el-form label-width="150px" style="max-width: 760px">
               <template v-for="it in settingItems.filter((x) => x.group === g)" :key="it.key">
@@ -462,6 +511,79 @@ onMounted(() => {
             <el-button type="primary" :loading="settingSaving" @click="saveSettings">保存设置</el-button>
           </div>
         </el-tab-pane>
+        <!-- 邮件通知队列 -->
+        <el-tab-pane v-if="auth.isSuperadmin" name="notify">
+          <template #label>
+            <span class="tab-label"><el-icon><Bell /></el-icon> 通知队列</span>
+          </template>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="所有通知类邮件均入队由调度器批量投递：积分变动 / 日程指派 / 审核请求与结果 / 系统公告。投递参数在「系统设置 → 通知队列」中配置。"
+            style="margin-bottom: 16px"
+          />
+          <div class="mq-stats">
+            <el-tag v-for="(meta, key) in STATUS_META" :key="key" :type="meta.type" effect="plain" size="large">
+              {{ meta.label }} {{ mailQueueData?.stats[key] ?? 0 }}
+            </el-tag>
+            <el-button type="primary" plain :loading="mqActing" @click="mailQueueAct('dispatch')">立即投递一轮</el-button>
+            <el-button :loading="mqActing" @click="mailQueueAct('clearSent')">清理已发送</el-button>
+            <el-button type="danger" plain :loading="mqActing" @click="mailQueueAct('clearDead')">清理死信</el-button>
+          </div>
+          <div class="mq-filter">
+            <el-select v-model="mqStatus" placeholder="全部状态" clearable style="width: 140px" @change="mqPage = 1; loadMailQueue()">
+              <el-option v-for="(meta, key) in STATUS_META" :key="key" :value="key" :label="meta.label" />
+            </el-select>
+            <el-select v-model="mqKind" placeholder="全部类型" clearable style="width: 140px" @change="mqPage = 1; loadMailQueue()">
+              <el-option v-for="(label, key) in KIND_LABEL" :key="key" :value="key" :label="label" />
+            </el-select>
+            <el-button :icon="Message" :loading="mqLoading" @click="loadMailQueue">刷新</el-button>
+          </div>
+          <el-table :data="mailQueueData?.list ?? []" v-loading="mqLoading" size="small">
+            <el-table-column label="时间" width="165">
+              <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+            </el-table-column>
+            <el-table-column prop="to" label="收件人" min-width="170" show-overflow-tooltip />
+            <el-table-column prop="subject" label="主题" min-width="200" show-overflow-tooltip />
+            <el-table-column label="类型" width="90">
+              <template #default="{ row }">{{ KIND_LABEL[row.kind] ?? row.kind }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="STATUS_META[row.status]?.type ?? 'info'" size="small">{{ STATUS_META[row.status]?.label ?? row.status }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="尝试" width="60">
+              <template #default="{ row }">{{ row.attempts }}/{{ row.maxAttempts }}</template>
+            </el-table-column>
+            <el-table-column label="下次尝试" width="165">
+              <template #default="{ row }">{{ ['pending', 'failed'].includes(row.status) ? fmtTime(row.nextAttemptAt) : '—' }}</template>
+            </el-table-column>
+            <el-table-column prop="lastError" label="备注/错误" min-width="180" show-overflow-tooltip />
+            <el-table-column label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="['failed', 'dead', 'sent'].includes(row.status)"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="mailQueueAct('retry', row.id)"
+                >重发</el-button>
+                <el-button link type="danger" size="small" :icon="Delete" @click="mailQueueAct('delete', row.id)" />
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-pagination
+            v-if="(mailQueueData?.total ?? 0) > 15"
+            layout="prev, pager, next"
+            :total="mailQueueData?.total ?? 0"
+            :page-size="15"
+            :current-page="mqPage"
+            @current-change="(p: number) => { mqPage = p; loadMailQueue(); }"
+            style="margin-top: 12px; justify-content: flex-end"
+          />
+        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -495,5 +617,17 @@ onMounted(() => {
 }
 .set-save {
   margin: 8px 0 16px 150px;
+}
+.mq-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.mq-filter {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 </style>

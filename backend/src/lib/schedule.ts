@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { prisma } from "./prisma";
 import { BizError } from "./response";
+import { notifyPointLogTx } from "./notify";
 
 type Client = Prisma.TransactionClient | PrismaClient;
 
@@ -312,6 +313,8 @@ export async function issueTemplatePoints(
     timeSlotId?: string | null;
     /** 操作人（用户 or 系统），写入流水快照供审计展示 */
     operator?: { id?: string | null; name?: string | null } | null;
+    /** 通知开关：传 true 则向成员账号入队「积分变动」邮件（mailJob 与流水同事务） */
+    notify?: boolean;
   }
 ): Promise<{ point: number; logId: string }> {
   const tpl = await client.pointTemplate.findFirst({ where: { id: args.templateId, orgId: args.orgId } });
@@ -375,6 +378,19 @@ export async function issueTemplatePoints(
     create: { orgId: args.orgId, orgMemberId: args.orgMemberId, point: delta },
     update: { point: { increment: delta } },
   });
+  // 积分变动通知（与流水同事务入队；订阅开关/免打扰在 notify 内处理；失败不阻断发分）
+  if (args.notify) {
+    await notifyPointLogTx(client, {
+      orgId: args.orgId,
+      orgMemberId: args.orgMemberId,
+      point: delta,
+      note: args.note ?? null,
+      templateName: tpl.name,
+      slotName: slot?.name ?? null,
+      balanceAfter: balance + delta,
+      operatorName: args.operator?.name ?? null,
+    });
+  }
   return { point: delta, logId: log.id };
 }
 

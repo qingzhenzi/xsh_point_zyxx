@@ -5,6 +5,7 @@ import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { notifySchedulesAssigned } from "@/lib/notify";
 import { createSchedulesWithEvents, resolveTargetOrgMemberIds, validateScheduleRefs, validateScheduleSlots, attachOpenRequestState } from "@/lib/schedule";
 
 /**
@@ -200,6 +201,15 @@ export async function POST(req: Request) {
       targetLabel: title.trim(),
       detail: briefDetail({ created: ids.length, target: orgMemberId ? "user" : "group", orgMemberId, groupId, title: title.trim(), expireTime: expire?.toISOString() ?? null }),
     });
+
+    // 邮件通知：新日程指派（绑定账号且订阅开启的成员）
+    notifySchedulesAssigned(
+      list.flatMap((s) => (s.orgMemberId && s.orgMember?.active ? [{ orgMemberId: s.orgMemberId, orgId }] : [])),
+      title.trim(),
+      list[0]?.slots.map((s) => s.timeSlot.name).join(" / ") || "待定",
+      auth.user.name
+    ).catch((err) => console.error("[notify] 日程指派邮件入队失败:", err));
+
     return ok({ created: ids.length, list }, 201);
   } catch (e) {
     return handleError(e, "org/manage/schedule");

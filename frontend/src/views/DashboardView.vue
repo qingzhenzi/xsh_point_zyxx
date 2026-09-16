@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, type Component } from "vue";
 import { useRouter } from "vue-router";
 import { OfficeBuilding, User, Bell, Plus, ArrowRight, ChatLineRound, Monitor, DataLine, Refresh } from "@element-plus/icons-vue";
 import { useAuthStore, ROLE_TEXT, type Role } from "@/stores/auth";
@@ -94,7 +94,9 @@ onUnmounted(() => {
 });
 
 /** 四块概览面板（依赖 sys 数据，计算属性保证刷新后同步） */
-const sysPanels = computed(() => {
+interface SysItem { label: string; value: string | number; danger?: boolean }
+interface SysPanel { title: string; icon: Component; to?: string; items: SysItem[] }
+const sysPanels = computed<SysPanel[]>(() => {
   if (!sys.value) return [];
   const { runtime, requests, logins, stats } = sys.value;
   const mem = runtime.memory;
@@ -132,6 +134,7 @@ const sysPanels = computed(() => {
     {
       title: "数据统计",
       icon: OfficeBuilding,
+      to: "/orgs?tab=all",
       items: [
         { label: "用户（活跃）", value: `${stats.users}（${stats.activeUsers}）` },
         { label: "组织（活跃）", value: `${stats.orgs}（${stats.activeOrgs}）` },
@@ -205,6 +208,9 @@ const sysPanels = computed(() => {
               <div class="sys-panel-title">
                 <el-icon><component :is="panel.icon" /></el-icon>
                 {{ panel.title }}
+                <el-link v-if="panel.to" type="primary" :underline="false" class="sys-panel-link" @click="router.push(panel.to)">
+                  管理全部<el-icon><ArrowRight /></el-icon>
+                </el-link>
               </div>
               <div v-for="it in panel.items" :key="it.label" class="sys-item">
                 <span class="sys-label">{{ it.label }}</span>
@@ -311,6 +317,11 @@ const sysPanels = computed(() => {
   font-weight: 600;
   color: #606266;
   margin-bottom: 10px;
+}
+.sys-panel-link {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
 }
 .sys-item {
   display: flex;

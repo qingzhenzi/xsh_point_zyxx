@@ -5,6 +5,7 @@ import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, issueTemplatePoints } from "@/lib/schedule";
+import { notifyScheduleMarked } from "@/lib/notify";
 import type { Prisma } from "@prisma/client";
 
 const reviewSchema = z.object({
@@ -119,6 +120,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           note: `日程完成：${schedule.title}`,
           timeSlotId: schedule.timeSlotId,
           operator: { id: auth.user.id, name: auth.user.name },
+          notify: true,
         });
       } else if (targetType === "failed" && schedule.failPointTemplateId) {
         issued = await issueTemplatePoints(tx, {
@@ -129,6 +131,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           note: `日程失败：${schedule.title}`,
           timeSlotId: schedule.timeSlotId,
           operator: { id: auth.user.id, name: auth.user.name },
+          notify: true,
         });
       }
       // 回写实际发放分：被审核的成员申请事件 / 自提自批合并事件
@@ -162,6 +165,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       targetLabel: schedule.title,
       detail: briefDetail({ targetType, point: point ?? null, issuedPoint: result.issuedPoint, content: content ?? null, closedRequests: result.closedRequests }),
     });
+    // 邮件通知：日程被直接标记 → 目标成员绑定账号（积分变动通知已由 issueTemplatePoints 同事务入队）
+    if (updated?.orgMember) {
+      const target = await prisma.orgMember.findUnique({ where: { id: updated.orgMember.id }, select: { userId: true } });
+      notifyScheduleMarked(target?.userId ?? null, schedule.title, targetType, result.issuedPoint, auth.user.name).catch(
+        (err) => console.error("[notify] 直审标记邮件入队失败:", err)
+      );
+    }
     return ok({ schedule: updated, issuedPoint: result.issuedPoint, closedRequests: result.closedRequests });
   } catch (e) {
     return handleError(e, "org/manage/schedule/[id]/review");
