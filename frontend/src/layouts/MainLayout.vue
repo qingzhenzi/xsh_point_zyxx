@@ -68,7 +68,6 @@ async function onUserCommand(command: string) {
     <!-- 侧边栏 -->
     <el-aside :width="collapsed ? '64px' : '232px'" class="aside">
       <div class="logo" :class="{ collapsed }">
-        <div class="logo-mark">积</div>
         <transition name="fade">
           <span v-if="!collapsed" class="logo-text">组织积分系统</span>
         </transition>
@@ -147,19 +146,6 @@ async function onUserCommand(command: string) {
   padding: 0 18px;
   flex-shrink: 0;
   overflow: hidden;
-}
-.logo-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #6366f1, #8b5cf6);
-  color: #fff;
-  font-size: 16px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 .logo-text {
   color: #fff;

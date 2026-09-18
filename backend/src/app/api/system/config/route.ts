@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator } from "@/lib/audit";
+import { SETTING_DEFS, setSettings } from "@/lib/settings";
 
 /** 系统配置（邮件、altcha 等，仅 superadmin） */
 export async function GET(req: Request) {
@@ -42,11 +43,12 @@ export async function PUT(req: Request) {
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { key, value } = parsed.data;
-    const record = await prisma.config.upsert({
-      where: { key },
-      create: { key, value },
-      update: { value },
-    });
+    // 已定义设置项走完整语义（数值范围截断、空值清除回退、类型校验）；未知 key 保持直存兼容
+    if (SETTING_DEFS.some((d) => d.key === key)) {
+      await setSettings({ [key]: value });
+    } else {
+      await prisma.config.upsert({ where: { key }, create: { key, value }, update: { value } });
+    }
     await recordAudit({
       ...userOperator(auth.user),
       scope: "systemCfg",
@@ -55,7 +57,8 @@ export async function PUT(req: Request) {
       targetId: key,
       detail: { value },
     });
-    return ok(record);
+    const record = await prisma.config.findUnique({ where: { key } });
+    return ok(record ?? { key, value: "" });
   } catch (e) {
     return handleError(e, "system/config");
   }

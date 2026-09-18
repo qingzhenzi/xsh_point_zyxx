@@ -34,7 +34,8 @@ export async function GET(
     const buf = await readStoredFile(att.storageKey);
     if (!buf) return fail("附件文件已丢失", 404);
 
-    const inline = att.mimeType.startsWith("image/");
+    // inline 仅限位图（排除 svg：可在同源执行脚本 → XSS）；其余一律强制下载
+    const inline = att.mimeType.startsWith("image/") && !att.mimeType.toLowerCase().includes("svg");
     const url = new URL(req.url);
     const forceDownload = url.searchParams.get("download") === "1";
     const disposition = inline && !forceDownload ? "inline" : "attachment";
@@ -43,7 +44,8 @@ export async function GET(
         "Content-Type": att.mimeType,
         "Content-Length": String(buf.length),
         "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(att.fileName)}`,
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (e) {

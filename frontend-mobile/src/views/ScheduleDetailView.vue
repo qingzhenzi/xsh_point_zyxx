@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
-import { orgApi, type Schedule, type ScheduleEvent, type ScheduleSlotInfo } from "@/api";
+import { orgApi, systemApi, type Schedule, type ScheduleEvent, type ScheduleSlotInfo } from "@/api";
 import { fmtDateTime } from "@app/utils/datetime";
 const scheduleAttachmentUrl = (id: string, download = false) => orgApi.scheduleAttachmentUrl(id, download);
 import { useOrgCtx } from "@app/stores/orgctx";
@@ -66,7 +66,11 @@ async function load() {
     loading.value = false;
   }
 }
-onMounted(load);
+onMounted(() => {
+  load();
+  // 上传限制来自系统设置（拉取失败回退默认 5MB；移动端图片最多仍 3 张，但不超过服务端上限）
+  systemApi.uploadLimits().then((d) => Object.assign(upLimits, d)).catch(() => {});
+});
 
 /* ---------- 展示辅助 ---------- */
 const STATUS: Record<string, { text: string; type: "primary" | "success" | "danger" | "warning" }> = {
@@ -137,8 +141,10 @@ function pickSlot(id: string) {
   form.value.scheduleSlotId = form.value.scheduleSlotId === id ? "" : id;
 }
 
+const upLimits = reactive({ maxSizeMb: 5, maxCount: 5 });
+
 function onOversize() {
-  showToast("单个附件不能超过 5MB");
+  showToast(`单个附件不能超过 ${upLimits.maxSizeMb}MB`);
 }
 
 async function submit() {
@@ -347,11 +353,11 @@ async function confirmSubmit() {
         <van-field v-if="allowCustomPoint" v-model.number="form.point" label="期望分值" type="digit" placeholder="留空按模板默认分值" />
 
         <!-- 附件 -->
-        <div class="field-label">附件（最多 3 张，单个 ≤5MB）</div>
+        <div class="field-label">附件（最多 {{ Math.min(3, upLimits.maxCount) }} 张，单个 ≤{{ upLimits.maxSizeMb }}MB）</div>
         <van-uploader
           v-model:file-list="fileList"
-          :max-count="3"
-          :max-size="5 * 1024 * 1024"
+          :max-count="Math.min(3, upLimits.maxCount)"
+          :max-size="upLimits.maxSizeMb * 1024 * 1024"
           accept="image/*"
           :after-read="() => {}"
           @oversize="onOversize"

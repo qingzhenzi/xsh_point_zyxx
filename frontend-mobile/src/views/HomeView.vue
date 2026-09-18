@@ -82,7 +82,7 @@ const manageItems = computed<GridItem[]>(() => [
   { icon: "shield-o", text: "操作审计", to: "/audit", show: ctx.perm("org.audit.view") },
   { icon: "box", text: "归档数据", to: "/archive", show: ctx.canManage },
   { icon: "manager", text: "组织用户", to: "/orgusers", show: ctx.canManage },
-  { icon: "apps-o", text: "组织管理", to: "/orgs", show: ctx.canManage },
+  { icon: "apps-o", text: "组织管理", to: "/orgs", show: ctx.isOwnerAnywhere },
   { icon: "warning-o", text: "系统管理", to: "/system", show: auth.isSuperadmin },
 ].filter((i) => i.show));
 
@@ -124,6 +124,7 @@ async function refresh() {
       <div v-if="sysAlert && !alertClosed" class="m-card sys-alert" @click="router.push('/notices')">
         <van-icon name="volume-o" color="#ee9c01" size="18" />
         <div class="sys-alert-text">{{ sysAlert.content }}</div>
+        <span v-if="sysAlert.attachments?.length" class="sys-alert-att">📎{{ sysAlert.attachments.length }}</span>
         <van-icon name="cross" color="#c8c9cc" size="14" @click.stop="alertClosed = true" />
       </div>
 
@@ -221,6 +222,7 @@ async function refresh() {
 }
 .sys-alert { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
 .sys-alert-text { flex: 1; font-size: 13px; color: #646566; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-alert-att { font-size: 12px; color: #1989fa; flex: none; }
 .grid-text {
   font-size: 12px;
   margin-top: 6px;

@@ -3,7 +3,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast, showImagePreview } from "vant";
-import { orgApi, type Schedule, type TimeSlot, type PointTemplate, type WorkTemplate, type ScheduleAttachment } from "@/api";
+import { orgApi, type Schedule, type ScheduleEvent, type TimeSlot, type PointTemplate, type WorkTemplate, type ScheduleAttachment } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
@@ -397,7 +397,9 @@ async function doArchive(targets: Schedule[], activeState: boolean, reason?: str
   navigator.vibrate?.(15);
   showToast({ type: "success", message: activeState ? `已恢复 ${okN} 条` : `已归档 ${okN}/${targets.length}${errs.length ? `（${errs.length} 条失败）` : ""}` });
   archiveTargets.value = [];
-  loadPage(true);
+  // 从批次弹层内操作时同步刷新批次数据，避免弹层内成员状态陈旧
+  if (batch.value) await reloadKeepBatch();
+  else loadPage(true);
 }
 function confirmArchive() {
   const targets = archiveTargets.value;
@@ -535,6 +537,71 @@ async function openDetail(s: Schedule) {
     /* 保留列表数据展示 */
   } finally {
     detailLoading.value = false;
+  }
+}
+
+/* 详情弹层直接操作：结评 / 编辑 / 归档（复用共用弹层，先关详情避免叠层） */
+function actReviewFromDetail() {
+  if (!detail.value || detail.value.status !== "pending" || !detail.value.active) return;
+  const s = detail.value;
+  detail.value = null;
+  openReviewSingle(s);
+}
+function actEditFromDetail() {
+  if (!detail.value || detail.value.status !== "pending" || !detail.value.active) return;
+  const s = detail.value;
+  detail.value = null;
+  openEditSingle(s);
+}
+function actArchiveFromDetail() {
+  const s = detail.value;
+  if (!s) return;
+  detail.value = null;
+  if (s.active) archiveSchedule(s);
+  else doArchive([s], true, undefined);
+}
+
+/* 组日程完整事件时间线：并行拉取全部成员详情后合并（分批并发，避免请求数过大） */
+interface AllEventItem {
+  memberName: string;
+  status: string;
+  ev: ScheduleEvent;
+}
+const allEventsShow = ref(false);
+const allEventsLoading = ref(false);
+const allEventsProgress = ref(0);
+const allEventsTotal = ref(0);
+const allEventsList = ref<AllEventItem[]>([]);
+const ALL_EVENTS_CONCURRENCY = 6;
+
+async function openAllEvents() {
+  if (!batch.value) return;
+  allEventsShow.value = true;
+  allEventsLoading.value = true;
+  allEventsList.value = [];
+  allEventsProgress.value = 0;
+  allEventsTotal.value = batch.value.rows.length;
+  const collected: AllEventItem[] = [];
+  const rows = [...batch.value.rows];
+  try {
+    for (let i = 0; i < rows.length; i += ALL_EVENTS_CONCURRENCY) {
+      const chunk = rows.slice(i, i + ALL_EVENTS_CONCURRENCY);
+      const results = await Promise.allSettled(chunk.map((r) => orgApi.schedule.detail(r.id)));
+      results.forEach((res, j) => {
+        const r = chunk[j];
+        if (res.status === "fulfilled") {
+          const d = res.value;
+          for (const ev of d.events ?? []) {
+            collected.push({ memberName: d.orgMember?.name ?? d.snapshot?.memberName ?? r.orgMember?.name ?? "—", status: d.status, ev });
+          }
+        }
+      });
+      allEventsProgress.value = Math.min(i + ALL_EVENTS_CONCURRENCY, rows.length);
+    }
+    collected.sort((a, b) => new Date(b.ev.createdAt).getTime() - new Date(a.ev.createdAt).getTime());
+    allEventsList.value = collected;
+  } finally {
+    allEventsLoading.value = false;
   }
 }
 const detailSlots = computed(() => {
@@ -680,10 +747,11 @@ onMounted(async () => {
             <van-button size="small" round icon="plus" type="primary" plain @click="openAddMembers">添加成员</van-button>
             <van-button size="small" round icon="edit" plain :disabled="!batch.anyPending" @click="openBatchEdit">编辑信息</van-button>
             <van-button size="small" round icon="warning-o" type="danger" plain :disabled="!batch.activeRows.length" @click="archiveGroupAll(batch)">归档全部</van-button>
+            <van-button size="small" round icon="orders-o" plain :loading="allEventsLoading" @click="openAllEvents">完整事件</van-button>
           </div>
 
           <div class="form-sec member-sec">
-            <span>成员列表（点击行查看详情）</span>
+            <span>成员列表（点击行查看详情，可结评 / 编辑 / 归档）</span>
             <span class="sel-ctrl" @click="toggleAll">
               <van-icon :name="allChecked ? 'checked' : 'circle'" :color="allChecked ? '#1989fa' : '#c8c9cc'" size="18" />
               {{ allChecked ? "取消全选" : "全选" }}
@@ -810,8 +878,47 @@ onMounted(async () => {
           <van-empty v-if="!detail.changeRequests?.length" description="暂无状态申请" :image-size="50" />
         </template>
       </div>
+      <div class="popup-foot safe-bottom detail-foot">
+        <van-button round @click="detail = null">关闭</van-button>
+        <template v-if="detail">
+          <template v-if="detail.active">
+            <van-button round type="warning" :disabled="detail.status !== 'pending'" @click="actReviewFromDetail">结评</van-button>
+            <van-button round type="primary" :disabled="detail.status !== 'pending'" @click="actEditFromDetail">编辑</van-button>
+          </template>
+          <van-button round :type="detail.active ? 'danger' : 'success'" @click="actArchiveFromDetail">{{ detail.active ? '归档' : '恢复' }}</van-button>
+        </template>
+      </div>
+    </van-popup>
+
+    <!-- 组日程完整事件时间线 -->
+    <van-popup :show="allEventsShow" position="bottom" round :style="{ height: '88vh' }" @update:show="(v: boolean) => !v && (allEventsShow = false)">
+      <div class="popup-title">完整事件 · {{ batch?.title }}</div>
+      <div class="form-scroll">
+        <div v-if="allEventsLoading" class="pg-pad" style="text-align: center; color: #969799; font-size: 13px; padding: 16px 0">
+          正在加载事件（{{ allEventsProgress }}/{{ allEventsTotal }}）…
+        </div>
+        <van-cell-group v-else inset>
+          <van-cell v-for="(it, i) in allEventsList" :key="`${it.ev.id}-${i}`">
+            <template #title>
+              <div class="ev-title">
+                <van-tag plain>{{ it.memberName }}</van-tag>
+                <van-tag plain type="primary">{{ EVT_TEXT[it.ev.type] ?? it.ev.type }}</van-tag>
+                <span>{{ it.ev.title || STATUS_TEXT[it.ev.status] || it.ev.status }}</span>
+              </div>
+            </template>
+            <template #label>
+              <div>{{ fmtDateTime(it.ev.createdAt) }}<template v-if="it.status !== 'pending'"> · 成员{{ STATUS_TEXT[it.status] ?? it.status }}</template></div>
+              <div v-if="it.ev.statusNote" class="ev-note">{{ it.ev.statusNote }}</div>
+              <div v-if="it.ev.slots?.length" class="ev-note">时段：{{ it.ev.slots.map((x) => x.name).join("、") }}</div>
+              <div v-if="it.ev.snapshot?.pointTemplateName" class="ev-note">模板：{{ it.ev.snapshot.pointTemplateName }}（{{ it.ev.snapshot.pointTemplatePoint ?? 0 }} 分）</div>
+            </template>
+          </van-cell>
+          <van-empty v-if="!allEventsList.length" description="暂无事件" :image-size="50" />
+        </van-cell-group>
+        <div style="height: 12px" />
+      </div>
       <div class="popup-foot safe-bottom">
-        <van-button block round @click="detail = null">关闭</van-button>
+        <van-button block round @click="allEventsShow = false">关闭</van-button>
       </div>
     </van-popup>
 
@@ -961,6 +1068,9 @@ onMounted(async () => {
 .att-name { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att-size { font-size: 11px; color: #c8c9cc; }
 .popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+/* 详情弹层：关闭 + 结评/编辑/归档多按钮 */
+.detail-foot { flex-wrap: wrap; }
+.detail-foot .van-button { flex: 1; min-width: 72px; padding: 0 10px; }
 /* 组日程成员列表 */
 .member-ops { display: flex; gap: 10px; padding: 12px 16px 0; flex-wrap: wrap; }
 .member-sec { display: flex; align-items: center; justify-content: space-between; }

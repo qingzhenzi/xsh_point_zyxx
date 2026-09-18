@@ -52,9 +52,13 @@ function onChange() {
 
 <template>
   <div class="files-upload">
+    <!-- 注意：vant4 Uploader 的 v-model 就是文件列表（modelValue），不存在 file-list 属性；
+         accept=""：附件不限类型（图片/PDF/Office 均可），vant 默认 image/* 会导致非图片文件选不进来 -->
     <van-uploader
-      v-model:file-list="fileList"
+      v-model="fileList"
       :max-count="max"
+      accept=""
+      multiple
       :before-read="beforeRead"
       :after-read="onChange"
       :deletable="true"

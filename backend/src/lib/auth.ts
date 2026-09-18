@@ -42,6 +42,8 @@ export async function getSessionUser(): Promise<User | null> {
 
   const user = await prisma.user.findUnique({ where: { id: payload.userId } });
   if (!user || !user.active) return null;
+  // 会话吊销：改密/重置密码后 tokenVersion 递增，旧 token 全部失效
+  if ((payload.tokenVersion ?? 0) !== user.tokenVersion) return null;
   return user;
 }
 

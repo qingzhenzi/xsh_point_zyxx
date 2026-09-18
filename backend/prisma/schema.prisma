@@ -47,7 +47,28 @@ model Alert {
 
   org Org? @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
+  attachments AlertAttachment[]
+
   @@map("alert")
+}
+
+/** 公告附件（系统/组织公告通用；存储于 uploads/{system|orgId}/） */
+model AlertAttachment {
+  id         String   @id @default(cuid())
+  alertId    String   @map("alert_id")
+  fileName   String   @map("file_name")
+  fileSize   Int      @map("file_size")
+  mimeType   String   @map("mime_type")
+  storageKey String   @map("storage_key")
+  /** 是否公开：false 时仅系统管理员 / 组织成员或组织所有者可下载 */
+  isPublic   Boolean  @default(false) @map("is_public")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  alert Alert @relation(fields: [alertId], references: [id], onDelete: Cascade)
+
+  @@index([alertId])
+  @@map("alert_attachment")
 }
 
 // ===== 系统用户 =====
@@ -62,6 +83,8 @@ model User {
   /// 系统级 RBAC 权限（JSON 数组，键见 lib/permissions.ts；superadmin 忽略此表全有）
   permissions  String?
   active       Boolean  @default(true)
+  /// 会话版本：改密/重置密码时 +1，旧 JWT 全部失效（吊销机制）
+  tokenVersion Int      @default(0) @map("token_version")
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
@@ -321,6 +344,8 @@ model PointLog {
   timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
   attachments   PointLogAttachment[]
 
+  @@index([orgId, active, createdAt])
+  @@index([orgMemberId, active, createdAt])
   @@map("point_log")
 }
 

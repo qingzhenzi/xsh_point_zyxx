@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { guardPublic } from "@/lib/ratelimit";
 import { ok, fail, handleError } from "@/lib/response";
 
 /**
@@ -7,6 +8,8 @@ import { ok, fail, handleError } from "@/lib/response";
  */
 export async function GET(req: Request, { params }: { params: Promise<{ orgId: string }> }) {
   try {
+    const blocked = guardPublic(req);
+    if (blocked) return blocked;
     const { orgId } = await params;
     const org = await prisma.org.findUnique({ where: { id: orgId }, select: { id: true, active: true, publicStats: true } });
     if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);

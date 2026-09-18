@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { Plus, Refresh, View } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
-import { orgApi, type Schedule, type ScheduleChangeRequest, type ScheduleEvent, type ScheduleSlotInfo, type TimeSlot } from "@/api";
+import { orgApi, systemApi, type Schedule, type ScheduleChangeRequest, type ScheduleEvent, type ScheduleSlotInfo, type TimeSlot } from "@/api";
 import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 
 const props = defineProps<{ orgId: string }>();
@@ -75,7 +75,9 @@ const statusMap: Record<string, { label: string; type: "warning" | "success" | "
 };
 
 /* ---------- 提交申请 ---------- */
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
+// 上传限制来自系统设置（拉取失败回退默认 5MB/5个）
+const upLimits = reactive({ maxSizeMb: 5, maxCount: 5 });
+const maxFileSizeBytes = () => upLimits.maxSizeMb * 1024 * 1024;
 const submitVisible = ref(false);
 const submitting = ref(false);
 const submitRow = ref<Schedule | null>(null);
@@ -122,8 +124,8 @@ function openSubmit(row: Schedule) {
 }
 
 function onFileChange(file: { raw?: File }) {
-  if (file.raw && file.raw.size > MAX_FILE_SIZE) {
-    ElMessage.warning(`附件「${file.raw.name}」超过 5MB 限制`);
+  if (file.raw && file.raw.size > maxFileSizeBytes()) {
+    ElMessage.warning(`附件「${file.raw.name}」超过 ${upLimits.maxSizeMb}MB 限制`);
     fileList.value = fileList.value.filter((f: never) => (f as { uid?: number }).uid !== (file as { uid?: number }).uid) as never;
   }
 }
@@ -207,7 +209,10 @@ function slotLabel(s: TimeSlot) {
   return s.startTime && s.endTime ? `${s.name}（${s.startTime}~${s.endTime}）` : s.name;
 }
 
-onMounted(load);
+onMounted(() => {
+  load();
+  systemApi.uploadLimits().then((d) => Object.assign(upLimits, d)).catch(() => {});
+});
 </script>
 
 <template>
@@ -335,10 +340,10 @@ onMounted(load);
           </div>
         </el-form-item>
         <el-form-item label="附件">
-          <el-upload v-model:file-list="fileList" :auto-upload="false" :limit="5" multiple :on-change="onFileChange" :on-exceed="() => ElMessage.warning('最多 5 个附件')">
+          <el-upload v-model:file-list="fileList" :auto-upload="false" :limit="upLimits.maxCount" multiple :on-change="onFileChange" :on-exceed="() => ElMessage.warning(`最多 ${upLimits.maxCount} 个附件`)">
             <el-button>选择附件</el-button>
             <template #tip>
-              <div class="field-hint">任意类型，单个 ≤ 5MB，最多 5 个</div>
+              <div class="field-hint">任意类型，单个 ≤ {{ upLimits.maxSizeMb }}MB，最多 {{ upLimits.maxCount }} 个</div>
             </template>
           </el-upload>
         </el-form-item>

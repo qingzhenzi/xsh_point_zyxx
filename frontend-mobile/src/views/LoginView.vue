@@ -3,24 +3,32 @@ import { onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showToast } from "vant";
 import AltchaWidget from "@/components/AltchaWidget.vue";
-import { authApi, systemApi, ApiError, type PublicOrgItem } from "@/api";
+import { authApi, alertApi, ApiError, type Alert } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
 
-/* 首页公开组织（免登录接口，超管在系统设置中配置） */
-const pubOrgs = ref<PublicOrgItem[]>([]);
+/* 系统公告（免登录接口，orgId 为空即公开） */
+const notices = ref<Alert[]>([]);
 onMounted(async () => {
   try {
-    pubOrgs.value = (await systemApi.publicOrgs()).list;
+    notices.value = (await alertApi.list({ page: 1, pageSize: 5 })).list;
   } catch {
-    /* 静默：未配置或网络失败时不展示 */
+    /* 静默：无公告或网络失败时不展示 */
   }
 });
-function openPublic(o: PublicOrgItem) {
-  router.push(`/public/org/${o.id}`);
+
+/** 打开公告附件（新窗口；图片 inline 预览，其他自动下载） */
+function openAtt(id: string) {
+  window.open(`/api/alert/attachment/${id}`, "_blank");
+}
+
+/** 公告详情弹层（免登录可看完整内容） */
+const detail = ref<Alert | null>(null);
+function openDetail(n: Alert) {
+  detail.value = n;
 }
 
 const form = reactive({ email: "", password: "" });
@@ -61,7 +69,6 @@ async function submit() {
 <template>
   <div class="login-page">
     <div class="login-hero">
-      <div class="login-logo">＋</div>
       <div class="login-title">组织积分管理</div>
       <div class="login-sub">移动端</div>
     </div>
@@ -107,17 +114,35 @@ async function submit() {
       </van-form>
     </div>
 
-    <!-- 公开组织（系统设置配置，可多个） -->
-    <div v-if="pubOrgs.length" class="pub-orgs">
-      <div class="pub-orgs-title">公开组织</div>
-      <div v-for="o in pubOrgs" :key="o.id" class="pub-org-card">
-        <div class="pub-org-info">
-          <div class="pub-org-name">{{ o.name }}</div>
-          <div class="pub-org-meta">{{ o.memberCount }} 名成员<template v-if="o.description"> · {{ o.description }}</template></div>
+    <!-- 系统公告（可公开查看） -->
+    <div v-if="notices.length" class="notices">
+      <div class="notices-title">系统公告</div>
+      <div v-for="n in notices" :key="n.id" class="notice-card" role="button" @click="openDetail(n)">
+        <div class="notice-content">{{ n.content }}</div>
+        <div v-if="n.attachments?.length" class="notice-atts">
+          <span v-for="att in n.attachments" :key="att.id" class="att-chip" @click.stop="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
         </div>
-        <van-button v-if="o.publicStats" size="small" plain round type="primary" @click="openPublic(o)">查看公示</van-button>
+        <div class="notice-date">{{ (n.createdAt || "").slice(0, 10) }}</div>
       </div>
     </div>
+
+    <!-- 公告详情（免登录可看完整内容 + 附件） -->
+    <van-popup :show="!!detail" position="bottom" round style="min-height: 40vh" @update:show="(v: boolean) => !v && (detail = null)">
+      <template v-if="detail">
+        <div class="popup-title">公告详情</div>
+        <div class="detail-meta">{{ (detail.createdAt || "").slice(0, 10) }}</div>
+        <div class="detail-content">{{ detail.content }}</div>
+        <template v-if="detail.attachments?.length">
+          <div class="detail-sec">附件（{{ detail.attachments.length }}）</div>
+          <div class="notice-atts detail-atts">
+            <span v-for="att in detail.attachments" :key="att.id" class="att-chip" @click="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
+          </div>
+        </template>
+      </template>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="detail = null">关闭</van-button>
+      </div>
+    </van-popup>
   </div>
 </template>
 
@@ -129,22 +154,11 @@ async function submit() {
   background: linear-gradient(180deg, #1989fa 0%, #1989fa 32%, #f7f8fa 32%, #f7f8fa 100%);
 }
 .login-hero {
-  padding: calc(64px + var(--safe-top)) 24px 28px;
+  padding: calc(48px + var(--safe-top)) 24px 28px;
   color: #fff;
 }
-.login-logo {
-  width: 64px;
-  height: 64px;
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.18);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 36px;
-  margin-bottom: 14px;
-}
 .login-title {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 600;
 }
 .login-sub {
@@ -169,38 +183,72 @@ async function submit() {
 .login-submit {
   margin: 20px 16px 0;
 }
-.pub-orgs {
+.notices {
   margin: 22px 16px 30px;
 }
-.pub-orgs-title {
+.notices-title {
   font-size: 13px;
   font-weight: 600;
   color: #646566;
   margin-bottom: 10px;
 }
-.pub-org-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+.notice-card {
+  position: relative;
   background: #fff;
   border-radius: 12px;
-  padding: 12px 14px;
+  padding: 12px 14px 12px 26px;
   margin-bottom: 8px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
 }
-.pub-org-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: #323233;
+.notice-card::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 18px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ee0a24;
 }
-.pub-org-meta {
+.notice-content {
+  font-size: 13px;
+  color: #323233;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.notice-date {
   font-size: 11px;
   color: #969799;
-  margin-top: 3px;
+  margin-top: 4px;
+}
+.notice-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.att-chip {
+  font-size: 12px;
+  color: #1989fa;
+  background: #f0f8ff;
+  border-radius: 6px;
+  padding: 4px 8px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 220px;
 }
+/* 公告详情弹层 */
+.popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.detail-meta { text-align: center; font-size: 12px; color: #c8c9cc; padding-bottom: 6px; }
+.detail-content {
+  margin: 4px 16px 0; font-size: 14px; color: #323233;
+  line-height: 1.7; white-space: pre-wrap; word-break: break-word;
+}
+.detail-sec { margin: 14px 16px 0; font-size: 13px; font-weight: 600; color: #646566; }
+.detail-atts { padding: 10px 16px 0; }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
 </style>

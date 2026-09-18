@@ -9,7 +9,7 @@ import { hit, clientIp } from "@/lib/ratelimit";
 const schema = z.object({
   email: z.string().email("邮箱格式不正确"),
   code: z.string().length(6, "验证码为 6 位数字"),
-  newPassword: z.string().min(6, "新密码至少 6 位"),
+  newPassword: z.string().min(8, "新密码至少 8 位"),
 });
 
 /** 用验证码确认重置密码 */
@@ -21,8 +21,10 @@ export async function POST(req: Request) {
 
     const { email, code, newPassword } = parsed.data;
 
-    // 限流：同 IP 10 分钟内最多 10 次验证尝试（6 位码防暴力）
-    if (!hit(`reset-c:${clientIp(req)}`, 10, 10 * 60_000)) return fail("尝试过于频繁，请稍后再试", 429);
+    // 限流：验证码尝试是针对「单个邮箱」的爆破 → 账号维度 10 次/10 分钟（跨 IP 也拦得住）；
+    // IP 维度放宽到 30 次/10 分钟（同一出口 IP 后多人同时找回密码不误伤）
+    if (!hit(`reset-c:${clientIp(req)}`, 30, 10 * 60_000) || !hit(`reset-c-acct:${email.toLowerCase()}`, 10, 10 * 60_000))
+      return fail("尝试过于频繁，请稍后再试", 429);
 
     const record = await prisma.config.findUnique({ where: { key: `reset:${email}` } });
     if (!record) return fail("验证码错误或已过期", 400);
@@ -40,7 +42,11 @@ export async function POST(req: Request) {
 
     await prisma.user.update({
       where: { email },
-      data: { passwordHash: await hashPassword(newPassword) },
+      data: {
+        passwordHash: await hashPassword(newPassword),
+        // 重置密码即吊销所有旧会话（含可能被盗的）
+        tokenVersion: { increment: 1 },
+      },
     });
     await prisma.config.delete({ where: { key: `reset:${email}` } });
 

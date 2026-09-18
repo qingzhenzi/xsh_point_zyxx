@@ -1,11 +1,35 @@
 import { mkdir, writeFile, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { prisma } from "@/lib/prisma";
+import { BizError } from "@/lib/response";
+import { getSetting } from "@/lib/settings";
 
-/** 附件大小上限：5MB */
+/** 默认值：设置项未配置时生效（可在系统设置在线调整） */
 export const MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024;
-/** 单条流水附件数量上限 */
 export const MAX_ATTACHMENTS_PER_LOG = 5;
+export const ORG_ATTACHMENT_QUOTA = 200 * 1024 * 1024;
+
+function parseMbSetting(raw: string, fallbackBytes: number): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n * 1024 * 1024 : fallbackBytes;
+}
+
+/** 单文件大小上限（系统设置 upload_max_size_mb，默认 5MB） */
+export async function getMaxAttachmentSize(): Promise<number> {
+  return parseMbSetting(await getSetting("upload_max_size_mb"), MAX_ATTACHMENT_SIZE);
+}
+
+/** 单次附件数量上限（系统设置 upload_max_count，默认 5） */
+export async function getMaxAttachmentsPerLog(): Promise<number> {
+  const n = Number(await getSetting("upload_max_count"));
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : MAX_ATTACHMENTS_PER_LOG;
+}
+
+/** 组织附件总配额字节数（系统设置 upload_org_quota_mb，默认 200MB） */
+export async function getOrgQuotaBytes(): Promise<number> {
+  return parseMbSetting(await getSetting("upload_org_quota_mb"), ORG_ATTACHMENT_QUOTA);
+}
 
 /** 附件存储根目录（可用 UPLOAD_DIR 环境变量覆盖），默认 backend/uploads */
 export function uploadRoot(): string {
@@ -29,6 +53,23 @@ export interface SavedFile {
   fileSize: number;
   mimeType: string;
   storageKey: string; // 相对 uploadRoot 的存储路径（POSIX 风格）
+}
+
+/**
+ * 组织附件配额检查：本次上传前调用，组织已有附件总大小 + 本次总大小超过配额时拒绝。
+ * 三个 aggregate 走 orgId/alert.orgId 索引，开销可忽略。
+ */
+export async function assertOrgQuota(orgId: string, incomingBytes: number): Promise<void> {
+  const [logSum, eventSum, alertSum, quota] = await Promise.all([
+    prisma.pointLogAttachment.aggregate({ where: { orgId }, _sum: { fileSize: true } }),
+    prisma.scheduleChangeEventAttachment.aggregate({ where: { orgId }, _sum: { fileSize: true } }),
+    prisma.alertAttachment.aggregate({ where: { alert: { orgId } }, _sum: { fileSize: true } }),
+    getOrgQuotaBytes(),
+  ]);
+  const used = (logSum._sum.fileSize ?? 0) + (eventSum._sum.fileSize ?? 0) + (alertSum._sum.fileSize ?? 0);
+  if (used + incomingBytes > quota) {
+    throw new BizError(`组织附件空间已满（已用 ${Math.ceil(used / 1024 / 1024)}MB / 上限 ${Math.round(quota / 1024 / 1024)}MB），请联系管理员清理后重试`, 400);
+  }
 }
 
 /** 保存上传文件到 {root}/{orgId}/{随机id}{ext}，返回附件元数据 */

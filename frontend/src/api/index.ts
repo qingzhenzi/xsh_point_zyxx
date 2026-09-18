@@ -209,6 +209,17 @@ export interface OrgUser {
   user: { id: string; email: string; name: string; prems: string };
 }
 
+/** 公告附件（系统/组织公告通用；系统公告附件公开可下载） */
+export interface AlertAttachment {
+  id: string;
+  alertId: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  /** 是否公开：false 仅管理员 / 组织内成员可下载 */
+  isPublic: boolean;
+}
+
 /** 公告（orgId 为空表示系统公告） */
 export interface Alert {
   id: string;
@@ -217,6 +228,7 @@ export interface Alert {
   active: boolean;
   createdAt: string;
   updatedAt: string;
+  attachments?: AlertAttachment[];
 }
 
 /** 工作模板（描述人员做什么工作） */
@@ -616,6 +628,17 @@ export const alertApi = {
   update: (id: string, data: { content?: string; active?: boolean }) =>
     request<Alert>({ method: "PATCH", url: `/alert/${id}`, data }),
   remove: (id: string) => request<null>({ method: "DELETE", url: `/alert/${id}` }),
+  /** 附件下载/预览地址（公开附件免登录；非公开附件返回错误页） */
+  attachmentUrl: (id: string, download = false) => `/api/alert/attachment/${id}${download ? "?download=1" : ""}`,
+  /** 上传附件（multipart；isPublic 控制是否免登录可下载） */
+  uploadAttachments: (alertId: string, files: File[], isPublic?: boolean) => {
+    const fd = new FormData();
+    fd.append("alertId", alertId);
+    if (typeof isPublic === "boolean") fd.append("public", isPublic ? "1" : "0");
+    for (const f of files) fd.append("files", f);
+    return request<AlertAttachment[]>({ method: "POST", url: "/alert/attachment", data: fd, timeout: 60000 });
+  },
+  removeAttachment: (id: string) => request<null>({ method: "DELETE", url: `/alert/attachment/${id}` }),
 };
 
 /** 流水列表 / 导出共用的筛选参数 */
@@ -1349,6 +1372,8 @@ export const systemApi = {
     request<{ dev: boolean; message: string }>({ method: "POST", url: "/system/settings", data: to ? { to } : {} }),
   /** 首页公开组织列表（免登录，登录页可拉取） */
   publicOrgs: () => request<{ list: PublicOrgItem[] }>({ method: "GET", url: "/public/orgs" }),
+  /** 上传限制（免登录）：单文件 MB / 单次个数，来自系统设置 */
+  uploadLimits: () => request<{ maxSizeMb: number; maxCount: number }>({ method: "GET", url: "/public/upload-limits" }),
   /** 邮件通知队列（仅超管）：列表 + 统计 */
   mailQueue: (params: { status?: string; kind?: string; page?: number; pageSize?: number }) =>
     request<MailQueueResp>({ method: "GET", url: "/system/notify/queue", params }),

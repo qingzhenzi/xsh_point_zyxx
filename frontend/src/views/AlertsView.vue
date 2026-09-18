@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { onMounted, reactive, ref, type Ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Plus, Edit, Delete } from "@element-plus/icons-vue";
-import { alertApi, type Alert } from "@/api";
+import { alertApi, systemApi, type Alert, type AlertAttachment } from "@/api";
 
 /**
  * 系统公告管理（admin+）
@@ -17,10 +17,39 @@ const loading = ref(false);
 
 const createVisible = ref(false);
 const form = reactive({ content: "" });
+const createFiles = ref<never[]>([]);
+/** 新上传的附件是否公开（免登录可下载） */
+const createPublic = ref(true);
+const submitting = ref(false);
 
 const editVisible = ref(false);
 const editing = ref<Alert | null>(null);
 const editForm = reactive({ content: "" });
+/** 已存在的附件（编辑时可移除） */
+const editAttachments = ref<AlertAttachment[]>([]);
+/** 新增附件 */
+const editFiles = ref<never[]>([]);
+/** 新上传附件是否公开 */
+const editPublic = ref(false);
+const saving = ref(false);
+
+/* 附件上传限制（与积分/日程附件同一套系统设置） */
+const upLimits = reactive({ maxSizeMb: 5, maxCount: 5 });
+systemApi.uploadLimits().then((d) => Object.assign(upLimits, d)).catch(() => {});
+
+/** el-upload on-change：单文件超限即时移除 */
+function onFileChange(file: { raw?: File }, list: Ref<never[]>) {
+  if (file.raw && file.raw.size > upLimits.maxSizeMb * 1024 * 1024) {
+    ElMessage.warning(`附件「${file.raw.name}」超过 ${upLimits.maxSizeMb}MB 限制`);
+    list.value = list.value.filter((f: never) => (f as { uid?: number }).uid !== (file as { uid?: number }).uid) as never;
+  }
+}
+function rawFiles(list: Ref<never[]>): File[] {
+  return (list.value as unknown as { raw?: File }[]).map((f) => f.raw).filter((f): f is File => !!f);
+}
+function fmtSize(n: number) {
+  return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.ceil(n / 1024)}KB`;
+}
 
 async function load() {
   loading.value = true;
@@ -38,22 +67,50 @@ async function create() {
     ElMessage.warning("请输入公告内容");
     return;
   }
+  const files = rawFiles(createFiles);
+  if (files.length > upLimits.maxCount) {
+    ElMessage.warning(`附件最多 ${upLimits.maxCount} 个`);
+    return;
+  }
+  submitting.value = true;
   try {
-    await alertApi.create(form.content.trim());
+    const alert = await alertApi.create(form.content.trim());
+    if (files.length) {
+      try {
+        await alertApi.uploadAttachments(alert.id, files, createPublic.value);
+      } catch (err) {
+        ElMessage.warning(`公告已发布，但附件上传失败：${err instanceof Error ? err.message : "未知错误"}`);
+      }
+    }
     ElMessage.success("发布成功");
     createVisible.value = false;
     form.content = "";
+    createFiles.value = [];
     page.value = 1;
     load();
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : "发布失败");
+  } finally {
+    submitting.value = false;
   }
 }
 
 function openEdit(a: Alert) {
   editing.value = a;
   editForm.content = a.content;
+  editAttachments.value = [...(a.attachments ?? [])];
+  editFiles.value = [];
   editVisible.value = true;
+}
+
+async function removeEditAtt(att: AlertAttachment) {
+  try {
+    await alertApi.removeAttachment(att.id);
+    editAttachments.value = editAttachments.value.filter((x) => x.id !== att.id);
+    ElMessage.success("附件已删除");
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "删除失败");
+  }
 }
 
 async function saveEdit() {
@@ -62,13 +119,28 @@ async function saveEdit() {
     return;
   }
   if (!editing.value) return;
+  const files = rawFiles(editFiles);
+  if (editAttachments.value.length + files.length > upLimits.maxCount) {
+    ElMessage.warning(`附件最多 ${upLimits.maxCount} 个`);
+    return;
+  }
+  saving.value = true;
   try {
     await alertApi.update(editing.value.id, { content: editForm.content.trim() });
+    if (files.length) {
+      try {
+        await alertApi.uploadAttachments(editing.value.id, files, editPublic.value);
+      } catch (err) {
+        ElMessage.warning(`内容已保存，但附件上传失败：${err instanceof Error ? err.message : "未知错误"}`);
+      }
+    }
     ElMessage.success("已保存");
     editVisible.value = false;
     load();
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    saving.value = false;
   }
 }
 
@@ -158,6 +230,11 @@ onMounted(load);
           />
           <div class="alert-body">
             <p class="alert-content">{{ a.content }}</p>
+            <div v-if="a.attachments?.length" class="alert-atts">
+              <a v-for="att in a.attachments" :key="att.id" :href="alertApi.attachmentUrl(att.id)" target="_blank" class="att-link">
+                {{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}<span v-if="!att.isPublic" class="att-lock">（不公开）</span><span v-if="att.fileSize" class="att-size">（{{ fmtSize(att.fileSize) }}）</span>
+              </a>
+            </div>
             <p class="alert-time">{{ fmtTime(a.createdAt) }} 发布</p>
           </div>
           <div class="alert-actions">
@@ -179,7 +256,7 @@ onMounted(load);
     </div>
 
     <!-- 发布 -->
-    <el-dialog v-model="createVisible" title="发布公告" width="480px" @closed="form.content = ''">
+    <el-dialog v-model="createVisible" title="发布公告" width="520px" @closed="((form.content = ''), (createFiles = []))">
       <el-input
         v-model="form.content"
         type="textarea"
@@ -188,18 +265,41 @@ onMounted(load);
         maxlength="500"
         show-word-limit
       />
+      <div class="form-label">附件（选填）</div>
+      <el-upload v-model:file-list="createFiles" :auto-upload="false" :limit="upLimits.maxCount" multiple :on-change="(f) => onFileChange(f, createFiles)" :on-exceed="() => ElMessage.warning(`最多 ${upLimits.maxCount} 个附件`)">
+        <el-button>选择附件</el-button>
+        <template #tip>
+          <div class="field-hint">任意类型，单个 ≤ {{ upLimits.maxSizeMb }}MB，最多 {{ upLimits.maxCount }} 个</div>
+          <el-checkbox v-model="createPublic" class="public-check">公开附件（未登录也可下载）</el-checkbox>
+        </template>
+      </el-upload>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" @click="create">发布</el-button>
+        <el-button type="primary" :loading="submitting" @click="create">发布</el-button>
       </template>
     </el-dialog>
 
     <!-- 编辑 -->
-    <el-dialog v-model="editVisible" title="编辑公告" width="480px">
+    <el-dialog v-model="editVisible" title="编辑公告" width="520px">
       <el-input v-model="editForm.content" type="textarea" :rows="5" maxlength="500" show-word-limit />
+      <template v-if="editAttachments.length">
+        <div class="form-label">已有附件</div>
+        <div v-for="att in editAttachments" :key="att.id" class="edit-att-row">
+          <a :href="alertApi.attachmentUrl(att.id)" target="_blank" class="att-link">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}<span v-if="!att.isPublic" class="att-lock">（不公开）</span><span v-if="att.fileSize" class="att-size">（{{ fmtSize(att.fileSize) }}）</span></a>
+          <el-button size="small" type="danger" plain @click="removeEditAtt(att)">移除</el-button>
+        </div>
+      </template>
+      <div class="form-label">新增附件（选填）</div>
+      <el-upload v-model:file-list="editFiles" :auto-upload="false" :limit="upLimits.maxCount" multiple :on-change="(f) => onFileChange(f, editFiles)" :on-exceed="() => ElMessage.warning(`最多 ${upLimits.maxCount} 个附件`)">
+        <el-button>选择附件</el-button>
+        <template #tip>
+          <div class="field-hint">任意类型，单个 ≤ {{ upLimits.maxSizeMb }}MB，总计最多 {{ upLimits.maxCount }} 个</div>
+          <el-checkbox v-model="editPublic" class="public-check">公开新增附件（未登录也可下载）</el-checkbox>
+        </template>
+      </el-upload>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveEdit">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="saveEdit">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -244,6 +344,54 @@ onMounted(load);
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--app-text-muted);
+}
+.alert-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+.att-link {
+  font-size: 12px;
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+.att-link:hover {
+  text-decoration: underline;
+}
+.att-size {
+  color: var(--app-text-muted);
+  font-size: 11px;
+}
+.att-lock {
+  color: #d97706;
+  font-size: 11px;
+}
+.public-check {
+  margin-top: 6px;
+  height: auto;
+}
+.form-label {
+  font-size: 13px;
+  color: var(--app-text-regular, #606266);
+  margin: 14px 0 8px;
+  font-weight: 500;
+}
+.edit-att-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px dashed #f0f0f0;
+}
+.edit-att-row:last-child {
+  border-bottom: none;
+}
+.field-hint {
+  font-size: 12px;
+  color: var(--app-text-muted);
+  line-height: 1.5;
 }
 .alert-actions {
   flex-shrink: 0;

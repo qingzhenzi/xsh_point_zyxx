@@ -19,6 +19,8 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql://app:app_password@postgres:5432/app
+      # ⚠️ 必须替换：后端生产启动会校验密钥，仍为 change-me 占位值将拒绝启动
+      # 生成方式：openssl rand -base64 32
       SESSION_SECRET: please-change-me-to-a-long-random-string
       ALTCHA_HMAC_KEY: please-change-me-altcha-key
       # SMTP_HOST: smtp.example.com

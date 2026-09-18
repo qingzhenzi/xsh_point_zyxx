@@ -46,7 +46,7 @@ export async function GET(req: Request) {
 const createSchema = z.object({
   name: z.string().min(1, "请输入姓名"),
   email: z.string().email("邮箱格式不正确"),
-  password: z.string().min(6, "密码至少 6 位"),
+  password: z.string().min(8, "密码至少 8 位"),
   phone: z.string().optional(),
   description: z.string().nullish(),
   prems: z.enum([ROLES.superadmin, ROLES.admin, ROLES.user]).default(ROLES.user),

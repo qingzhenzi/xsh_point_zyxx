@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox, type FormInstance, type TableInstance, type UploadFile, type UploadInstance, type UploadUserFile } from "element-plus";
 import { Plus, Download, Search, Paperclip } from "@element-plus/icons-vue";
-import { orgApi, type OrgMember, type PointTemplate, type GroupPreset, type WorkTemplate, type TimeSlot } from "@/api";
+import { orgApi, systemApi, type OrgMember, type PointTemplate, type GroupPreset, type WorkTemplate, type TimeSlot } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import UserSelect from "@/components/UserSelect.vue";
 import MemberSelect from "./MemberSelect.vue";
@@ -218,17 +218,18 @@ const pointForm = reactive({
   note: "",
 });
 
-/* 发分附件（≤5MB/个，≤5个） */
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
+/* 发分附件（限制来自系统设置，拉取失败回退默认 5MB/5个） */
+const upLimits = reactive({ maxSizeMb: 5, maxCount: 5 });
+const maxFileSizeBytes = () => upLimits.maxSizeMb * 1024 * 1024;
 const pointFileList = ref<UploadUserFile[]>([]);
 function removeFileAt(files: UploadUserFile[], uid: number | undefined) {
   const i = files.findIndex((f) => f.uid === uid);
   if (i > -1) files.splice(i, 1);
 }
 function onPointFileChange(file: UploadFile, files: UploadUserFile[]) {
-  if (file.raw && file.raw.size > MAX_FILE_SIZE) {
+  if (file.raw && file.raw.size > maxFileSizeBytes()) {
     removeFileAt(files, file.uid);
-    ElMessage.error(`「${file.name}」超过 5MB 限制`);
+    ElMessage.error(`「${file.name}」超过 ${upLimits.maxSizeMb}MB 限制`);
   } else if (file.raw && file.raw.size === 0) {
     removeFileAt(files, file.uid);
     ElMessage.error(`「${file.name}」为空文件`);
@@ -676,6 +677,7 @@ function fmtBalance(p?: number | null) {
 onMounted(() => {
   load();
   loadOrgStats();
+  systemApi.uploadLimits().then((d) => Object.assign(upLimits, d)).catch(() => {});
 });
 /* 供父组件在 tab 切换时刷新数据（跨 tab 操作保证一致性） */
 defineExpose({ reload: load });
@@ -1068,10 +1070,10 @@ defineExpose({ reload: load });
           <el-upload
             v-model:file-list="pointFileList"
             :auto-upload="false"
-            :limit="5"
+            :limit="upLimits.maxCount"
             multiple
             :on-change="onPointFileChange"
-            :on-exceed="() => ElMessage.warning('最多 5 个附件')"
+            :on-exceed="() => ElMessage.warning(`最多 ${upLimits.maxCount} 个附件`)"
           >
             <el-button :icon="Paperclip">选择附件</el-button>
             <template #tip>

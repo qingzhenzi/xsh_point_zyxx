@@ -3,8 +3,9 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate } from "@/api";
+import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp } from "@/api";
 import { useAuthStore } from "@/stores/auth";
+import { fmtDateTime } from "@app/utils/datetime";
 import PermEditor from "@app/components/PermEditor.vue";
 import RangeChips from "@app/components/RangeChips.vue";
 
@@ -347,6 +348,83 @@ function doExport() {
   window.location.href = `/api/system/export?${p.toString()}`;
 }
 
+/* ---------- 邮件通知队列 ---------- */
+const MAIL_STATUS: Record<string, string> = { pending: "待投递", sending: "发送中", sent: "已发送", failed: "失败", dead: "死信" };
+const MAIL_STATUS_COLOR: Record<string, "primary" | "warning" | "success" | "danger"> = { pending: "primary", sending: "warning", sent: "success", failed: "danger", dead: "danger" };
+const MAIL_KIND: Record<string, string> = { point: "积分", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "通用" };
+type MailJob = MailQueueResp["list"][number];
+const qStats = ref<MailQueueResp["stats"] | null>(null);
+const qList = ref<MailJob[]>([]);
+const qTotal = ref(0);
+const qPage = ref(1);
+const qStatus = ref("");
+const qLoading = ref(false);
+const Q_PAGE_SIZE = 20;
+
+async function loadQueue() {
+  qLoading.value = true;
+  try {
+    const d = await systemApi.mailQueue({ status: qStatus.value || undefined, page: qPage.value, pageSize: Q_PAGE_SIZE });
+    qStats.value = d.stats;
+    qTotal.value = d.total;
+    qList.value = qPage.value === 1 ? d.list : [...qList.value, ...d.list];
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+  } finally {
+    qLoading.value = false;
+  }
+}
+function setQStatus(s: string) {
+  if (qStatus.value === s) return;
+  qStatus.value = s;
+  qPage.value = 1;
+  loadQueue();
+}
+function qMore() {
+  qPage.value += 1;
+  loadQueue();
+}
+/** 单条操作：重试（failed/dead）/ 删除 */
+async function jobAction(action: "retry" | "delete", job: MailJob) {
+  try {
+    await showConfirmDialog({ title: action === "retry" ? "重新投递" : "删除邮件", message: `${job.subject}\n收件人：${job.to}` });
+  } catch {
+    return;
+  }
+  try {
+    await systemApi.mailQueueAction(action, job.id);
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已执行" });
+    qPage.value = 1;
+    loadQueue();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+/** 批量运维：手动投递 / 清空已发送 / 清空死信 */
+async function queueAction(action: "dispatch" | "clearSent" | "clearDead") {
+  const conf = {
+    dispatch: { title: "手动投递", message: "立即扫描队列并发送到期邮件？" },
+    clearSent: { title: "清空已发送", message: "删除全部已发送记录？该操作不可恢复" },
+    clearDead: { title: "清空死信", message: "删除全部死信邮件？该操作不可恢复" },
+  }[action];
+  try {
+    await showConfirmDialog(conf);
+  } catch {
+    return;
+  }
+  try {
+    const r = await systemApi.mailQueueAction(action);
+    navigator.vibrate?.(15);
+    const msg = action === "dispatch" ? `成功 ${r.dispatched?.sent ?? 0}，失败 ${r.dispatched?.failed ?? 0}` : `已删除 ${r.deleted ?? 0} 条`;
+    showToast({ type: "success", message: msg });
+    qPage.value = 1;
+    loadQueue();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+
 function onTabChange() {
   if (tab.value === 0) loadStatus();
   else if (tab.value === 1) loadConfig();
@@ -357,7 +435,7 @@ function onTabChange() {
   else if (tab.value === 6) {
     loadSettings();
     loadExportOrgs();
-  }
+  } else if (tab.value === 7) loadQueue();
 }
 
 /* ---------- 系统设置（表单化） ---------- */
@@ -366,7 +444,7 @@ interface SettingItem {
   label: string;
   type: "string" | "password" | "number" | "bool" | "info";
   description: string;
-  group: "mail" | "site" | "security";
+  group: "mail" | "site" | "security" | "notify";
   value: string;
   hasValue: boolean;
   source: "db" | "env" | "unset";
@@ -375,7 +453,7 @@ const settingItems = ref<SettingItem[]>([]);
 const settingForm = ref<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
-const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全" };
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "邮件通知" };
 
 async function loadSettings() {
   try {
@@ -667,6 +745,46 @@ onMounted(() => {
           <van-button type="primary" round block :loading="settingSaving" @click="saveSettings">保存设置</van-button>
         </div>
       </van-tab>
+      <van-tab title="邮件队列">
+        <template v-if="qStats">
+          <div class="sec-title">队列概览</div>
+          <div class="kv-grid">
+            <div class="kv"><span>待投递</span><b>{{ qStats.pending }}</b></div>
+            <div class="kv"><span>发送中</span><b>{{ qStats.sending }}</b></div>
+            <div class="kv"><span>已发送</span><b class="ok">{{ qStats.sent }}</b></div>
+            <div class="kv"><span>失败</span><b class="warn">{{ qStats.failed }}</b></div>
+            <div class="kv"><span>死信</span><b class="bad">{{ qStats.dead }}</b></div>
+          </div>
+          <div class="mq-actions">
+            <van-button size="small" round type="primary" plain icon="play" @click="queueAction('dispatch')">手动投递</van-button>
+            <van-button size="small" round plain icon="delete-o" @click="queueAction('clearSent')">清已发送</van-button>
+            <van-button size="small" round type="danger" plain icon="delete-o" @click="queueAction('clearDead')">清死信</van-button>
+          </div>
+        </template>
+        <div class="ex-chips" style="padding: 8px 16px 0">
+          <span class="ex-chip" :class="{ on: qStatus === '' }" @click="setQStatus('')">全部</span>
+          <span v-for="(label, s) in MAIL_STATUS" :key="s" class="ex-chip" :class="{ on: qStatus === s }" @click="setQStatus(s)">{{ label }}</span>
+        </div>
+        <van-swipe-cell v-for="j in qList" :key="j.id">
+          <div class="mq-item">
+            <div class="mq-top">
+              <span class="mq-subject">{{ j.subject }}</span>
+              <van-tag :type="MAIL_STATUS_COLOR[j.status] ?? 'default'">{{ MAIL_STATUS[j.status] ?? j.status }}</van-tag>
+            </div>
+            <div class="mq-meta">{{ MAIL_KIND[j.kind] ?? j.kind }} · {{ j.to }} · {{ fmtDateTime(j.sentAt ?? j.createdAt) }}</div>
+            <div v-if="j.lastError" class="mq-err">{{ j.lastError }}</div>
+            <div v-else-if="j.status === 'pending'" class="mq-meta">下次尝试：{{ fmtDateTime(j.nextAttemptAt) }} · 第 {{ j.attempts + 1 }}/{{ j.maxAttempts }} 次</div>
+          </div>
+          <template #right>
+            <van-button v-if="j.status === 'failed' || j.status === 'dead'" square type="primary" text="重试" class="sq-btn" @click="jobAction('retry', j)" />
+            <van-button square type="danger" text="删除" class="sq-btn" @click="jobAction('delete', j)" />
+          </template>
+        </van-swipe-cell>
+        <van-empty v-if="!qList.length && !qLoading" description="队列为空" :image-size="70" />
+        <div v-if="qList.length < qTotal" class="pg-pad">
+          <van-button block round plain :loading="qLoading" @click="qMore">加载更多（{{ qList.length }}/{{ qTotal }}）</van-button>
+        </div>
+      </van-tab>
     </van-tabs>
 
     <!-- 首页公开组织选择弹层 -->
@@ -790,6 +908,14 @@ onMounted(() => {
 .kv b { font-size: 14px; color: #323233; }
 .kv b.ok { color: #07c160; }
 .kv b.bad { color: #ee0a24; }
+.kv b.warn { color: #ff976a; }
+.mq-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 16px; }
+.mq-item { padding: 12px 16px; background: #fff; border-bottom: 1px solid #f2f3f5; }
+.mq-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mq-subject { font-size: 14px; color: #323233; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mq-meta { font-size: 12px; color: #969799; margin-top: 4px; word-break: break-all; }
+.mq-err { font-size: 12px; color: #ee0a24; margin-top: 4px; word-break: break-all; }
+.sq-btn { height: 100%; }
 .kv-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: #fff; border-bottom: 1px solid #f7f8fa; }
 .kv-row .k { font-size: 13px; color: #323233; font-family: monospace; }
 .kv-row .v { font-size: 12px; color: #969799; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -9,7 +9,7 @@ const altchaLib = await import("altcha/lib");
 /** E2E 专用账号（与真实用户隔离；密码固定，方便重复跑测试） */
 const E2E_SA = { email: "e2e_sa@example.com", password: "admin123" };
 const E2E_AD = { email: "e2e_ad@example.com", password: "admin123" };
-const E2E_US = { email: "e2e_user@example.com", password: "user123" };
+const E2E_US = { email: "e2e_user@example.com", password: "user12345" };
 
 const stamp = Date.now().toString(36);
 let userCreatedOrgId = "";
@@ -29,16 +29,20 @@ function ok(name, cond, extra = "") {
   }
 }
 
-/** 独立会话（各自 cookie + 各自设备标识 x-client-id，模拟不同浏览器环境） */
+/** 独立会话（各自 cookie + 各自设备标识 x-client-id + 独立随机源 IP，模拟不同浏览器环境；
+ *  后端 clientIp 优先 x-real-ip → 每个会话独立限流桶，跨轮连跑不互相污染。
+ *  生产安全：nginx 会用 $remote_addr 覆盖该头，伪造仅限本地 dev/E2E。） */
 function session() {
   let cookie = "";
   const clientId = crypto.randomUUID();
+  const fakeIp = `10.${1 + Math.floor(Math.random() * 254)}.${1 + Math.floor(Math.random() * 254)}.${1 + Math.floor(Math.random() * 254)}`;
   async function req(method, path, body) {
     const res = await fetch(`${BASE}${path}`, {
       method,
       headers: {
         "Content-Type": "application/json",
         "x-client-id": clientId,
+        "x-real-ip": fakeIp,
         ...(cookie ? { Cookie: cookie } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -46,9 +50,10 @@ function session() {
     const sc = res.headers.get("set-cookie");
     if (sc) cookie = sc.split(";")[0];
     const json = await res.json().catch(() => null);
-    return { status: res.status, json };
+    return { status: res.status, json, ip: fakeIp };
   }
   req._cookie = () => cookie;
+  req._ip = () => fakeIp;
   return req;
 }
 
@@ -91,6 +96,7 @@ console.log("\n── 登录 / 会话 ──");
 const sa = session(); // superadmin
 const ad = session(); // admin（示例组织 owner）
 const us = session(); // 普通用户
+let origDiffVal = ""; // PoW 难度原值（结束时恢复）
 
 {
   const payload = await solveAltcha();
@@ -100,9 +106,23 @@ const us = session(); // 普通用户
   const noAltcha = await sa("POST", "/user/login", { email: E2E_SA.email, password: E2E_SA.password });
   ok("缺少 altcha → 400/401", noAltcha.status === 400 || noAltcha.status === 401, `status=${noAltcha.status}`);
 
+  // altcha 一次性：同一 payload 第二次提交 → 人机验证失败（防重放）
+  const payloadOnce = await solveAltcha();
+  const firstUse = await sa("POST", "/user/login", { email: E2E_SA.email, password: E2E_SA.password, altcha: payloadOnce });
+  const replayUse = await sa("POST", "/user/login", { email: E2E_SA.email, password: E2E_SA.password, altcha: payloadOnce });
+  ok("altcha 一次性消费：重放同一 payload → 拒绝", firstUse.json?.ok === true && replayUse.json?.ok === false);
+
   ok("superadmin 登录", (await login(sa, E2E_SA.email, E2E_SA.password)).json?.ok === true);
   ok("admin 登录", (await login(ad, E2E_AD.email, E2E_AD.password)).json?.ok === true);
   ok("user 登录", (await login(us, E2E_US.email, E2E_US.password)).json?.ok === true);
+
+  // PoW 难度临时降到 1（全轮 E2E 数十次登录求解提速），结束时恢复默认并做一次真实难度验证
+  {
+    const cfgRes = await sa("GET", "/system/config?key=altcha_difficulty");
+    origDiffVal = cfgRes.json?.data?.altcha_difficulty ?? "";
+    const lowered = await sa("PUT", "/system/config", { key: "altcha_difficulty", value: "1" });
+    ok("PoW 难度临时降为 1（E2E 提速）", lowered.json?.ok === true);
+  }
 
   const info = await sa("GET", "/user/info");
   ok("GET /user/info", info.json?.ok === true && info.json.data.email === E2E_SA.email);
@@ -168,6 +188,7 @@ console.log("\n── 系统公告 /alert ──");
 /* ============================ 5. 组织 ============================ */
 console.log("\n── 组织 /org ──");
 let testOrgId = "";
+const archiveTestOrgIds = []; // 归档/批量演练组织，结尾一并清理
 {
   const created = await ad("POST", "/org/info", { name: `__测试组织_${stamp}__`, description: "全量测试" });
   ok("POST 创建组织", created.json?.ok === true, created.json?.error);
@@ -201,6 +222,7 @@ let testOrgId = "";
   {
     const aorg = (await ad("POST", "/org/info", { name: `__归档测试_${stamp}__` })).json.data;
     const aid = aorg.id;
+    archiveTestOrgIds.push(aid);
     // 预置：成员（绑 us 会话）+ 时段 + 日程 → 用于成员侧拦截验证
     const m = (await ad("POST", "/org/manage/user", { orgId: aid, name: "乙", userId: (await us("GET", "/user/info")).json.data.id })).json.data;
     const slot = (await ad("POST", "/org/manage/timeslot", { orgId: aid, name: "上午", startTime: "09:00", endTime: "12:00" })).json.data;
@@ -230,6 +252,7 @@ let testOrgId = "";
     // 批量归档/还原（仅超管）
     const b2 = (await ad("POST", "/org/info", { name: `__批量A_${stamp}__` })).json.data.id;
     const b3 = (await ad("POST", "/org/info", { name: `__批量B_${stamp}__` })).json.data.id;
+    archiveTestOrgIds.push(b2, b3);
     const batchDenied = await ad("POST", "/org/all/batch", { ids: [b2], action: "archive", archiveReason: "x" });
     ok("admin 批量归档 → 403", batchDenied.status === 403);
     const noReasonBatch = await sa("POST", "/org/all/batch", { ids: [b2], action: "archive" });
@@ -789,6 +812,33 @@ console.log("\n── 日程系统 ──");
   const closed = await ad("POST", `/org/manage/schedule/request/${q3.id}/review`, { result: "close" });
   ok("直接关闭申请（含待审提交）", closed.json?.ok === true && closed.json.data.action === "close", closed.json?.error);
 
+  // ---- 上传限制可配置（系统设置 upload_max_count）：改成 1 → 两附件申请被拒 → 清除恢复默认 5 ----
+  {
+    const sU = (await ad("POST", "/org/manage/schedule", { orgId: sid, title: "上传限制演练", orgMemberId: yi.id, pointTemplateId: reward.id })).json.data.list[0];
+    await sa("PUT", "/system/config", { key: "upload_max_count", value: "1" });
+    const fdU = new FormData();
+    fdU.append("data", JSON.stringify({ targetType: "done", title: "超限", content: "x" }));
+    fdU.append("files", new File(["a"], "a.txt", { type: "text/plain" }));
+    fdU.append("files", new File(["b"], "b.txt", { type: "text/plain" }));
+    const overCnt = await fetch(`${BASE}/org/schedule/${sU.id}/request`, { method: "POST", headers: { Cookie: us._cookie() }, body: fdU });
+    const overCntJson = await overCnt.json().catch(() => null);
+    await sa("PUT", "/system/config", { key: "upload_max_count", value: "" });
+    const fdOk = new FormData();
+    fdOk.append("data", JSON.stringify({ targetType: "done", title: "恢复后", content: "x" }));
+    fdOk.append("files", new File(["a"], "a.txt", { type: "text/plain" }));
+    fdOk.append("files", new File(["b"], "b.txt", { type: "text/plain" }));
+    const afterRestore = await fetch(`${BASE}/org/schedule/${sU.id}/request`, { method: "POST", headers: { Cookie: us._cookie() }, body: fdOk });
+    const afterOk = await afterRestore.json().catch(() => null);
+    ok(
+      "上传限制可配置：数量上限改 1 → 两附件被拒；清除后恢复默认",
+      overCnt.status === 400 && (overCntJson?.error || "").includes("1 个") && (afterRestore.status === 200 || afterRestore.status === 201) && afterOk?.data?.events?.[0]?.attachments?.length === 2,
+      `${overCnt.status} ${overCntJson?.error ?? ""} / 恢复后 ${afterRestore.status}`
+    );
+    // 清理该申请，避免干扰后续失败申请段（直接关闭）
+    const qU = (await ad("GET", `/org/manage/schedule/request?orgId=${sid}&status=open`)).json.data.list.find((r) => r.scheduleId === sU.id);
+    if (qU) await ad("POST", `/org/manage/schedule/request/${qU.id}/review`, { result: "close" }).catch(() => {});
+  }
+
   // ---- 失败申请触发罚分模板 ----
   const bal1 = await balOf();
   const failClaim = await us("POST", `/org/schedule/${s3.id}/request`, { targetType: "failed" });
@@ -996,12 +1046,14 @@ console.log("\n── 日程系统 ──");
 /* ============================ 7. 密码重置 ============================ */
 console.log("\n── 密码重置 /user/reset ──");
 {
+  // 用一次性随机邮箱：响应不泄露账号存在性（断言语义不变），且避免跨轮限流桶累积影响连跑稳定性
+  const ghostEmail = `e2e_ghost_${Date.now()}@example.com`;
   const payload = await solveAltcha();
-  const send = await us("POST", "/user/reset", { email: E2E_US.email, altcha: payload });
+  const send = await us("POST", "/user/reset", { email: ghostEmail, altcha: payload });
   // 未配置 SMTP 时会失败（500），配置了则 200；两者都算路由正常
   ok("POST /user/reset 路由可用", [200, 400, 500].includes(send.status), `status=${send.status} ${send.json?.error ?? ""}`);
 
-  const confirm = await us("POST", "/user/reset/confirm", { email: E2E_US.email, code: "000000", password: "newpass123" });
+  const confirm = await us("POST", "/user/reset/confirm", { email: ghostEmail, code: "000000", password: "newpass123" });
   ok("POST /user/reset/confirm（错误码被拒）", confirm.status >= 400, `status=${confirm.status}`);
 }
 
@@ -1294,10 +1346,82 @@ console.log("\n── 清理 ──");
         await prisma.org.delete({ where: { id: rbacOrgId } }).catch(() => {});
         console.log(`  🧹 RBAC 测试组织已删除`);
       }
+      for (const id of archiveTestOrgIds) {
+        await prisma.org.delete({ where: { id } }).catch(() => {});
+      }
+      if (archiveTestOrgIds.length) console.log(`  🧹 归档/批量演练组织 ${archiveTestOrgIds.length} 个已删除`);
     } catch (e) {
       console.log(`  ⚠️ 测试组织清理失败: ${e.message}`);
     }
     await prisma.$disconnect();
+  }
+}
+
+/* ============================ 限流（放最后：会填满限流桶） ============================ */
+{
+  // ① 账号级失败限流（跨 IP 防撞库）：同邮箱连错 10 次 → 错误尝试 429，但正确密码仍可登录（永不误伤）
+  for (let i = 0; i < 10; i++) {
+    const p = await solveAltcha();
+    await us("POST", "/user/login", { email: E2E_US.email, password: `wrong-${i}`, altcha: p });
+  }
+  const locked = await us("POST", "/user/login", { email: E2E_US.email, password: "wrong-final", altcha: await solveAltcha() });
+  const stillOk = await us("POST", "/user/login", { email: E2E_US.email, password: E2E_US.password, altcha: await solveAltcha() });
+  ok("账号级失败限流：10 次失败后拒绝尝试，正确密码仍可登录", locked.json?.ok === false && stillOk.json?.ok === true, `locked=${locked.status}/${locked.json?.error ?? ""} stillOk.ok=${stillOk.json?.ok}`);
+
+  // ② 公开接口限流：分批连发共 315 次假 orgId 请求；用独立 x-real-ip 避免污染其他测试的限流桶
+  let tooMany = 0;
+  for (let batch = 0; batch < 7; batch++) {
+    const statuses = await Promise.all(
+      Array.from({ length: 45 }, () =>
+        fetch(`${BASE}/org/public/nonexistent-org`, { headers: { "x-real-ip": "e2e-flood-ip" } })
+          .then((r) => r.status)
+          .catch(() => 0)
+      )
+    );
+    tooMany += statuses.filter((s) => s === 429).length;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  ok("公开接口限流：高频请求触发 429", tooMany >= 3, `315 次分批连发中 429 = ${tooMany}`);
+
+  // ③ 恢复 PoW 默认难度并验证全链路（默认 3：真机数秒级）
+  // 注意：sa 会话已在登出测试中被登出，这里用新会话
+  const saRe = session();
+  const lg = await login(saRe, E2E_SA.email, E2E_SA.password);
+  ok("重新登录（E2E 提速难度下）", lg.json?.ok === true);
+  const restored = await saRe("PUT", "/system/config", { key: "altcha_difficulty", value: origDiffVal });
+  if (restored.json?.ok !== true) console.log(`  [debug] 恢复 PUT status=${restored.status} body=${JSON.stringify(restored.json)}`);
+  ok("PoW 难度已恢复原值", restored.json?.ok === true, `orig=${origDiffVal || "(默认3)"}`);
+  {
+    const t0 = Date.now();
+    const saFinal = session();
+    const lgFinal = await login(saFinal, E2E_SA.email, E2E_SA.password);
+    const ms = Date.now() - t0;
+    ok("默认难度 3 下 PoW 登录成功（真机数秒级）", lgFinal.json?.ok === true, `solve+login 耗时 ${ms}ms`);
+  }
+
+  // ④ 改密即吊销旧会话（tokenVersion）：管理员改密后，受害者旧会话失效，新密码可登录
+  {
+    const { PrismaClient } = await import("file:////path/to/project/backend/node_modules/@prisma/client/index.js");
+    const prisma = new PrismaClient();
+    const usUser = await prisma.user.findUnique({ where: { email: E2E_US.email }, select: { id: true } });
+    await prisma.$disconnect();
+    const vic = session();
+    const vicLogin = await login(vic, E2E_US.email, E2E_US.password);
+    const oldOk = await vic("GET", "/user/info");
+    const weak = await saRe("PATCH", `/user/manage/${usUser.id}`, { password: "short7p" });
+    ok("密码强度：7 位密码被拒", weak.status === 400, `status=${weak.status} ${weak.json?.error ?? ""}`);
+    const rot = await saRe("PATCH", `/user/manage/${usUser.id}`, { password: "rotated-pass-9" });
+    const oldAfter = await vic("GET", "/user/info");
+    const newLogin = await login(session(), E2E_US.email, "rotated-pass-9");
+    // 改回原密码，保持 E2E 账号稳定（同样会吊销刚才那个新会话，不影响本轮后续——已无后续 us 调用）
+    await saRe("PATCH", `/user/manage/${usUser.id}`, { password: E2E_US.password });
+    const backLogin = await login(session(), E2E_US.email, E2E_US.password);
+    ok(
+      "改密后旧会话吊销 + 新密码可登录",
+      vicLogin.json?.ok === true && oldOk.json?.ok === true && rot.json?.ok === true &&
+      oldAfter.status === 401 && newLogin.json?.ok === true && backLogin.json?.ok === true,
+      `old=${oldOk.status}→${oldAfter.status} new=${newLogin.json?.ok} back=${backLogin.json?.ok}`
+    );
   }
 }
 

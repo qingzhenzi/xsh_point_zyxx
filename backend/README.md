@@ -42,11 +42,37 @@ npm run dev
 
 ### 测试账号
 
-| 角色 | 邮箱 | 密码 |
+`npm run db:seed` 写入（upsert，可重复执行，不破坏已有数据）：
+
+| 角色 | 邮箱 | 默认密码 |
 |---|---|---|
 | 超管 | superadmin@example.com | admin123 |
 | 管理员 | admin@example.com | admin123 |
 | 普通用户 | user@example.com | user123 |
+
+**自定义种子密码**：通过环境变量覆盖默认值（不设置则用上表默认值）。
+
+```bash
+# bash / Linux
+SEED_SUPERADMIN_PASSWORD=<强密码> npm run db:seed
+
+# PowerShell
+$env:SEED_SUPERADMIN_PASSWORD="<强密码>"; npm run db:seed
+```
+
+可用的环境变量：`SEED_SUPERADMIN_PASSWORD`、`SEED_ADMIN_PASSWORD`、`SEED_USER_PASSWORD`。
+
+> ⚠️ `admin123` 等引导密码仅限本地开发。生产环境必须通过环境变量设置强密码，并在首次登录后修改。
+
+### 常见报错
+
+**P2021: The table `main.config` does not exist**（或任意表不存在）
+
+数据库没建表——`dev.db` 是空文件或 schema 新增了模型。执行 `npm run db:push` 同步表结构即可，无需重启 dev server。
+
+**prisma generate 报 EPERM（Windows）**
+
+dev server 正在运行、锁住了 query engine DLL。不影响已有 client；若改了 schema，先停 dev server 再 `db:push`。
 
 ## 数据库：SQLite → PostgreSQL 切换
 

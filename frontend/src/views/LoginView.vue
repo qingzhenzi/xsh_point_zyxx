@@ -4,24 +4,38 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { Message, Lock } from "@element-plus/icons-vue";
 import AltchaWidget from "@/components/AltchaWidget.vue";
-import { authApi, systemApi, ApiError, type PublicOrgItem } from "@/api";
+import { authApi, alertApi, ApiError, type Alert } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
 
-/* 首页公开组织（免登录接口，超管在系统设置中配置） */
-const pubOrgs = ref<PublicOrgItem[]>([]);
+/* 系统公告（公开接口，无需登录，取最近 5 条） */
+const notices = ref<Alert[]>([]);
 onMounted(async () => {
   try {
-    pubOrgs.value = (await systemApi.publicOrgs()).list;
+    notices.value = (await alertApi.list({ page: 1, pageSize: 5 })).list;
   } catch {
-    /* 静默：未配置或网络失败时不展示 */
+    /* 静默：拉取失败时不展示 */
   }
 });
-function openPublic(o: PublicOrgItem) {
-  router.push(`/public/org/${o.id}`);
+
+/* 公告附件：行内 📎N 指示，点击展开/收起附件列表 */
+const expandedAtts = ref<string[]>([]);
+function toggleAtts(id: string) {
+  expandedAtts.value = expandedAtts.value.includes(id) ? expandedAtts.value.filter((x) => x !== id) : [...expandedAtts.value, id];
+}
+
+/** 公告详情弹窗（登录页免登录可看） */
+const noticeVisible = ref(false);
+const detail = ref<Alert | null>(null);
+function openNotice(n: Alert) {
+  detail.value = n;
+  noticeVisible.value = true;
+}
+function fmtDate(iso: string) {
+  return new Date(iso).toLocaleDateString("zh-CN");
 }
 
 const formRef = ref<FormInstance>();
@@ -67,22 +81,7 @@ async function submit() {
 
 <template>
   <div class="auth-page">
-    <!-- 左侧品牌区 -->
-    <div class="brand-panel">
-      <div class="brand-content">
-        <div class="brand-logo">积</div>
-        <h1 class="brand-title">组织与积分管理系统</h1>
-        <p class="brand-desc">成员管理 · 积分发放 · 流水归档 · 数据导出</p>
-        <ul class="brand-features">
-          <li>组织成员与系统账号灵活绑定</li>
-          <li>积分模板一键发放，流水可追溯</li>
-          <li>组预设按工作模板灵活编排</li>
-          <li>CSV 导出，Excel 直接打开不乱码</li>
-        </ul>
-      </div>
-    </div>
-
-    <!-- 右侧表单区 -->
+    <!-- 表单区 -->
     <div class="form-panel">
       <el-card class="form-card">
         <h2 class="form-title">欢迎回来</h2>
@@ -116,20 +115,38 @@ async function submit() {
         </div>
       </el-card>
 
-      <!-- 公开组织（系统设置配置，可多个） -->
-      <div v-if="pubOrgs.length" class="pub-orgs">
-        <div class="pub-orgs-title">公开组织</div>
-        <div class="pub-org-list">
-          <div v-for="o in pubOrgs" :key="o.id" class="pub-org-card">
-            <div class="pub-org-info">
-              <div class="pub-org-name">{{ o.name }}</div>
-              <div class="pub-org-meta">{{ o.memberCount }} 名成员<template v-if="o.description"> · {{ o.description }}</template></div>
-            </div>
-            <el-button v-if="o.publicStats" size="small" round plain type="primary" @click="openPublic(o)">查看公示</el-button>
+      <!-- 系统公告（公开接口，无公告时不占位） -->
+      <div v-if="notices.length" class="sys-notices">
+        <div class="sys-notices-title">系统公告</div>
+        <div v-for="n in notices" :key="n.id" class="sys-notice-wrap">
+          <div class="sys-notice-item" role="button" @click="openNotice(n)">
+            <span class="dot" />
+            <span class="content" :title="n.content">{{ n.content }}</span>
+            <a
+              v-if="n.attachments?.length"
+              class="att-toggle"
+              :title="n.attachments.map((a) => a.fileName).join('、')"
+              @click.stop="toggleAtts(n.id)"
+            >📎{{ n.attachments.length }}</a>
+            <span class="date">{{ fmtDate(n.createdAt) }}</span>
+          </div>
+          <div v-if="expandedAtts.includes(n.id) && n.attachments?.length" class="sys-notice-atts">
+            <a v-for="att in n.attachments" :key="att.id" :href="alertApi.attachmentUrl(att.id)" target="_blank" class="att-link">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</a>
           </div>
         </div>
       </div>
     </div>
+
+    <!-- 公告详情（免登录可看） -->
+    <el-dialog v-model="noticeVisible" :title="`公告详情 · ${fmtDate(detail?.createdAt ?? '')}`" width="480px" append-to-body>
+      <template v-if="detail">
+        <p class="notice-detail-content">{{ detail.content }}</p>
+        <template v-if="detail.attachments?.length">
+          <div class="form-label">附件（{{ detail.attachments.length }}）</div>
+          <a v-for="att in detail.attachments" :key="att.id" :href="alertApi.attachmentUrl(att.id)" target="_blank" class="att-link">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</a>
+        </template>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -137,96 +154,6 @@ async function submit() {
 .auth-page {
   height: 100vh;
   display: flex;
-}
-
-/* ---------- 品牌区 ---------- */
-.brand-panel {
-  flex: 1.1;
-  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 60%, #312e81 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 40px;
-  position: relative;
-  overflow: hidden;
-}
-.brand-panel::before,
-.brand-panel::after {
-  content: "";
-  position: absolute;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-}
-.brand-panel::before {
-  width: 420px;
-  height: 420px;
-  top: -140px;
-  right: -120px;
-}
-.brand-panel::after {
-  width: 300px;
-  height: 300px;
-  bottom: -100px;
-  left: -80px;
-}
-.brand-content {
-  max-width: 420px;
-  position: relative;
-  z-index: 1;
-}
-.brand-logo {
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.18);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  color: #fff;
-  font-size: 26px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 28px;
-}
-.brand-title {
-  color: #fff;
-  font-size: 30px;
-  font-weight: 700;
-  margin: 0 0 10px;
-  letter-spacing: 1px;
-}
-.brand-desc {
-  color: rgba(255, 255, 255, 0.75);
-  font-size: 14px;
-  margin: 0 0 32px;
-}
-.brand-features {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.brand-features li {
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 14px;
-  line-height: 1.6;
-  padding-left: 24px;
-  position: relative;
-  margin-bottom: 12px;
-}
-.brand-features li::before {
-  content: "✓";
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
-  font-size: 11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 /* ---------- 表单区 ---------- */
@@ -242,44 +169,88 @@ async function submit() {
   width: 400px;
   padding: 12px 8px;
 }
-.pub-orgs {
+.sys-notices {
   width: 400px;
   margin-top: 16px;
 }
-.pub-orgs-title {
+.sys-notices-title {
   font-size: 13px;
   font-weight: 600;
   color: #606266;
   margin-bottom: 10px;
 }
-.pub-org-list {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-}
-.pub-org-card {
+.sys-notice-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   background: #fff;
   border: 1px solid #ebeef5;
   border-radius: 10px;
   padding: 10px 12px;
 }
-.pub-org-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: #303133;
+.sys-notice-wrap + .sys-notice-wrap {
+  margin-top: 8px;
 }
-.pub-org-meta {
-  font-size: 12px;
-  color: #909399;
-  margin-top: 3px;
+.sys-notice-wrap .sys-notice-atts {
+  background: #fff;
+  border: 1px solid #ebeef5;
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  margin-top: -8px;
+  padding-top: 12px;
+}
+.sys-notice-item + .sys-notice-item {
+  margin-top: 8px;
+}
+.sys-notice-item .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  flex-shrink: 0;
+}
+.notice-detail-content {
+  margin: 0 0 4px;
+  font-size: 14px;
+  line-height: 1.8;
+  color: #303133;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sys-notice-item .content {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: #303133;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 150px;
+}
+.sys-notice-item .date {
+  font-size: 12px;
+  color: #909399;
+  flex-shrink: 0;
+}
+.sys-notice-item .att-toggle {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--el-color-primary);
+  cursor: pointer;
+  text-decoration: none;
+}
+.sys-notice-atts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0 2px 18px;
+}
+.sys-notice-atts .att-link {
+  font-size: 12px;
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+.sys-notice-atts .att-link:hover {
+  text-decoration: underline;
 }
 .form-title {
   margin: 0 0 6px;

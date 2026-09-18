@@ -41,6 +41,9 @@ export const useOrgCtx = defineStore("orgctx", () => {
     return !!rec && rec.perms.length > 0;
   });
 
+  /** 任一组织是 owner / 超管（决定「组织管理」入口可见性，不随当前组织切换消失） */
+  const isOwnerAnywhere = computed(() => isSuper.value || Object.values(permsMap.value).some((r) => r.owner));
+
   async function load(force = false) {
     if (loaded.value && !force) return;
     const [data, perms] = await Promise.all([
@@ -73,5 +76,5 @@ export const useOrgCtx = defineStore("orgctx", () => {
     localStorage.removeItem("m:orgId");
   }
 
-  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, permsMap, isSuper };
+  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, isOwnerAnywhere, permsMap, isSuper };
 });

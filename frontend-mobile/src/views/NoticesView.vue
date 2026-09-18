@@ -3,9 +3,10 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, alertApi, type Alert } from "@/api";
+import { orgApi, alertApi, type Alert, type AlertAttachment } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
+import FilesUpload from "@app/components/FilesUpload.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -83,16 +84,38 @@ async function loadSystem(reset = false) {
 const showPublish = ref(false);
 const content = ref("");
 const publishing = ref(false);
+const pubFiles = ref<File[]>([]);
+/** 新上传附件是否公开（免登录可下载） */
+const pubPublic = ref(false);
+
+/** 打开公告附件（新窗口；图片 inline 预览，其他自动下载） */
+function openAtt(id: string) {
+  window.open(`/api/alert/attachment/${id}`, "_blank");
+}
+
+/** 公告详情弹层（完整内容 + 附件） */
+const detail = ref<Alert | null>(null);
+function openDetail(a: Alert) {
+  detail.value = a;
+}
 
 async function publish() {
   if (!content.value.trim()) return showToast("请输入公告内容");
   publishing.value = true;
   try {
-    await orgApi.createAlert(ctx.orgId!, content.value.trim());
+    const alert = await orgApi.createAlert(ctx.orgId!, content.value.trim());
+    if (pubFiles.value.length) {
+      try {
+        await alertApi.uploadAttachments(alert.id, pubFiles.value, pubPublic.value);
+      } catch (err) {
+        showToast(`公告已发布，但附件上传失败：${err instanceof Error ? err.message : "未知错误"}`);
+      }
+    }
     navigator.vibrate?.(15);
     showToast({ type: "success", message: "已发布" });
     showPublish.value = false;
     content.value = "";
+    pubFiles.value = [];
     loadPage(true);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "发布失败");
@@ -104,17 +127,43 @@ async function publish() {
 const editing = ref<Alert | null>(null);
 const editContent = ref("");
 const editSaving = ref(false);
+const editAtts = ref<AlertAttachment[]>([]);
+const editFiles = ref<File[]>([]);
+/** 新增附件是否公开 */
+const editPublic = ref(false);
 
 function openEdit(a: Alert) {
   editing.value = a;
   editContent.value = a.content;
+  editAtts.value = [...(a.attachments ?? [])];
+  editFiles.value = [];
+  editPublic.value = false;
 }
+
+async function removeEditAtt(att: AlertAttachment) {
+  try {
+    await alertApi.removeAttachment(att.id);
+    editAtts.value = editAtts.value.filter((x) => x.id !== att.id);
+    navigator.vibrate?.(10);
+    showToast("附件已删除");
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "删除失败");
+  }
+}
+
 async function saveEdit() {
   if (!editing.value) return;
   if (!editContent.value.trim()) return showToast("请输入公告内容");
   editSaving.value = true;
   try {
     await alertApi.update(editing.value.id, { content: editContent.value.trim() });
+    if (editFiles.value.length) {
+      try {
+        await alertApi.uploadAttachments(editing.value.id, editFiles.value, editPublic.value);
+      } catch (err) {
+        showToast(`内容已保存，但附件上传失败：${err instanceof Error ? err.message : "未知错误"}`);
+      }
+    }
     navigator.vibrate?.(15);
     showToast({ type: "success", message: "已保存" });
     editing.value = null;
@@ -171,13 +220,16 @@ onMounted(() => loadPage(true));
     <!-- 组织公告 -->
     <van-pull-refresh v-if="tab === 'org'" v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
-        <div v-for="a in items" :key="a.id" class="m-card notice-card">
+        <div v-for="a in items" :key="a.id" class="m-card notice-card" role="button" @click="openDetail(a)">
           <div class="notice-content">{{ a.content }}</div>
+          <div v-if="a.attachments?.length" class="notice-atts">
+            <span v-for="att in a.attachments" :key="att.id" class="att-chip" @click.stop="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
+          </div>
           <div class="notice-foot">
             <span class="notice-time">{{ fmt(a.createdAt) }}</span>
             <span v-if="canManage" class="notice-ops">
-              <span class="op" @click="openEdit(a)">编辑</span>
-              <span class="op danger" @click="removeAlert(a)">删除</span>
+              <span class="op" @click.stop="openEdit(a)">编辑</span>
+              <span class="op danger" @click.stop="removeAlert(a)">删除</span>
             </span>
           </div>
         </div>
@@ -188,8 +240,11 @@ onMounted(() => loadPage(true));
     <!-- 系统公告 -->
     <van-pull-refresh v-else v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="sysLoading" :finished="sysFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadSystem()">
-        <div v-for="a in sysItems" :key="a.id" class="m-card notice-card sys">
+        <div v-for="a in sysItems" :key="a.id" class="m-card notice-card sys" role="button" @click="openDetail(a)">
           <div class="notice-content">{{ a.content }}</div>
+          <div v-if="a.attachments?.length" class="notice-atts">
+            <span v-for="att in a.attachments" :key="att.id" class="att-chip" @click.stop="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
+          </div>
           <div class="notice-foot"><span class="notice-time">{{ fmt(a.createdAt) }}</span></div>
         </div>
         <van-empty v-if="sysFinished && !sysItems.length" description="暂无系统公告" />
@@ -202,6 +257,12 @@ onMounted(() => loadPage(true));
       <van-cell-group inset>
         <van-field v-model="content" type="textarea" rows="4" autosize maxlength="500" show-word-limit placeholder="公告内容（成员端「首页/公告」可见）" />
       </van-cell-group>
+      <div class="form-sec">附件（选填）</div>
+      <FilesUpload v-model="pubFiles" />
+      <div class="public-row" @click="pubPublic = !pubPublic">
+        <span>{{ pubPublic ? '🔓' : '🔒' }} 公开附件（未登录也可下载）</span>
+        <van-switch v-model="pubPublic" size="20px" @click.stop />
+      </div>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="showPublish = false">取消</van-button>
         <van-button block round type="primary" :loading="publishing" @click="publish">发布</van-button>
@@ -214,9 +275,42 @@ onMounted(() => loadPage(true));
       <van-cell-group inset>
         <van-field v-model="editContent" type="textarea" rows="4" autosize maxlength="500" show-word-limit />
       </van-cell-group>
+      <template v-if="editAtts.length">
+        <div class="form-sec">已有附件</div>
+        <div class="edit-atts">
+          <div v-for="att in editAtts" :key="att.id" class="edit-att-row">
+            <span class="att-chip" @click="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}<template v-if="!att.isPublic">（不公开）</template></span>
+            <span class="att-del" @click="removeEditAtt(att)">删除</span>
+          </div>
+        </div>
+      </template>
+      <div class="form-sec">新增附件（选填）</div>
+      <FilesUpload v-model="editFiles" />
+      <div class="public-row" @click="editPublic = !editPublic">
+        <span>{{ editPublic ? '🔓' : '🔒' }} 公开新增附件（未登录也可下载）</span>
+        <van-switch v-model="editPublic" size="20px" @click.stop />
+      </div>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="editing = null">取消</van-button>
         <van-button block round type="primary" :loading="editSaving" @click="saveEdit">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 公告详情（完整内容 + 附件） -->
+    <van-popup :show="!!detail" position="bottom" round style="min-height: 40vh" @update:show="(v: boolean) => !v && (detail = null)">
+      <template v-if="detail">
+        <div class="popup-title">公告详情</div>
+        <div class="detail-meta">{{ fmt(detail.createdAt) }}</div>
+        <div class="detail-content">{{ detail.content }}</div>
+        <template v-if="detail.attachments?.length">
+          <div class="form-sec">附件（{{ detail.attachments.length }}）</div>
+          <div class="notice-atts detail-atts">
+            <span v-for="att in detail.attachments" :key="att.id" class="att-chip" @click="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
+          </div>
+        </template>
+      </template>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="detail = null">关闭</van-button>
       </div>
     </van-popup>
   </div>
@@ -239,5 +333,35 @@ onMounted(() => loadPage(true));
 .op { font-size: 12px; color: #1989fa; }
 .op.danger { color: #ee0a24; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+/* 附件公开开关 */
+.public-row {
+  display: flex; align-items: center; justify-content: space-between;
+  margin: 12px 16px 0; padding: 10px 12px;
+  background: #f7f8fa; border-radius: 8px;
+  font-size: 13px; color: #323233;
+}
+/* 公告详情弹层 */
+.detail-meta { text-align: center; font-size: 12px; color: #c8c9cc; padding-bottom: 6px; }
+.detail-content {
+  margin: 4px 16px 0; font-size: 14px; color: #323233;
+  line-height: 1.7; white-space: pre-wrap; word-break: break-word;
+}
+.detail-atts { padding: 10px 16px 0; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 16px 0; }
+.notice-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.att-chip {
+  font-size: 12px;
+  color: #1989fa;
+  background: #f0f8ff;
+  border-radius: 6px;
+  padding: 4px 8px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.edit-atts { padding: 8px 16px 0; }
+.edit-att-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
+.att-del { font-size: 12px; color: #ee0a24; flex: none; }
 </style>

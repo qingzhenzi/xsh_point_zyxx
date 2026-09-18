@@ -11,7 +11,7 @@ const updateSchema = z.object({
   name: z.string().min(1).optional(),
   phone: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
-  password: z.string().min(6).optional(),
+  password: z.string().min(8, "密码至少 8 位").optional(),
   prems: z.enum([ROLES.superadmin, ROLES.admin, ROLES.user]).optional(),
   /// 系统级 RBAC 权限（仅 superadmin 可编辑，防提权）
   permissions: z.array(z.string()).optional(),
@@ -57,7 +57,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         ...(data.prems !== undefined && { prems: data.prems }),
         ...(permissionsJson !== undefined && { permissions: permissionsJson }),
         ...(data.active !== undefined && { active: data.active }),
-        ...(data.password !== undefined && { passwordHash: await hashPassword(data.password) }),
+        ...(data.password !== undefined && {
+          passwordHash: await hashPassword(data.password),
+          // 改密即吊销该用户所有旧会话
+          tokenVersion: { increment: 1 },
+        }),
       },
     });
 

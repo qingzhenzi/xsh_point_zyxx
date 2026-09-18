@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { saveUpload, deleteStoredFile, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS_PER_LOG } from "@/lib/storage";
+import { saveUpload, deleteStoredFile, getMaxAttachmentSize, getMaxAttachmentsPerLog, assertOrgQuota } from "@/lib/storage";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { notifyReviewRequest } from "@/lib/notify";
@@ -67,6 +67,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!schedule.active) return fail("该日程已归档", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
     if (!mine.active) return fail("成员已归档，无法提交申请", 400);
+
+    // 附件预检（在申请事务之前）：数量/大小/空文件/组织配额全部通过才执行事务，
+    // 避免"申请已落库但响应 400"留下半成品待审核申请
+    let pendingFiles: File[] = [];
+    if (form) {
+      pendingFiles = form.getAll("files").filter((f): f is File => f instanceof File);
+      if (pendingFiles.length) {
+        const maxSize = await getMaxAttachmentSize();
+        const maxCount = await getMaxAttachmentsPerLog();
+        if (pendingFiles.length > maxCount) return fail(`附件数量不能超过 ${maxCount} 个`, 400);
+        for (const f of pendingFiles) {
+          if (f.size > maxSize) return fail(`附件「${f.name}」超过 ${Math.round(maxSize / 1024 / 1024)}MB 限制`, 400);
+          if (f.size === 0) return fail(`附件「${f.name}」为空文件`, 400);
+        }
+        await assertOrgQuota(schedule.orgId, pendingFiles.reduce((s, f) => s + f.size, 0));
+      }
+    }
 
     // 期望分值校验：配置了模板时受模板约束 —— 范围分模板校 min/max，固定分模板只允许等于模板分值
     const boundTpl = targetType === "done" ? schedule.pointTemplate : schedule.failPointTemplate;
@@ -139,31 +156,21 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       return req0;
     });
 
-    // 附件（≤5 个、单个 ≤5MB，先校验再落盘，失败清理）
+    // 附件落盘（预检已在事务前通过）：失败则清理已落盘文件，避免孤儿文件
     let attachments: { fileName: string; fileSize: number; mimeType: string; storageKey: string }[] = [];
-    if (form) {
-      const files = form.getAll("files").filter((f): f is File => f instanceof File);
-      if (files.length) {
-        if (files.length > MAX_ATTACHMENTS_PER_LOG) {
-          return fail(`附件数量不能超过 ${MAX_ATTACHMENTS_PER_LOG} 个`, 400);
-        }
-        for (const f of files) {
-          if (f.size > MAX_ATTACHMENT_SIZE) return fail(`附件「${f.name}」超过 5MB 限制`, 400);
-          if (f.size === 0) return fail(`附件「${f.name}」为空文件`, 400);
-        }
-        const lastEvent = await prisma.scheduleChangeEvent.findFirst({
-          where: { requestId: request.id },
-          orderBy: { createdAt: "desc" },
+    if (pendingFiles.length) {
+      const lastEvent = await prisma.scheduleChangeEvent.findFirst({
+        where: { requestId: request.id },
+        orderBy: { createdAt: "desc" },
+      });
+      try {
+        for (const f of pendingFiles) attachments.push(await saveUpload(schedule.orgId, f));
+        await prisma.scheduleChangeEventAttachment.createMany({
+          data: attachments.map((a) => ({ ...a, orgId: schedule.orgId, eventId: lastEvent!.id })),
         });
-        try {
-          for (const f of files) attachments.push(await saveUpload(schedule.orgId, f));
-          await prisma.scheduleChangeEventAttachment.createMany({
-            data: attachments.map((a) => ({ ...a, orgId: schedule.orgId, eventId: lastEvent!.id })),
-          });
-        } catch (err) {
-          await Promise.allSettled(attachments.map((a) => deleteStoredFile(a.storageKey)));
-          throw err;
-        }
+      } catch (err) {
+        await Promise.allSettled(attachments.map((a) => deleteStoredFile(a.storageKey)));
+        throw err;
       }
     }
 

@@ -1,5 +1,23 @@
 import { prisma } from "@/lib/prisma";
+import { guardPublic } from "@/lib/ratelimit";
 import { ok, fail, handleError } from "@/lib/response";
+
+/**
+ * 公开统计内存缓存（免登录接口最重查询：全组织流水拉取+聚合）。
+ * key 含数据指纹（流水总数/活跃流水数/活跃成员数）：任何写入都会使指纹变化 → 旧缓存自然失效，
+ * 无需侵入各写路径；高频读只需 3 个索引 count + 缓存命中。多实例部署需换共享缓存。
+ */
+const statsCache = new Map<string, { at: number; body: unknown }>();
+const STATS_TTL_MS = 60_000;
+
+async function statsFingerprint(orgId: string): Promise<string> {
+  const [logTotal, logActive, memberActive] = await Promise.all([
+    prisma.pointLog.count({ where: { orgId } }),
+    prisma.pointLog.count({ where: { orgId, active: true } }),
+    prisma.orgMember.count({ where: { orgId, active: true } }),
+  ]);
+  return `${logTotal}:${logActive}:${memberActive}`;
+}
 
 /**
  * 组织公示分析页（免登录）：
@@ -12,6 +30,8 @@ export async function GET(
   { params }: { params: Promise<{ orgId: string }> }
 ) {
   try {
+    const blocked = guardPublic(req);
+    if (blocked) return blocked;
     const { orgId } = await params;
     const org = await prisma.org.findUnique({ where: { id: orgId } });
     if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
@@ -24,6 +44,11 @@ export async function GET(
     if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
     if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
     const inRange = Object.keys(createdAt).length > 0;
+
+    // 命中缓存直接返回（同组织同指纹同范围 60 秒内不重复聚合；写入后指纹变化自动失效）
+    const cacheKey = `${orgId}|${await statsFingerprint(orgId)}|${startDate ?? ""}|${endDate ?? ""}`;
+    const cached = statsCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < STATS_TTL_MS) return ok(cached.body);
 
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -101,7 +126,7 @@ export async function GET(
     }
     const slotRank = [...slotMap.values()].sort((a, b) => b.count - a.count);
 
-    return ok({
+    const payload = {
       org: { name: org.name, description: org.description, createdAt: org.createdAt },
       stats: {
         memberTotal,
@@ -126,7 +151,9 @@ export async function GET(
       trend,
       templateRank,
       slotRank,
-    });
+    };
+    statsCache.set(cacheKey, { at: Date.now(), body: payload });
+    return ok(payload);
   } catch (e) {
     return handleError(e, "org/public/[orgId]");
   }

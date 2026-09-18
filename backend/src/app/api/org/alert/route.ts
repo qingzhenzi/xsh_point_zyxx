@@ -21,7 +21,13 @@ export async function GET(req: Request) {
     const where = { orgId, active: true };
     const [total, list] = await Promise.all([
       prisma.alert.count({ where }),
-      prisma.alert.findMany({ where, orderBy: { createdAt: "desc" }, skip, take }),
+      prisma.alert.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take,
+        include: { attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, isPublic: true } } },
+      }),
     ]);
     return ok({ total, page, pageSize, list });
   } catch (e) {

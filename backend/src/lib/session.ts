@@ -11,6 +11,8 @@ const secret = new TextEncoder().encode(
 export type SessionPayload = {
   userId: string;
   prems: string;
+  /** 会话版本：与 user.tokenVersion 比对，改密/重置后旧 token 失效（缺失时按 0，兼容旧 token） */
+  tokenVersion?: number;
 };
 
 export async function createSessionToken(payload: SessionPayload): Promise<string> {
@@ -28,6 +30,7 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
     return {
       userId: payload.userId,
       prems: typeof payload.prems === "string" ? payload.prems : "user",
+      tokenVersion: typeof payload.tokenVersion === "number" ? payload.tokenVersion : undefined,
     };
   } catch {
     return null;
