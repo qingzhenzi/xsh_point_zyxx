@@ -16,6 +16,7 @@ import OrgArchived from "@/components/org/OrgArchived.vue";
 import OrgAlerts from "@/components/org/OrgAlerts.vue";
 import OrgSchedule from "@/components/org/OrgSchedule.vue";
 import OrgScheduleTasks from "@/components/org/OrgScheduleTasks.vue";
+import MailTargets from "@/components/system/MailTargets.vue";
 import MySchedule from "@/components/org/MySchedule.vue";
 import OrgAudit from "@/components/org/OrgAudit.vue";
 import OrgPermissions from "@/components/org/OrgPermissions.vue";
@@ -257,6 +258,7 @@ onMounted(load);
             <el-tab-pane name="scheduleTasks" label="定时任务" lazy><OrgScheduleTasks ref="scheduleTasksRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane name="mySchedule" label="我的日程" lazy><MySchedule ref="myScheduleRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="archived" label="归档数据" lazy><OrgArchived ref="archivedRef" :org-id="orgId" /></el-tab-pane>
+            <el-tab-pane v-if="canManage" name="mailtarget" label="邮件投递" lazy><MailTargets :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="audit" label="操作日志" lazy><OrgAudit ref="auditRef" :org-id="orgId" /></el-tab-pane>
             <el-tab-pane v-if="canManage" name="orgusers" label="组织用户" lazy><OrgPermissions :org-id="orgId" :owner-user-id="org?.ownerUserId" :can-edit="canManage" /></el-tab-pane>
             <el-tab-pane name="alerts" label="公告" lazy>

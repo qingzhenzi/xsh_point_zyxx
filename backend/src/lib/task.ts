@@ -2,9 +2,9 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { validateScheduleRefs } from "@/lib/schedule";
 
-/** 定时/条件任务创建/编辑共用 schema */
+/** 定时/条件任务创建/编辑共用 schema（orgId 空 = 系统级任务，仅超管） */
 export const taskSchema = z.object({
-  orgId: z.string().min(1),
+  orgId: z.string().min(1).nullish(),
   name: z.string().trim().min(1, "请输入任务名称").max(50),
   /** once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 / member_created 条件：新成员加入时 */
   triggerType: z.enum(["once", "daily", "weekly", "monthly", "yearly", "member_created"]),
@@ -18,8 +18,8 @@ export const taskSchema = z.object({
   month: z.number().int().min(1).max(12).nullish(),
   /** once：具体触发时间（ISO 字符串） */
   onceAt: z.string().nullish(),
-  /** schedule 创建日程 / point 发放积分 */
-  actionType: z.enum(["schedule", "point"]),
+  /** schedule 创建日程 / point 发放积分 / backup 邮件备份导出 */
+  actionType: z.enum(["schedule", "point", "backup"]),
   /** 旧单目标（兼容）：user 指定成员 / group 指定组（展开）/ all 全体 active 成员；与 targets 二选一 */
   targetType: z.enum(["user", "group", "all"]).nullish(),
   targetUserId: z.string().nullish(),
@@ -50,12 +50,38 @@ export const taskSchema = z.object({
   failPointTemplateId: z.string().nullish(),
   /** 生成日程的过期时长（触发后 N 小时过期） */
   expireHours: z.number().int().min(1).max(8760).nullish(),
+  // ---- 邮件备份内容（actionType=backup）----
+  /** all 全部 / org 指定组织 / users 系统用户 / public 公共统计 / archive 存档 */
+  backupScope: z.enum(["all", "org", "users", "public", "archive"]).nullish(),
+  /** xlsx / json / csv */
+  backupFormat: z.enum(["xlsx", "json", "csv"]).nullish(),
+  /** scope=org 时的目标组织 id */
+  backupOrgId: z.string().nullish(),
+  /** format=csv 时的数据集表名 */
+  backupDataset: z.string().nullish(),
+  /** 备份收件范围：system / org / both */
+  backupTargetScope: z.enum(["system", "org", "both"]).nullish(),
 });
 
 export type TaskInput = z.infer<typeof taskSchema>;
 
+/** 组织级备份任务允许的范围（与 backup.ts 的 ORG_BACKUP_SCOPES 一致；避免循环引用在此内联） */
+const ORG_TASK_BACKUP_SCOPES = ["org", "archive", "public"];
+
 /** 按触发类型/动作类型补全校验，返回错误文案或 null */
 export function validateTaskTriggerAction(data: TaskInput): string | null {
+  // 系统级任务（orgId 空）仅允许备份动作：日程/积分动作均依赖组织上下文（成员/模板）
+  if (!data.orgId && data.actionType !== "backup") return "系统级任务仅支持“邮件备份”动作";
+  // 备份任务：不支持条件触发；需指定范围与格式
+  if (data.actionType === "backup") {
+    if (data.triggerType === "member_created") return "备份任务不支持“新成员加入”条件触发";
+    if (!data.backupScope) return "请选择备份范围";
+    if (!data.backupFormat) return "请选择备份文件格式";
+    if (data.backupScope === "org" && !data.orgId && !data.backupOrgId) return "备份范围为组织时请选择目标组织";
+    if (data.backupFormat === "csv" && !data.backupDataset) return "CSV 格式请选择数据集";
+    if (data.backupTargetScope && !["system", "org", "both"].includes(data.backupTargetScope)) return "无效的收件范围";
+    return null;
+  }
   // 条件任务：新成员加入时触发，无时刻/星期等时间配置，目标 = 触发时新加入的成员
   if (data.triggerType === "member_created") {
     if (data.actionType === "schedule" && !data.title) return "请填写生成的日程标题";
@@ -94,7 +120,31 @@ export function validateTaskTriggerAction(data: TaskInput): string | null {
 }
 
 /** 校验任务目标与引用归属，返回错误文案或 null */
-export async function validateTaskRefs(orgId: string, data: TaskInput): Promise<string | null> {
+export async function validateTaskRefs(orgId: string | null, data: TaskInput): Promise<string | null> {
+  // 备份任务：校验目标组织与数据集，无需成员/模板/时段校验
+  if (data.actionType === "backup") {
+    // 组织级任务权限边界：不可备份全站/系统用户；备份范围 org 时只能备自己
+    if (orgId) {
+      if (!ORG_TASK_BACKUP_SCOPES.includes(data.backupScope ?? ""))
+        return "组织级任务仅支持备份范围：本组织 / 存档数据 / 公共统计";
+      if (data.backupScope === "org" && data.backupOrgId && data.backupOrgId !== orgId)
+        return "组织任务只能备份本组织数据";
+    }
+    if (data.backupScope === "org" && data.backupOrgId) {
+      const org = await prisma.org.findUnique({ where: { id: data.backupOrgId }, select: { id: true, active: true } });
+      if (!org) return "备份目标组织不存在";
+      if (!org.active) return "备份目标组织已归档";
+    }
+    if (data.backupFormat === "csv" && data.backupDataset) {
+      const { DATASET_CATALOG } = await import("@/lib/export");
+      const def = DATASET_CATALOG[data.backupDataset];
+      if (!def) return "数据集不存在";
+      const scope = data.backupScope ?? "all";
+      if (!def.scopes.includes(scope as "all" | "org" | "users" | "public" | "archive")) return `数据集 ${def.title} 不支持备份范围 ${scope}`;
+    }
+    return null;
+  }
+  if (!orgId) return "无效的任务归属";
   // 条件任务：目标 = 触发时新加入的成员，无需校验目标；时段/模板引用照常校验
   if (data.triggerType !== "member_created") {
     if (data.targets?.length) {
@@ -147,8 +197,37 @@ export async function validateTaskRefs(orgId: string, data: TaskInput): Promise<
 }
 
 /** 由校验后的输入组装落库字段（触发无关字段置空）；多目标池时 targetType 存聚合值（user/group/mixed）供列表展示 */
-export function buildTaskData(data: TaskInput, orgId: string) {
+export function buildTaskData(data: TaskInput, orgId: string | null) {
   const onceAt = data.triggerType === "once" && data.onceAt ? new Date(data.onceAt) : null;
+  // 备份任务：落库备份字段，清空日程/积分字段
+  if (data.actionType === "backup") {
+    return {
+      orgId,
+      name: data.name,
+      triggerType: data.triggerType,
+      runTime: data.triggerType === "once" ? null : data.runTime ?? null,
+      weekday: data.triggerType === "weekly" ? data.weekday ?? null : null,
+      dayOfMonth: ["monthly", "yearly"].includes(data.triggerType) ? data.dayOfMonth ?? null : null,
+      month: data.triggerType === "yearly" ? data.month ?? null : null,
+      onceAt,
+      actionType: data.actionType,
+      targetType: "user",
+      targetUserId: null,
+      targetGroupId: null,
+      title: null,
+      content: null,
+      timeSlotId: null,
+      workTemplateId: null,
+      pointTemplateId: null,
+      failPointTemplateId: null,
+      expireHours: null,
+      backupScope: data.backupScope ?? "all",
+      backupFormat: data.backupFormat ?? "xlsx",
+      backupOrgId: data.backupScope === "org" ? (orgId ?? data.backupOrgId ?? null) : null,
+      backupDataset: data.backupFormat === "csv" ? data.backupDataset ?? "point_logs" : null,
+      backupTargetScope: data.backupTargetScope ?? (orgId ? "org" : "system"),
+    };
+  }
   // 条件任务（member_created）：目标 = 触发时新加入的成员，落库占位（user + 空 id）供列表展示
   if (data.triggerType === "member_created") {
     return {

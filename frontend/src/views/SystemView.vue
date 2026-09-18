@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { Plus, Delete, Lock, Collection, Download, Bell, Message } from "@element-plus/icons-vue";
+import { Plus, Delete, Lock, Collection, Download, Bell, Message, Aim, Tickets } from "@element-plus/icons-vue";
 import { systemApi, orgApi, type MailJobItem, type MailQueueResp } from "@/api";
 import { useAuthStore } from "@/stores/auth";
+import MailTargets from "@/components/system/MailTargets.vue";
+import SystemTasks from "@/components/system/SystemTasks.vue";
 
 const auth = useAuthStore();
 const activeTab = ref("cfg");
@@ -187,7 +189,7 @@ const settingForm = reactive<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
 const testMailSending = ref(false);
-const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "通知队列" };
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "通知队列", report: "变动报告 / 备份" };
 
 async function loadSettings() {
   const d = await systemApi.getSettings();
@@ -250,7 +252,7 @@ const mqKind = ref("");
 const mqPage = ref(1);
 const mqLoading = ref(false);
 const mqActing = ref(false);
-const KIND_LABEL: Record<string, string> = { point: "积分变动", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "其他" };
+const KIND_LABEL: Record<string, string> = { point: "积分变动", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "其他", backup: "定时备份", report: "变动报告" };
 const STATUS_META: Record<string, { label: string; type: "info" | "warning" | "success" | "danger" | "primary" }> = {
   pending: { label: "待发送", type: "warning" },
   sending: { label: "发送中", type: "primary" },
@@ -457,7 +459,7 @@ async function mailQueueAct(action: "retry" | "delete" | "clearSent" | "clearDea
             title="设置项优先存数据库，未设置时回退 .env 环境变量。密码类留空 = 不修改。"
             style="margin-bottom: 16px"
           />
-          <template v-for="g in ['site', 'mail', 'security', 'notify']" :key="g">
+          <template v-for="g in ['site', 'mail', 'security', 'notify', 'report']" :key="g">
             <div class="set-group">{{ GROUP_LABELS[g] }}</div>
             <el-form label-width="150px" style="max-width: 760px">
               <template v-for="it in settingItems.filter((x) => x.group === g)" :key="it.key">
@@ -583,6 +585,19 @@ async function mailQueueAct(action: "retry" | "delete" | "clearSent" | "clearDea
             @current-change="(p: number) => { mqPage = p; loadMailQueue(); }"
             style="margin-top: 12px; justify-content: flex-end"
           />
+        </el-tab-pane>
+        <el-tab-pane v-if="auth.isSuperadmin" name="mailtarget">
+          <template #label>
+            <span class="tab-label"><el-icon><Aim /></el-icon> 邮件投递</span>
+          </template>
+          <MailTargets />
+        </el-tab-pane>
+
+        <el-tab-pane v-if="auth.isSuperadmin" name="systask">
+          <template #label>
+            <span class="tab-label"><el-icon><Tickets /></el-icon> 系统任务</span>
+          </template>
+          <SystemTasks />
         </el-tab-pane>
       </el-tabs>
     </div>

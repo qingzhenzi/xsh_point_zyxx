@@ -507,7 +507,7 @@ export interface ScheduleChangeRequest {
 /** 定时触发任务 */
 export interface ScheduledTask {
   id: string;
-  orgId: string;
+  orgId: string | null;
   name: string;
   triggerType: "once" | "daily" | "weekly" | "monthly" | "yearly" | "member_created";
   runTime: string | null;
@@ -515,7 +515,7 @@ export interface ScheduledTask {
   dayOfMonth: number | null;
   month: number | null;
   onceAt: string | null;
-  actionType: "schedule" | "point";
+  actionType: "schedule" | "point" | "backup";
   targetType: "user" | "group" | "all";
   targetUserId: string | null;
   targetGroupId: string | null;
@@ -526,6 +526,12 @@ export interface ScheduledTask {
   pointTemplateId: string | null;
   failPointTemplateId: string | null;
   expireHours: number | null;
+  // ---- 邮件备份（actionType=backup）----
+  backupScope?: "all" | "org" | "users" | "public" | "archive" | null;
+  backupFormat?: "xlsx" | "json" | "csv" | null;
+  backupOrgId?: string | null;
+  backupDataset?: string | null;
+  backupTargetScope?: "system" | "org" | "both" | null;
   nextRunAt: string | null;
   active: boolean;
   archiveReason: string | null;
@@ -556,12 +562,12 @@ export interface ScheduledTask {
 /** 任务执行记录 */
 export interface ScheduledTaskRun {
   id: string;
-  orgId: string;
+  orgId: string | null;
   taskId: string;
   scheduledAt: string;
   executedAt: string;
   result: "success" | "error";
-  detail: { action?: string; created?: number; issued?: number; total?: number; errors?: string[]; error?: string; trigger?: string; memberName?: string } | null;
+  detail: { action?: string; created?: number; issued?: number; total?: number; errors?: string[]; error?: string; trigger?: string; memberName?: string; scope?: string; format?: string; filename?: string; bytes?: number; recipients?: number } | null;
   active: boolean;
   archiveReason: string | null;
   createdAt: string;
@@ -1214,6 +1220,15 @@ export const orgApi = {
       }),
   },
 
+  // ---- 邮件投递目标（组织级） ----
+  mailTargetList: (orgId: string) =>
+    request<{ list: MailTarget[] }>({ method: "GET", url: "/org/manage/mailtarget", params: { orgId } }),
+  mailTargetCreate: (data: { orgId: string; email: string; label?: string; categories?: string; reportMode?: string; active?: boolean }) =>
+    request<MailTarget>({ method: "POST", url: "/org/manage/mailtarget", data }),
+  mailTargetUpdate: (id: string, data: { email?: string; label?: string | null; categories?: string; reportMode?: string; active?: boolean }) =>
+    request<MailTarget>({ method: "PATCH", url: `/org/manage/mailtarget/${id}`, data }),
+  mailTargetRemove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/org/manage/mailtarget/${id}` }),
+
   // ---- 我的日程（成员端） ----
   mySchedule: {
     list: (
@@ -1278,7 +1293,9 @@ export interface TaskPayload {
   dayOfMonth?: number | null;
   month?: number | null;
   onceAt?: string | null;
-  actionType: "schedule" | "point";
+  actionType: "schedule" | "point" | "backup";
+  /** 系统级任务可省略（仅超管，仅 backup 动作） */
+  orgId?: string | null;
   /** 旧单目标（兼容）；多选池提交 targets 时可省略 */
   targetType?: "user" | "group" | "all";
   targetUserId?: string | null;
@@ -1294,6 +1311,25 @@ export interface TaskPayload {
   pointTemplateId?: string | null;
   failPointTemplateId?: string | null;
   expireHours?: number | null;
+  // ---- 邮件备份（actionType=backup）----
+  backupScope?: "all" | "org" | "users" | "public" | "archive";
+  backupFormat?: "xlsx" | "json" | "csv";
+  backupOrgId?: string | null;
+  backupDataset?: string;
+  backupTargetScope?: "system" | "org" | "both";
+}
+
+/** 邮件投递目标 */
+export interface MailTarget {
+  id: string;
+  scope: "system" | "org";
+  orgId: string | null;
+  email: string;
+  label: string | null;
+  categories: string;
+  reportMode: "realtime" | "digest" | "off";
+  active: boolean;
+  createdAt: string;
 }
 
 // ===== 系统配置 =====
@@ -1384,6 +1420,26 @@ export const systemApi = {
       url: "/system/notify/queue",
       data: { action, ...(id ? { id } : {}) },
     }),
+  // ---- 邮件投递目标（系统级，仅超管） ----
+  mailTargetList: () => request<{ list: MailTarget[] }>({ method: "GET", url: "/system/mailtarget" }),
+  mailTargetCreate: (data: { email: string; label?: string; categories?: string; reportMode?: string; active?: boolean }) =>
+    request<MailTarget>({ method: "POST", url: "/system/mailtarget", data }),
+  mailTargetUpdate: (id: string, data: { email?: string; label?: string | null; categories?: string; reportMode?: string; active?: boolean }) =>
+    request<MailTarget>({ method: "PATCH", url: `/system/mailtarget/${id}`, data }),
+  mailTargetRemove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/system/mailtarget/${id}` }),
+  mailTargetTest: (scope: "system" | "org", orgId?: string) =>
+    request<{ queued: number }>({ method: "POST", url: "/system/mailtarget/test", data: { scope, ...(orgId ? { orgId } : {}) } }),
+  // ---- 系统级定时任务（仅超管，仅 backup 动作） ----
+  taskList: (params?: { page?: number; pageSize?: number; active?: string }) =>
+    request<Paged<ScheduledTask>>({ method: "GET", url: "/system/task", params }),
+  taskCreate: (data: TaskPayload) => request<ScheduledTask>({ method: "POST", url: "/system/task", data }),
+  taskUpdate: (id: string, data: TaskPayload) => request<ScheduledTask>({ method: "PATCH", url: `/system/task/${id}`, data }),
+  taskArchive: (id: string, active: boolean, archiveReason?: string) =>
+    request<ScheduledTask>({ method: "POST", url: `/system/task/${id}/archive`, data: { active, archiveReason } }),
+  taskRunNow: (id: string) =>
+    request<{ run: ScheduledTaskRun; nextRunAt: string | null }>({ method: "POST", url: `/system/task/${id}/run` }),
+  taskRuns: (id: string, params?: { page?: number; pageSize?: number; active?: string }) =>
+    request<Paged<ScheduledTaskRun>>({ method: "GET", url: `/system/task/${id}/runs`, params }),
 };
 
 // ===== 通知订阅（登录用户） =====
@@ -1415,6 +1471,8 @@ export interface MailJobItem {
   lastError: string | null;
   sentAt: string | null;
   createdAt: string;
+  /** 附件（backup 类邮件） */
+  attachmentName?: string | null;
 }
 
 export interface MailQueueResp {

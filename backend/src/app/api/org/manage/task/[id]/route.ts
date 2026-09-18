@@ -14,6 +14,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const { id } = await params;
     const task = await prisma.scheduledTask.findUnique({ where: { id }, include: taskInclude });
     if (!task) return fail("任务不存在", 404);
+    if (!task.orgId) return fail("系统级任务请在「系统设置 → 系统任务」中管理", 403);
     if (!(await canReadOrg(auth.user, task.orgId, ["org.task.manage"]))) return fail("无权查看该任务", 403);
     return ok(task);
   } catch (e) {
@@ -29,6 +30,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const { id } = await params;
     const task = await prisma.scheduledTask.findUnique({ where: { id }, include: { targets: true } });
     if (!task) return fail("任务不存在", 404);
+    if (!task.orgId) return fail("系统级任务请在「系统设置 → 系统任务」中管理", 403);
     const body = (await req.json().catch(() => null)) ?? {};
     // 兼容：PATCH 未提交目标（targets 与 targetType 均缺省）时保持原目标不变，避免静默清空
     if (body.targets === undefined && body.targetType === undefined) {

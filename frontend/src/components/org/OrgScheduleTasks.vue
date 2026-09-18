@@ -57,6 +57,11 @@ function triggerText(t: ScheduledTask) {
 }
 
 function actionText(t: ScheduledTask) {
+  if (t.actionType === "backup") {
+    const scopeLabel: Record<string, string> = { all: "全站", org: "本组织", users: "系统用户", public: "公共统计", archive: "存档数据" };
+    const fmtLabel: Record<string, string> = { xlsx: "XLSX", json: "JSON", csv: "CSV" };
+    return `备份 ${scopeLabel[t.backupScope ?? "org"]} → ${fmtLabel[t.backupFormat ?? "xlsx"]} 邮件`;
+  }
   return t.actionType === "schedule" ? `建日程「${t.title ?? "-"}」` : `发积分「${t.pointTemplate?.name ?? "-"}」`;
 }
 
@@ -110,7 +115,12 @@ const form = reactive({
   dayOfMonth: 1,
   month: 1,
   onceAt: "",
-  actionType: "schedule" as "schedule" | "point",
+  actionType: "schedule" as "schedule" | "point" | "backup",
+  // 邮件备份（actionType=backup）：组织级仅本组织/存档/公共
+  backupScope: "org" as "org" | "archive" | "public",
+  backupFormat: "xlsx" as "xlsx" | "json" | "csv",
+  backupDataset: "point_logs",
+  backupTargetScope: "org" as "org" | "both" | "system",
   targetAll: false,
   title: "",
   content: "",
@@ -128,6 +138,7 @@ function openCreate() {
   Object.assign(form, {
     name: "", triggerType: "daily", runTime: "09:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "",
     actionType: "schedule", targetAll: false,
+    backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org",
     title: "", content: "", timeSlotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined,
   });
   dialogVisible.value = true;
@@ -160,7 +171,11 @@ function openEdit(row: ScheduledTask) {
     month: row.month ?? 1,
     onceAt: toLocalInput(row.onceAt),
     actionType: row.actionType,
-    targetAll: !row.targets?.length && row.targetType === "all" && row.triggerType !== "member_created",
+    backupScope: (row.backupScope as "org" | "archive" | "public") ?? "org",
+    backupFormat: (row.backupFormat as "xlsx" | "json" | "csv") ?? "xlsx",
+    backupDataset: row.backupDataset ?? "point_logs",
+    backupTargetScope: (row.backupTargetScope as "org" | "both" | "system") ?? "org",
+    targetAll: !row.targets?.length && row.targetType === "all" && row.triggerType !== "member_created" && row.actionType !== "backup",
     title: row.title ?? "",
     content: row.content ?? "",
     timeSlotIds: (row.slots ?? []).map((s) => s.timeSlotId),
@@ -173,6 +188,25 @@ function openEdit(row: ScheduledTask) {
 }
 
 function buildPayload() {
+  // 备份任务：无目标池/日程/积分字段，组织级只能备本组织
+  if (form.actionType === "backup") {
+    return {
+      orgId: props.orgId,
+      name: form.name.trim(),
+      triggerType: form.triggerType === "member_created" ? "daily" : form.triggerType,
+      runTime: form.triggerType !== "once" ? form.runTime : null,
+      weekday: form.triggerType === "weekly" ? form.weekday : null,
+      dayOfMonth: ["monthly", "yearly"].includes(form.triggerType) ? form.dayOfMonth : null,
+      month: form.triggerType === "yearly" ? form.month : null,
+      onceAt: form.triggerType === "once" && form.onceAt ? new Date(form.onceAt).toISOString() : null,
+      actionType: "backup" as const,
+      backupScope: form.backupScope,
+      backupOrgId: form.backupScope === "org" ? props.orgId : null,
+      backupFormat: form.backupFormat,
+      backupDataset: form.backupFormat === "csv" ? form.backupDataset : null,
+      backupTargetScope: form.backupTargetScope,
+    };
+  }
   // 条件任务（member_created）：无时间配置，目标 = 触发时新加入的成员，无需提交目标
   const isEvent = form.triggerType === "member_created";
   return {
@@ -216,6 +250,10 @@ function validateForm(): string | null {
     return null;
   }
   if (form.triggerType === "once" && !form.onceAt) return "请选择触发时间";
+  if (form.actionType === "backup") {
+    if (form.backupFormat === "csv" && !form.backupDataset) return "CSV 格式请选择数据集";
+    return null;
+  }
   if (form.actionType === "schedule" && !form.title.trim()) return "请填写生成的日程标题";
   if (form.actionType === "point" && !form.pointTemplateId) return "请选择积分模板";
   if (!form.targetAll && !targetPool.value.length) return "请选择目标成员/组或勾选全体成员";
@@ -280,7 +318,13 @@ async function runNow(row: ScheduledTask) {
     const { run } = await orgApi.scheduleTask.runNow(row.id);
     if (run.result === "success") {
       const d = run.detail ?? {};
-      ElMessage.success(d.action === "schedule" ? `已创建 ${d.created ?? 0} 条日程` : `已为 ${d.issued ?? 0}/${d.total ?? 0} 人发放积分`);
+      ElMessage.success(
+        d.action === "schedule"
+          ? `已创建 ${d.created ?? 0} 条日程`
+          : d.action === "backup"
+            ? `备份已入队：${d.recipients ?? 0} 个邮箱 · ${(d.filename as string) ?? ""}`
+            : `已为 ${d.issued ?? 0}/${d.total ?? 0} 人发放积分`
+      );
     } else {
       const errs = run.detail?.errors?.length ? `：${run.detail.errors[0]}` : `：${run.detail?.error ?? "未知错误"}`;
       ElMessage.error(`执行失败${errs}`);
@@ -356,6 +400,10 @@ function runDetailText(run: ScheduledTaskRun) {
   if (!d) return "-";
   const prefix = d.trigger === "member_created" && d.memberName ? `新成员「${d.memberName}」加入：` : "";
   if (d.action === "schedule") return `${prefix}创建日程 ${d.created ?? 0} 条`;
+  if (d.action === "backup") {
+    if (run.result === "success") return `备份已入队 ${d.recipients ?? 0} 个邮箱 · ${(d.filename as string) ?? ""}`;
+    return d.error ?? "备份失败";
+  }
   if (d.action === "point") {
     let s = `${prefix}发放 ${d.issued ?? 0}/${d.total ?? 0} 人`;
     if (d.errors?.length) s += `，失败：${d.errors.join("；")}`;
@@ -393,8 +441,8 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column label="动作" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">
-          <el-tag size="small" :type="row.actionType === 'schedule' ? 'primary' : 'success'" effect="plain">
-            {{ row.actionType === "schedule" ? "创建日程" : "发放积分" }}
+          <el-tag size="small" :type="row.actionType === 'schedule' ? 'primary' : row.actionType === 'backup' ? 'warning' : 'success'" effect="plain">
+            {{ row.actionType === "schedule" ? "创建日程" : row.actionType === "backup" ? "邮件备份" : "发放积分" }}
           </el-tag>
           <span class="action-text">{{ actionText(row) }}</span>
         </template>
@@ -489,9 +537,10 @@ onMounted(async () => {
           <el-radio-group v-model="form.actionType">
             <el-radio-button value="schedule">创建日程</el-radio-button>
             <el-radio-button value="point">发放积分</el-radio-button>
+            <el-radio-button value="backup">邮件备份</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item v-if="form.triggerType !== 'member_created'" label="目标" required>
+        <el-form-item v-if="form.triggerType !== 'member_created' && form.actionType !== 'backup'" label="目标" required>
           <div style="width: 100%">
             <el-checkbox v-model="form.targetAll">全体成员（执行时取当时启用的成员）</el-checkbox>
             <MemberPoolSelect
@@ -511,7 +560,49 @@ onMounted(async () => {
           <el-text size="small" type="info">新加入的成员（自动，无需选择）</el-text>
         </el-form-item>
 
-        <template v-if="form.actionType === 'schedule'">
+        <template v-if="form.actionType === 'backup'">
+          <el-divider content-position="left">备份内容</el-divider>
+          <el-form-item label="备份范围" required>
+            <el-select v-model="form.backupScope" style="width: 100%">
+              <el-option value="org" label="本组织（成员、日程、积分流水等）" />
+              <el-option value="archive" label="存档数据（归档的成员/流水等）" />
+              <el-option value="public" label="公共统计（公示排行等）" />
+            </el-select>
+            <div class="field-hint">组织任务不可备份全站数据；全站备份请由超管在「系统设置 → 系统任务」中配置</div>
+          </el-form-item>
+          <el-form-item label="文件格式" required>
+            <el-radio-group v-model="form.backupFormat">
+              <el-radio-button value="xlsx">XLSX（多表）</el-radio-button>
+              <el-radio-button value="json">JSON（全量）</el-radio-button>
+              <el-radio-button value="csv">CSV（单表）</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="form.backupFormat === 'csv'" label="数据集" required>
+            <el-select v-model="form.backupDataset" style="width: 100%">
+              <el-option value="org_info" label="组织信息" />
+              <el-option value="members" label="成员" />
+              <el-option value="org_users" label="组织用户" />
+              <el-option value="time_slots" label="时段" />
+              <el-option value="point_templates" label="积分模板" />
+              <el-option value="work_templates" label="工作模板" />
+              <el-option value="groups" label="分组" />
+              <el-option value="group_members" label="组成员" />
+              <el-option value="point_logs" label="积分流水" />
+              <el-option value="schedules" label="日程" />
+              <el-option value="schedule_events" label="日程事件" />
+              <el-option value="change_requests" label="日程申请" />
+              <el-option value="notices" label="公告" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="收件邮箱">
+            <el-radio-group v-model="form.backupTargetScope">
+              <el-radio-button value="org">组织邮箱</el-radio-button>
+              <el-radio-button value="both">系统+组织邮箱</el-radio-button>
+            </el-radio-group>
+            <div class="field-hint">发送到「邮件投递」页签中订阅了「定时备份」的邮箱（无需是系统用户）</div>
+          </el-form-item>
+        </template>
+        <template v-else-if="form.actionType === 'schedule'">
           <el-divider content-position="left">生成的日程内容</el-divider>
           <el-form-item label="日程标题" required>
             <el-input v-model="form.title" maxlength="100" />

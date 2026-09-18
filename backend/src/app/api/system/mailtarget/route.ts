@@ -1,0 +1,70 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireAccess } from "@/lib/auth";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+
+/** 校验订阅类别串（逗号分隔，允许 backup / report / *） */
+function validateCategories(v: string): string | null {
+  const parts = v.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const allowed = new Set(["backup", "report", "*"]);
+  return parts.every((p) => allowed.has(p)) ? parts.join(",") : null;
+}
+
+const targetSchema = z.object({
+  email: z.string().trim().toLowerCase().email("邮箱格式不正确"),
+  label: z.string().trim().max(50).nullish(),
+  categories: z.string().trim().max(100).default("*"),
+  reportMode: z.enum(["realtime", "digest", "off"]).default("digest"),
+  active: z.boolean().default(true),
+});
+
+/** 系统级邮件投递目标（scope=system，仅超管/敏感配置权限）：
+ *  GET  /api/system/mailtarget → 列表
+ *  POST /api/system/mailtarget → 新增 */
+export async function GET(req: Request) {
+  try {
+    const auth = await requireAccess("system.config", "superadmin", "无权管理系统邮件投递目标");
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const list = await prisma.mailTarget.findMany({
+      where: { scope: "system" },
+      orderBy: [{ active: "desc" }, { createdAt: "asc" }],
+    });
+    return ok({ list });
+  } catch (e) {
+    return handleError(e, "system/mailtarget");
+  }
+}
+
+export async function POST(req: Request) {
+  try {
+    const auth = await requireAccess("system.config", "superadmin", "无权管理系统邮件投递目标");
+    if (!auth.ok) return fail(auth.error, auth.status);
+    const parsed = targetSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+    const data = parsed.data;
+    const categories = validateCategories(data.categories);
+    if (categories === null) return fail("订阅类别无效（可选：backup、report、*）", 400);
+
+    const dup = await prisma.mailTarget.findFirst({ where: { scope: "system", email: { equals: data.email } } });
+    if (dup) return fail("该邮箱已在系统级投递目标中", 400);
+
+    const row = await prisma.mailTarget.create({
+      data: { scope: "system", orgId: null, email: data.email, label: data.label ?? null, categories, reportMode: data.reportMode, active: data.active },
+    });
+    await recordAudit({
+      ...userOperator(auth.user),
+      orgId: null,
+      scope: "systemCfg",
+      action: "create",
+      targetType: "系统邮件投递目标",
+      targetId: row.id,
+      targetLabel: row.email,
+      detail: briefDetail({ categories, reportMode: row.reportMode, active: row.active }),
+    });
+    return ok(row);
+  } catch (e) {
+    return handleError(e, "system/mailtarget");
+  }
+}

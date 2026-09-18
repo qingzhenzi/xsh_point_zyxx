@@ -12,6 +12,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const { id } = await params;
     const task = await prisma.scheduledTask.findUnique({ where: { id } });
     if (!task) return fail("任务不存在", 404);
+    if (!task.orgId) return fail("系统级任务请在「系统设置 → 系统任务」中管理", 403);
     if (!(await canReadOrg(auth.user, task.orgId, ["org.task.manage"]))) return fail("无权查看该任务", 403);
 
     const { searchParams } = new URL(req.url);

@@ -101,7 +101,7 @@ export async function recordAudit(args: AuditArgs) {
         ? await ensureActor(("operatorUserId" in args ? args.operatorUserId : null) ?? null, ("operatorName" in args ? args.operatorName : null) ?? null, meta)
         : null;
 
-    await prisma.auditLog.create({
+    const createdLog = await prisma.auditLog.create({
       data: {
         orgId: args.orgId ?? null,
         scope: args.scope,
@@ -116,6 +116,9 @@ export async function recordAudit(args: AuditArgs) {
         detail: (args.detail ?? undefined) as Prisma.InputJsonValue | undefined,
       },
     });
+    // 变动报告：向订阅了 report 类别的“实时模式”投递目标旁路入队（异步，不阻塞、不抛错）
+    const { maybeEnqueueRealtimeReport } = await import("@/lib/report");
+    void maybeEnqueueRealtimeReport(createdLog);
   } catch (e) {
     console.error("[audit] 写入失败:", e);
   }

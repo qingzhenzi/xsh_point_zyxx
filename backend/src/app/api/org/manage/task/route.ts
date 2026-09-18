@@ -45,6 +45,7 @@ export async function POST(req: Request) {
     const parsed = taskSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const data = parsed.data;
+    if (!data.orgId) return fail("缺少组织 id", 400); // 系统级任务走 /api/system/task
     const wr = await canWriteOrg(auth.user, data.orgId, "org.task.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 

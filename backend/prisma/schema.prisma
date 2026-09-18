@@ -15,6 +15,32 @@ datasource db {
 }
 
 // ===== 系统配置（邮件、altcha 等参数，key-value） =====
+/// 邮件投递目标：系统级（全站默认收件箱）与组织级（组织收件箱），可配多个邮箱
+model MailTarget {
+  id         String   @id @default(cuid())
+  /// system 系统级 / org 组织级
+  scope      String
+  /// org 级时关联组织；system 级为空
+  orgId      String?  @map("org_id")
+  /// 收件邮箱地址
+  email      String
+  /// 备注（如「运维组」「主席团」）
+  label      String?
+  /// 订阅类别（逗号分隔）：backup 定时备份 / report 变动报告；* = 全部
+  categories String   @default("*")
+  /// 变动报告投递模式：realtime 实时逐条 / digest 定期摘要 / off 不订阅报告
+  reportMode String   @default("digest") @map("report_mode")
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  org Org? @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@index([scope])
+  @@map("mail_target")
+}
+
 model Config {
   id        String   @id @default(cuid())
   key       String   @unique
@@ -137,6 +163,10 @@ model MailJob {
   maxAttempts   Int       @default(3)
   /// 下次尝试时间（重试退避 / 免打扰推迟）
   nextAttemptAt DateTime  @default(now()) @map("next_attempt_at")
+  /// 附件文件名（定时备份导出等）
+  attachmentName String?  @map("attachment_name")
+  /// 附件内容（base64；空 = 无附件）
+  attachmentB64  String?  @map("attachment_b64")
   lastError     String?   @map("last_error")
   sentAt        DateTime? @map("sent_at")
   createdAt     DateTime  @default(now()) @map("created_at")
@@ -173,6 +203,7 @@ model Org {
   schedules    Schedule[]
   scheduledTasks ScheduledTask[]
   auditLogs    AuditLog[]
+  mailTargets  MailTarget[]
 
   @@map("org")
 }
@@ -603,7 +634,8 @@ model ScheduleChangeEventAttachment {
 // ===== 定时触发任务（闹钟：到点创建日程或按模板发放积分） =====
 model ScheduledTask {
   id          String    @id @default(cuid())
-  orgId       String    @map("org_id")
+  /// 组织级任务所属组织；空 = 系统级任务（仅超管可管理）
+  orgId       String?   @map("org_id")
   name        String
   /// once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 / member_created 条件：新成员加入时触发
   triggerType String    @map("trigger_type")
@@ -617,7 +649,7 @@ model ScheduledTask {
   month       Int?
   /// once：具体触发时间
   onceAt      DateTime? @map("once_at")
-  /// schedule 创建日程 / point 发放积分
+  /// schedule 创建日程 / point 发放积分 / backup 邮件备份导出
   actionType  String    @map("action_type")
   /// 目标：user 指定成员 / group 指定组（展开为组员）/ all 全体 active 成员
   targetType  String    @map("target_type")
@@ -632,6 +664,17 @@ model ScheduledTask {
   failPointTemplateId String? @map("fail_point_template_id")
   /// 生成日程的过期时长（触发后 N 小时过期；空 = 不过期）
   expireHours Int?      @map("expire_hours")
+  // ---- 邮件备份内容（actionType=backup）----
+  /// 备份范围：all 全部 / org 指定组织 / users 系统用户 / public 公共统计 / archive 存档
+  backupScope       String? @map("backup_scope")
+  /// 备份文件格式：xlsx / json / csv
+  backupFormat      String? @map("backup_format")
+  /// scope=org 时的目标组织 id
+  backupOrgId       String? @map("backup_org_id")
+  /// format=csv 时的数据集表名
+  backupDataset     String? @map("backup_dataset")
+  /// 备份收件范围：system 系统邮箱 / org 组织邮箱 / both 两者（默认随任务级别）
+  backupTargetScope String? @map("backup_target_scope")
   /// 下次触发时间（执行后滚动更新；once 执行后置空）
   nextRunAt   DateTime? @map("next_run_at")
   active      Boolean   @default(true)
@@ -639,7 +682,7 @@ model ScheduledTask {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org          Org?          @relation(fields: [orgId], references: [id], onDelete: Cascade)
   targetUser   OrgMember?      @relation("taskTargetUser", fields: [targetUserId], references: [id], onDelete: Cascade)
   targetGroup  GroupPreset?  @relation(fields: [targetGroupId], references: [id], onDelete: Cascade)
   timeSlot     TimeSlot?     @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
@@ -659,7 +702,8 @@ model ScheduledTask {
 // ===== 任务执行记录表（只可归档，不可删除） =====
 model ScheduledTaskRun {
   id            String   @id @default(cuid())
-  orgId         String   @map("org_id")
+  /// 组织级任务所属组织；空 = 系统级任务
+  orgId         String?  @map("org_id")
   taskId        String   @map("task_id")
   /// 计划触发时间（补跑时早于实际执行时间）
   scheduledAt   DateTime @map("scheduled_at")

@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { createSchedulesWithEvents, issueTemplatePoints, resolveTaskTargets } from "./schedule";
 import { recordAudit, SYSTEM_OPERATOR } from "./audit";
+import { executeBackup } from "./backup";
+import { dispatchReportDigest } from "./report";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
 const TICK_INTERVAL = 30_000;
@@ -98,7 +100,7 @@ export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null
 /** 执行一个任务（不写记录），返回结果与明细 */
 async function executeTask(
   task: {
-    id: string; orgId: string; name: string; triggerType?: string | null; actionType: string; targetType: string;
+    id: string; orgId: string | null; name: string; triggerType?: string | null; actionType: string; targetType: string;
     targetUserId?: string | null; targetGroupId?: string | null;
     title?: string | null; content?: string | null; timeSlotId?: string | null;
     /** 任务多时段（子表，创建日程时展开） */
@@ -107,6 +109,9 @@ async function executeTask(
     targets?: unknown;
     workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null;
     expireHours?: number | null;
+    // ---- 邮件备份（actionType=backup）----
+    backupScope?: string | null; backupFormat?: string | null; backupOrgId?: string | null;
+    backupDataset?: string | null; backupTargetScope?: string | null;
   },
   scheduledAt: Date,
   /** 手动执行时传入触发用户；定时调度传空 → 流水操作人记为“系统” */
@@ -115,10 +120,30 @@ async function executeTask(
   forceMemberIds?: string[]
 ): Promise<{ result: "success" | "error"; detail: Record<string, unknown> }> {
   try {
+    // 备份任务：无成员目标，直接生成导出并入队收件邮箱
+    if (task.actionType === "backup") {
+      return await executeBackup(
+        {
+          id: task.id,
+          orgId: task.orgId,
+          name: task.name,
+          backupScope: task.backupScope ?? null,
+          backupFormat: task.backupFormat ?? null,
+          backupOrgId: task.backupOrgId ?? null,
+          backupDataset: task.backupDataset ?? null,
+          backupTargetScope: task.backupTargetScope ?? null,
+        },
+        operator ?? null
+      );
+    }
+
     // 条件任务直传目标；否则多目标池（成员+动态组混合）→ 成员列表 + 逐成员模板覆盖；空则回落旧单目标字段
+    // （系统级任务仅支持 backup，已在上方拦截；日程/积分动作必有 orgId）
+    if (!task.orgId) return { result: "error", detail: { error: "系统级任务仅支持「邮件备份」动作" } };
+    const orgId = task.orgId;
     const { orgMemberIds, overrides } = forceMemberIds?.length
       ? { orgMemberIds: [...new Set(forceMemberIds)], overrides: {} }
-      : await resolveTaskTargets(task.orgId, {
+      : await resolveTaskTargets(orgId, {
           targetType: task.targetType,
           targetUserId: task.targetUserId,
           targetGroupId: task.targetGroupId,
@@ -132,7 +157,7 @@ async function executeTask(
         task.expireHours != null ? new Date(scheduledAt.getTime() + task.expireHours * 3_600_000) : null;
       const ids = await prisma.$transaction((tx) =>
         createSchedulesWithEvents(tx, {
-          orgId: task.orgId,
+          orgId,
           orgMemberIds,
           content: {
             title: task.title!,
@@ -166,7 +191,7 @@ async function executeTask(
       try {
         await prisma.$transaction((tx) =>
           issueTemplatePoints(tx, {
-            orgId: task.orgId,
+            orgId,
             orgMemberId,
             templateId: tplId,
             note: `${task.triggerType === "member_created" ? "条件任务" : "定时任务"}：${task.name}`,
@@ -332,6 +357,7 @@ export function startScheduler() {
   // 邮件队列：独立间隔（系统设置 notify_interval_sec，默认 60s），改动后下一轮生效
   const mailTimer = setInterval(() => {
     dispatchMailQueue().catch((e) => console.error("[mail-queue] 投递失败:", e));
+    dispatchReportDigest().catch((e) => console.error("[report] 摘要报告失败:", e));
   }, MAIL_TICK_INTERVAL);
   if (typeof mailTimer.unref === "function") mailTimer.unref();
 }
@@ -381,7 +407,13 @@ export async function dispatchMailQueue(force = false): Promise<{ sent: number; 
     if (!claimed.count) continue;
 
     try {
-      const r = await sendMail(job.to, job.subject, job.text, job.html ?? undefined);
+      const r = await sendMail(
+        job.to,
+        job.subject,
+        job.text,
+        job.html ?? undefined,
+        job.attachmentB64 && job.attachmentName ? [{ filename: job.attachmentName, base64: job.attachmentB64 }] : undefined
+      );
       await prisma.mailJob.update({
         where: { id: job.id },
         data: {

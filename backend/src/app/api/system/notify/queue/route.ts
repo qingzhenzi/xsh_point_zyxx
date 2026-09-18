@@ -24,7 +24,7 @@ export async function GET(req: Request) {
 
     const where = {
       ...(["pending", "sending", "sent", "failed", "dead"].includes(status) ? { status } : {}),
-      ...(["point", "schedule", "review", "notice", "test", "generic"].includes(kind) ? { kind } : {}),
+      ...(["point", "schedule", "review", "notice", "test", "generic", "backup", "report"].includes(kind) ? { kind } : {}),
     };
 
     const [total, list, pending, sending, sent, failed, dead] = await Promise.all([
