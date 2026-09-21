@@ -133,7 +133,7 @@ const testing = ref(false);
 async function sendTest() {
   testing.value = true;
   try {
-    const r = isOrg ? await systemApi.mailTargetTest("org", props.orgId) : await systemApi.mailTargetTest("system");
+    const r = isOrg ? await orgApi.mailTargetTest(props.orgId) : await systemApi.mailTargetTest("system");
     ElMessage.success(`测试邮件已入队，目标 ${r.queued} 个`);
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : "发送失败");

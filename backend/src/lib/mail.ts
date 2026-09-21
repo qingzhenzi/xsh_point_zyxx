@@ -22,7 +22,13 @@ export async function sendMail(
 ): Promise<MailResult> {
   const s = await getSettingsMap();
   const host = s.smtp_host;
-  const from = s.mail_from || "no-reply@example.com";
+  // 发件人：支持「邮箱」/「显示名 <邮箱>」/仅显示名（自动补发信账号地址）
+  const smtpUser = s.smtp_user || "";
+  let from = (s.mail_from || "").trim();
+  if (from && !from.includes("@")) {
+    if (smtpUser) from = `${from} <${smtpUser}>`;
+  }
+  if (!from.includes("@")) from = smtpUser || "no-reply@example.com";
 
   if (!host) {
     console.log(

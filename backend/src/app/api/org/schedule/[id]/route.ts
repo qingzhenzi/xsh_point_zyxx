@@ -24,7 +24,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         workTemplate: { select: { id: true, name: true } },
         pointTemplate: { select: { id: true, name: true, point: true } },
         failPointTemplate: { select: { id: true, name: true, point: true } },
-        events: { orderBy: { createdAt: "asc" } },
+        events: { orderBy: { createdAt: "asc" }, include: { scheduleSlot: { include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } } } },
         changeRequests: {
           where: { active: true },
           orderBy: { createdAt: "desc" },

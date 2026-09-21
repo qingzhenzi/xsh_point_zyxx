@@ -68,7 +68,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           },
         });
       }
-      await prisma.scheduleChangeRequest.update({ where: { id }, data: { status: "closed" } });
+      // 多时段日程：仅当无其他待审核事件时才关闭申请（各时段独立审核，避免未审核事件成为孤儿）
+      const restPending = await prisma.scheduleChangeEvent.count({
+        where: { requestId: id, getActive: null, active: true },
+      });
+      await prisma.scheduleChangeRequest.update({ where: { id }, data: { status: restPending ? "open" : "closed" } });
       if (pendingEvent) {
         notifyReviewResult(pendingEvent.submitterUserId, request.schedule.title, false, auth.user.name).catch(
           (err) => console.error("[notify] 审核结果邮件入队失败:", err)
@@ -146,7 +150,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           reviewerName: auth.user.name,
         },
       });
-      await tx.scheduleChangeRequest.update({ where: { id }, data: { status: "closed" } });
+      // 多时段日程：仅当无其他待审核事件时才关闭申请（各时段独立审核，避免未审核事件成为孤儿）
+      const restPending = await tx.scheduleChangeEvent.count({
+        where: { requestId: id, getActive: null, active: true, id: { not: pendingEvent.id } },
+      });
+      await tx.scheduleChangeRequest.update({ where: { id }, data: { status: restPending ? "open" : "closed" } });
 
       // 发分时段：申请指定时段 > 主时段；发分后标记该时段已发（奖励/负奖励各一次）
       const issueSlot = targetSlot ?? issueSlotFallback;

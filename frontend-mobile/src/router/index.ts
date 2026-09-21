@@ -25,6 +25,7 @@ const router = createRouter({
         { path: "notices", name: "notices", component: () => import("@app/views/NoticesView.vue") },
         { path: "points", name: "points", component: () => import("@app/views/PointsView.vue") },
         { path: "profile", name: "profile", component: () => import("@app/views/ProfileView.vue") },
+        { path: "settings", name: "settings", component: () => import("@app/views/SettingsView.vue") },
         // ---- 管理端补全 ----
         { path: "config", name: "config", component: () => import("@app/views/ConfigView.vue") },
         { path: "schedule-manage", name: "scheduleManage", component: () => import("@app/views/ScheduleManageView.vue") },

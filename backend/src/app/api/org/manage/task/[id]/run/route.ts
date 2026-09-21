@@ -28,7 +28,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       targetType: "定时任务",
       targetId: task.id,
       targetLabel: task.name,
-      detail: briefDetail({ runId: run.id, result: run.result, scheduledAt: run.scheduledAt, nextRunAt: nextRunAt?.toISOString() ?? null }),
+      detail: briefDetail({ ...(run.detail as Record<string, unknown> | null), runId: run.id, result: run.result, scheduledAt: run.scheduledAt, nextRunAt: nextRunAt?.toISOString() ?? null }),
     });
     return ok({ run, nextRunAt });
   } catch (e) {

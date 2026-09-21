@@ -132,7 +132,7 @@ const note = ref("");
 const files = ref<File[]>([]);
 
 async function doSubmit() {
-  if (!pointValue.value || pointValue.value === 0) return;
+  if (pointValue.value == null) return;
   submitting.value = true;
   const results = await Promise.allSettled(
     pickedIds.value.map((mid) =>
@@ -155,7 +155,7 @@ async function doSubmit() {
   const fail = results.find((r) => r.status === "rejected");
   if (okCount === pickedIds.value.length) {
     navigator.vibrate?.(30);
-    showToast({ type: "success", message: `已为 ${okCount} 名成员${pointValue.value > 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value)} 分` });
+    showToast({ type: "success", message: `已为 ${okCount} 名成员${(pointValue.value ?? 0) >= 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value ?? 0)} 分` });
     // 重置流程
     step.value = 0;
     pickedIds.value = [];
@@ -172,15 +172,16 @@ async function doSubmit() {
 
 async function submit() {
   if (!pickedIds.value.length) return showToast("请先选择成员");
-  if (pointValue.value == null || pointValue.value === 0) return showToast("请选择模板或填写分值");
+  // 0 分合法（仅记录操作，不改变余额），只拦未选模板且未填分值
+  if (pointValue.value == null) return showToast("请选择模板或填写分值");
   if (isRangeTpl.value && customPoint.value == null) {
     // 范围模板需要分值
     return showToast("请填写发放分值");
   }
   try {
     await showConfirmDialog({
-      title: pointValue.value > 0 ? "确认发分" : "确认扣分",
-      message: `将为 ${pickedNames.value.join("、")} ${pointValue.value > 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value)} 分${note.value.trim() ? `\n备注：${note.value.trim()}` : ""}`,
+      title: (pointValue.value ?? 0) >= 0 ? "确认发分" : "确认扣分",
+      message: `将为 ${pickedNames.value.join("、")} ${(pointValue.value ?? 0) >= 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value ?? 0)} 分${(pointValue.value ?? 0) === 0 ? "（0 分，仅记录操作）" : ""}${note.value.trim() ? `\n备注：${note.value.trim()}` : ""}`,
     });
     doSubmit();
   } catch {
@@ -299,7 +300,7 @@ async function submit() {
       </div>
       <div class="step-bar safe-bottom">
         <van-button round @click="step = 1">上一步</van-button>
-        <van-button type="primary" round :loading="submitting" @click="submit">确认{{ (pointValue ?? 0) > 0 ? "发放" : "扣除" }}</van-button>
+        <van-button type="primary" round :loading="submitting" @click="submit">确认{{ (pointValue ?? 0) >= 0 ? "发放" : "扣除" }}</van-button>
       </div>
     </div>
   </div>

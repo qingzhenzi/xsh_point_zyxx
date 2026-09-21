@@ -321,7 +321,6 @@ export async function issueTemplatePoints(
   if (!tpl) throw new BizError("积分模板不存在");
   if (!tpl.active) throw new BizError("积分模板已归档，无法发放");
   const delta = args.amountOverride ?? tpl.point;
-  if (delta === 0) throw new BizError("积分变动不能为 0");
   if (tpl.minPoint == null && tpl.maxPoint == null) {
     // 固定分模板：分值由模板唯一确定，不允许覆盖
     if (args.amountOverride != null && args.amountOverride !== tpl.point) {
@@ -345,9 +344,12 @@ export async function issueTemplatePoints(
     ? await client.timeSlot.findFirst({ where: { id: args.timeSlotId }, select: { name: true, startTime: true, endTime: true } })
     : null;
 
-  const current = await client.point.findUnique({ where: { orgMemberId: args.orgMemberId } });
-  const balance = current?.point ?? 0;
-
+  // 余额以流水为准：先聚合 SUM(active 流水)（不含本次），再写流水、覆盖式回写余额
+  const sumAgg = await client.pointLog.aggregate({
+    _sum: { point: true },
+    where: { orgMemberId: args.orgMemberId, active: true },
+  });
+  const balance = sumAgg._sum.point ?? 0;
   const snapshot = {
     memberName: orgMember.name,
     groups: groupMembers.map((gm) => ({ name: gm.groupPreset.name, work: gm.workTemplate?.name ?? null })),
@@ -373,10 +375,11 @@ export async function issueTemplatePoints(
       ...(args.timeSlotId && { timeSlotId: args.timeSlotId }),
     },
   });
+  const newBalance = balance + delta;
   await client.point.upsert({
     where: { orgMemberId: args.orgMemberId },
-    create: { orgId: args.orgId, orgMemberId: args.orgMemberId, point: delta },
-    update: { point: { increment: delta } },
+    create: { orgId: args.orgId, orgMemberId: args.orgMemberId, point: newBalance },
+    update: { point: newBalance },
   });
   // 积分变动通知（与流水同事务入队；订阅开关/免打扰在 notify 内处理；失败不阻断发分）
   if (args.notify) {
@@ -387,7 +390,7 @@ export async function issueTemplatePoints(
       note: args.note ?? null,
       templateName: tpl.name,
       slotName: slot?.name ?? null,
-      balanceAfter: balance + delta,
+      balanceAfter: newBalance,
       operatorName: args.operator?.name ?? null,
     });
   }
@@ -399,35 +402,38 @@ export async function issueTemplatePoints(
  * 且该申请最新一条有效事件已被驳回（getActive=failed）。
  * 仅做展示（列表行 openRejected 字段），不改变日程本身状态。
  */
-/** 待审申请状态：openAwaiting = 最新事件待审核；openRejected = 最新事件被驳回 */
+/** 待审申请状态：openAwaiting = 最新事件待审核；openRejected = 最新事件被驳回；openRequestId = 受理中申请单 id */
 export async function attachOpenRequestState<T extends { id: string; status: string }>(
   rows: T[]
-): Promise<(T & { openAwaiting: boolean; openRejected: boolean })[]> {
+): Promise<(T & { openAwaiting: boolean; openRejected: boolean; openRequestId: string | null; pendingSlotIds: string[] })[]> {
   const pendingIds = rows.filter((r) => r.status === "pending").map((r) => r.id);
-  if (!pendingIds.length) return rows.map((r) => ({ ...r, openAwaiting: false, openRejected: false }));
+  if (!pendingIds.length)
+    return rows.map((r) => ({ ...r, openAwaiting: false, openRejected: false, openRequestId: null, pendingSlotIds: [] }));
   const opens = await prisma.scheduleChangeRequest.findMany({
     where: { scheduleId: { in: pendingIds }, status: "open", active: true },
     select: {
+      id: true,
       scheduleId: true,
       events: {
         where: { active: true },
         orderBy: { createdAt: "desc" },
-        take: 1,
-        select: { getActive: true },
+        select: { getActive: true, scheduleSlotId: true },
       },
     },
   });
-  const awaitingIds = new Set(
-    opens.filter((r) => r.events[0]?.getActive === null).map((r) => r.scheduleId)
-  );
-  const rejectedIds = new Set(
-    opens.filter((r) => r.events[0]?.getActive === "failed").map((r) => r.scheduleId)
-  );
-  return rows.map((r) => ({
-    ...r,
-    openAwaiting: awaitingIds.has(r.id),
-    openRejected: rejectedIds.has(r.id),
-  }));
+  return rows.map((r) => {
+    const open = opens.find((o) => o.scheduleId === r.id);
+    const pendingEvents = open?.events.filter((e) => e.getActive === null) ?? [];
+    const lastEvent = open?.events[0];
+    return {
+      ...r,
+      openAwaiting: pendingEvents.length > 0,
+      openRejected: lastEvent?.getActive === "failed",
+      openRequestId: open?.id ?? null,
+      // 时段级待审核集合：多时段日程中仅这些时段被锁，其余时段可单独打卡
+      pendingSlotIds: [...new Set(pendingEvents.map((e) => e.scheduleSlotId).filter((v): v is string => !!v))],
+    };
+  });
 }
 
 /**

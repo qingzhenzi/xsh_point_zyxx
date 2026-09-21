@@ -109,7 +109,15 @@ const slotIssuedText = (s: ScheduleSlotInfo) => {
   const parts: string[] = [];
   if (s.rewardIssuedAt) parts.push("奖励已发");
   if (s.punishIssuedAt) parts.push("负奖励已发");
+  if (submitRow.value?.pendingSlotIds?.includes(s.id)) parts.push("审核中");
   return parts.length ? `（${parts.join("、")}）` : "";
+};
+/** 时段是否被锁（已发或审核中，不可再提交） */
+const slotLocked = (s: ScheduleSlotInfo) => !!(s.rewardIssuedAt || s.punishIssuedAt || submitRow.value?.pendingSlotIds?.includes(s.id));
+/** 日程是否仍有可提交时段（多时段日程部分时段锁定时其余时段仍可单独打卡） */
+const rowHasFreeSlot = (row: Schedule) => {
+  if (!row.slots?.length) return true;
+  return row.slots.some((s) => !s.rewardIssuedAt && !s.punishIssuedAt && !row.pendingSlotIds?.includes(s.id));
 };
 
 function openSubmit(row: Schedule) {
@@ -134,12 +142,56 @@ function collectFiles(): File[] {
   return (fileList.value as unknown as { raw?: File }[]).map((f) => f.raw).filter((f): f is File => !!f);
 }
 
+/** 客户端 SHA-256（秒传去重；crypto 不可用返回 null 降级普通上传） */
+async function fileSha256(f: File): Promise<string | null> {
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", await f.arrayBuffer());
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
+
+/** 逐文件上传进度（微信式）：每行独立字节级进度，传完定格，避免单条总进度卡 100% */
+interface UploadItemState {
+  name: string;
+  loaded: number;
+  total: number;
+  status: "uploading" | "done" | "failed";
+}
+const uploadItems = ref<UploadItemState[]>([]);
+const uploadingCount = ref(0);
+const fmtKb = (n: number) => (n / 1024).toFixed(n < 1024 * 1024 ? 0 : 1) + "KB";
+
 async function submitRequest() {
   if (!submitRow.value) return;
   if (submitSlotChoices.value.length && !submitForm.scheduleSlotId) return ElMessage.warning("该日程包含多个时段，请选择本次申请对应的时段");
   const files = collectFiles();
+  // 微信式：每个附件独立一行进度（字节级），传完即定格为“已上传”，全部传完后进入提交阶段（不再用单条会卡在 100% 的总进度条）
+  const kb = (n: number) => (n / 1024).toFixed(n < 1024 * 1024 ? 0 : 1) + "KB";
+  uploadItems.value = files.map((f) => ({ name: f.name, loaded: 0, total: f.size, status: "uploading" as const }));
+  uploadingCount.value = files.length;
   submitting.value = true;
   try {
+    const attachmentIds: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const item = uploadItems.value[i];
+      try {
+        const hash = await fileSha256(files[i]);
+        const r = await orgApi.uploadAttachment(submitRow.value.orgId, files[i], (loaded, total) => {
+          item.loaded = loaded;
+          item.total = total;
+        }, hash ?? undefined);
+        item.status = "done";
+        item.loaded = item.total;
+        attachmentIds.push(r.id);
+        uploadingCount.value++;
+      } catch (err) {
+        item.status = "failed";
+        throw err;
+      }
+    }
+    uploadingCount.value = 0; // 上传阶段结束，进入提交阶段（底部显示“正在提交申请…”）
     await orgApi.mySchedule.submit(
       submitRow.value.id,
       {
@@ -148,8 +200,8 @@ async function submitRequest() {
         title: submitForm.title || undefined,
         content: submitForm.content || undefined,
         ...(submitForm.point != null && { point: submitForm.point }),
-      },
-      files
+        ...(attachmentIds.length && { attachmentIds }),
+      }
     );
     ElMessage.success("申请已提交，等待管理者审核");
     submitVisible.value = false;
@@ -158,6 +210,8 @@ async function submitRequest() {
     ElMessage.error(e instanceof Error ? e.message : "提交失败");
   } finally {
     submitting.value = false;
+    uploadItems.value = [];
+    uploadingCount.value = 0;
   }
 }
 
@@ -198,7 +252,21 @@ function hasPendingSubmit(reqs: ScheduleChangeRequest[] | undefined) {
 const canSubmit = computed(() => {
   if (!detail.value) return false;
   const d = detail.value;
-  return d.active && d.status === "pending" && !hasPendingSubmit(d.changeRequests);
+  return d.active && d.status === "pending" && (!hasPendingSubmit(d.changeRequests) || detailHasFreeSlot.value);
+});
+/** 多时段日程：仍有可提交时段时，其余时段可单独打卡（锁粒度为时段而非整日程） */
+const detailHasFreeSlot = computed(() => {
+  const d = detail.value;
+  if (!d) return false;
+  if (!d.slots?.length) return true;
+  const pendingIds = new Set(
+    (d.changeRequests ?? [])
+      .filter((r) => r.status === "open")
+      .flatMap((r) => r.events ?? [])
+      .filter((e) => e.getActive === null && e.active && e.scheduleSlotId)
+      .map((e) => e.scheduleSlotId)
+  );
+  return d.slots.some((s) => !s.rewardIssuedAt && !s.punishIssuedAt && !pendingIds.has(s.id));
 });
 
 function attachmentUrl(id: string, download = false) {
@@ -278,7 +346,7 @@ onMounted(() => {
         <el-table-column label="操作" width="170" fixed="right">
           <template #default="{ row }">
             <el-button size="small" type="primary" plain :icon="View" @click="openDetail(row)">详情</el-button>
-            <el-tooltip v-if="row.active && row.status === 'pending' && row.openAwaiting" content="已有待审核的申请，请等待审核结果" placement="top">
+            <el-tooltip v-if="row.active && row.status === 'pending' && row.openAwaiting && !rowHasFreeSlot(row)" content="已有待审核的申请，请等待审核结果" placement="top">
               <el-button size="small" type="success" :icon="Plus" disabled>申请</el-button>
             </el-tooltip>
             <el-button v-else-if="row.active && row.status === 'pending'" size="small" type="success" :icon="Plus" @click="openSubmit(row)">申请</el-button>
@@ -314,9 +382,10 @@ onMounted(() => {
               :key="s.id"
               :label="`${s.timeSlot?.name ?? s.timeSlotId}${slotIssuedText(s)}`"
               :value="s.id"
+              :disabled="slotLocked(s)"
             />
           </el-select>
-          <div class="field-hint">每个时段的奖励/负奖励各限发放一次；已发过的时段再次申请将无法重复发放</div>
+          <div class="field-hint">每个时段的奖励/负奖励各限发放一次；已发放或审核中的时段不可重复提交，其他时段可单独打卡</div>
         </el-form-item>
         <el-form-item label="标题">
           <el-input v-model="submitForm.title" maxlength="100" placeholder="一句话说明（选填）" />
@@ -340,12 +409,23 @@ onMounted(() => {
           </div>
         </el-form-item>
         <el-form-item label="附件">
-          <el-upload v-model:file-list="fileList" :auto-upload="false" :limit="upLimits.maxCount" multiple :on-change="onFileChange" :on-exceed="() => ElMessage.warning(`最多 ${upLimits.maxCount} 个附件`)">
+          <el-upload v-model:file-list="fileList" :auto-upload="false" :limit="upLimits.maxCount" multiple :on-change="onFileChange" :on-exceed="() => ElMessage.warning(`最多 ${upLimits.maxCount} 个附件`)" :disabled="submitting">
             <el-button>选择附件</el-button>
             <template #tip>
-              <div class="field-hint">任意类型，单个 ≤ {{ upLimits.maxSizeMb }}MB，最多 {{ upLimits.maxCount }} 个</div>
+              <div class="field-hint">任意类型，单个 ≤ {{ upLimits.maxSizeMb }}MB，最多 {{ upLimits.maxCount }} 个；选择后提交时自动上传并逐个显示进度</div>
             </template>
           </el-upload>
+          <!-- 逐文件上传进度（微信式：字节级，传完定格“已上传”） -->
+          <div v-if="uploadItems.length" class="up-list">
+            <div v-for="(it, i) in uploadItems" :key="i" class="up-row">
+              <span class="up-name" :title="it.name">{{ it.name }}</span>
+              <span v-if="it.status === 'uploading'" class="up-pct">{{ fmtKb(it.loaded) }} / {{ fmtKb(it.total) }}</span>
+              <span v-else-if="it.status === 'done'" class="up-done">✓ 已上传</span>
+              <span v-else class="up-fail">✗ 上传失败</span>
+            </div>
+          </div>
+          <div v-if="uploadingCount > 0" class="field-hint">上传中，已完成 {{ uploadingCount }}/{{ uploadItems.length }}…</div>
+          <div v-else-if="submitting && uploadItems.length && uploadItems.every((i) => i.status === 'done')" class="field-hint up-submitting"><el-icon class="is-loading"><Loading /></el-icon> 附件已全部上传，正在提交申请…</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -382,7 +462,7 @@ onMounted(() => {
             <el-descriptions-item label="创建时间">{{ fmtTime(detail.createdAt) }}</el-descriptions-item>
           </el-descriptions>
 
-          <div class="detail-actions" v-if="canSubmit && !detail.openAwaiting">
+          <div class="detail-actions" v-if="canSubmit">
             <el-button type="success" :icon="Plus" @click="openSubmit(detail)">提交完成/失败申请</el-button>
           </div>
           <el-alert
@@ -390,6 +470,28 @@ onMounted(() => {
             type="warning" :closable="false" show-icon style="margin-top: 12px"
             title="已有待审核的申请，请等待审核结果"
           />
+
+          <div class="section-title" v-if="detail.changeRequests?.length">我的申请</div>
+          <div v-for="cr in detail.changeRequests" :key="cr.id" class="my-cr">
+            <div class="my-cr-head">
+              <el-tag size="small" :type="cr.status === 'open' ? 'warning' : 'info'" effect="light">{{ cr.status === 'open' ? '审核中' : '已结束' }}</el-tag>
+              <span class="my-cr-time">{{ fmtTime(cr.createdAt) }}</span>
+            </div>
+            <div v-for="ev in cr.events" :key="ev.id" class="my-cr-ev">
+              <div class="my-cr-line">
+                <el-tag size="small" :type="ev.getActive === 'done' ? 'success' : ev.getActive === 'failed' ? 'danger' : 'warning'" effect="plain">
+                  {{ ev.getActive === 'done' ? '已通过' : ev.getActive === 'failed' ? '已驳回' : '待审核' }}
+                </el-tag>
+                <span>{{ ev.putActive === 'done' ? '完成申请' : '失败申请' }}</span>
+                <span v-if="ev.scheduleSlot?.timeSlot?.name" class="my-cr-slot">（{{ ev.scheduleSlot.timeSlot.name }}）</span>
+              </div>
+              <div v-if="ev.title" class="my-cr-title">{{ ev.title }}</div>
+              <div v-if="ev.content" class="my-cr-content">{{ ev.content }}</div>
+              <div v-if="ev.attachments?.length" class="my-cr-atts">
+                <a v-for="a in ev.attachments" :key="a.id" :href="attachmentUrl(a.id)" target="_blank" class="att-link">📎 {{ a.fileName }}</a>
+              </div>
+            </div>
+          </div>
 
           <div class="section-title">变更记录</div>
           <el-timeline style="padding-left: 4px">
@@ -474,6 +576,25 @@ onMounted(() => {
 .left-hint { margin-left: 6px; color: var(--el-text-color-secondary); }
 .field-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.4; margin-top: 2px; }
 .detail-actions { margin-top: 12px; }
+.my-cr { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; }
+.my-cr-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.my-cr-time { font-size: 12px; color: var(--el-text-color-secondary); }
+.my-cr-ev { padding: 6px 0; border-top: 1px dashed var(--el-border-color-lighter); }
+.my-cr-head + .my-cr-ev { border-top: none; }
+.my-cr-line { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.my-cr-slot { color: var(--el-text-color-secondary); font-size: 12px; }
+.my-cr-title { font-size: 13px; font-weight: 600; margin-top: 4px; }
+.my-cr-content { font-size: 12px; color: var(--el-text-color-regular); margin-top: 2px; white-space: pre-wrap; word-break: break-word; }
+.my-cr-atts { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 8px; }
+.att-link { font-size: 12px; color: var(--el-color-primary); text-decoration: none; }
+.att-link:hover { text-decoration: underline; }
+.up-list { width: 100%; margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.up-row { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.6; }
+.up-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-regular); }
+.up-pct { color: var(--el-text-color-secondary); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.up-done { color: var(--el-color-success); flex-shrink: 0; }
+.up-fail { color: var(--el-color-danger); flex-shrink: 0; }
+.up-submitting { color: var(--el-color-primary); display: flex; align-items: center; gap: 4px; }
 .section-title { font-weight: 600; margin: 18px 0 10px; font-size: 14px; }
 .ev-head { display: flex; align-items: center; gap: 6px; }
 .ev-status { font-size: 12px; color: var(--el-text-color-secondary); }

@@ -122,7 +122,7 @@ const templateOption = computed(() => {
       trigger: "axis",
       formatter: (ps: any[]) => {
         const t = stats[ps[0].dataIndex];
-        return `${t.name}<br/>获得 +${t.earned}　扣除 ${t.spent}<br/>共 ${t.count} 次`;
+        return `${t.name}<br/>获得 +${t.earned}　扣除 ${Math.abs(t.spent)}<br/>共 ${t.count} 次`;
       },
     },
     grid: { left: 8, right: 20, top: 8, bottom: 8, containLabel: true },
@@ -171,7 +171,7 @@ const cards = computed(() => {
   return [
     { label: "成员", value: s.memberTotal, sub: `启用 ${s.memberActive}`, cls: "" },
     { label: "累计余额", value: s.totalBalance, sub: "全体积分合计", cls: "" },
-    { label: `${lb}发放`, value: `+${r.earned}`, sub: `${lb}扣除 ${r.spent}`, cls: "plus" },
+    { label: `${lb}发放`, value: `+${r.earned}`, sub: `${lb}扣除 ${Math.abs(r.spent)}`, cls: "plus" },
     { label: `${lb}净变动`, value: fmtSigned(r.net), sub: `${lb}参与成员 ${r.memberCount}`, cls: r.net > 0 ? "plus" : r.net < 0 ? "minus" : "" },
     { label: `${lb}流水`, value: r.logCount, sub: r.hasFilter ? `${r.startDate?.slice(5)} ~ ${r.endDate?.slice(5)}` : "全部时间", cls: "" },
     { label: "累计发放", value: `+${s.totalEarned}`, sub: `累计扣除 ${s.totalSpent}`, cls: "plus" },

@@ -213,8 +213,9 @@ async function openBind(m: OrgMember) {
 
 async function loadBindOptions(kw: string) {
   try {
-    const d = await orgApi.candidates(ctx.orgId!, kw || undefined);
-    bindOptions.value = (d as unknown as { list?: { id: string; email: string; name: string }[] }).list ?? (d as unknown as { id: string; email: string; name: string }[]);
+    // 绑定候选用 member.manage 门的接口（非 owner 管理员也能绑定），自动排除已绑定本组织的账号
+    const d = await orgApi.bindCandidates(ctx.orgId!, kw || undefined);
+    bindOptions.value = d.list ?? [];
   } catch {
     bindOptions.value = [];
   }
@@ -231,6 +232,24 @@ async function doBind(u: { id: string; email: string; name: string }) {
     loadPage(true);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "绑定失败");
+  }
+}
+
+/** 解绑当前成员的系统账号 */
+async function doUnbind() {
+  if (!bindTarget.value) return;
+  try {
+    await showConfirmDialog({ title: "解绑账号", message: `解除「${bindTarget.value.name}」与 ${bindTarget.value.user?.email ?? "当前账号"} 的绑定？` });
+  } catch {
+    return;
+  }
+  try {
+    await orgApi.updateUser(bindTarget.value.id, { orgId: ctx.orgId!, userId: null });
+    showToast({ type: "success", message: "已解绑" });
+    bindTarget.value = null;
+    loadPage(true);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "解绑失败");
   }
 }
 
@@ -344,7 +363,8 @@ async function openIssue() {
 }
 
 async function submitIssue() {
-  if (issuePoint.value == null || issuePoint.value === 0) return showToast("请选择模板或填写分值");
+  // 0 分合法（仅记录操作），只拦未填分值
+  if (issuePoint.value == null) return showToast("请选择模板或填写分值");
   issuing.value = true;
   const note = issueNote.value.trim();
   const results = await Promise.allSettled(
@@ -490,7 +510,16 @@ onMounted(() => loadPage(true));
       </van-tag>
     </div>
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
-      <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
+      <div v-if="loading && !members.length" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 5" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 50%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 80%" />
+        </div>
+      </div>
+    </div>
+    <van-list v-show="!loading || members.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <van-swipe-cell v-for="m in members" :key="m.id">
           <div class="m-card member-row" @click="onMemberTap(m)">
             <van-icon
@@ -509,6 +538,7 @@ onMounted(() => loadPage(true));
               </div>
               <div class="desc">{{ m.description ?? "" }}{{ boundEmail(m) ? ` · ${boundEmail(m)}` : "" }}</div>
             </div>
+            <div class="bal" :class="{ neg: (m.point?.point ?? 0) < 0 }">{{ m.point?.point ?? 0 }}<span class="bal-unit">分</span></div>
             <van-icon name="arrow" color="#c8c9cc" />
           </div>
           <template #right>
@@ -705,13 +735,17 @@ onMounted(() => loadPage(true));
     <!-- 绑定账号 -->
     <van-popup :show="!!bindTarget" position="bottom" round @update:show="(v: boolean) => !v && (bindTarget = null)">
       <div class="popup-title">绑定账号 · {{ bindTarget?.name }}</div>
+      <div v-if="bindTarget?.user" class="bind-cur">
+        <span class="bind-cur-email">当前：{{ bindTarget.user.email }}</span>
+        <van-button size="small" plain type="danger" @click="doUnbind">解绑</van-button>
+      </div>
       <van-search v-model="bindSearch" placeholder="搜索用户邮箱/昵称" />
       <div class="bind-list">
         <div v-for="u in bindOptions" :key="u.id" class="bind-row" @click="doBind(u)">
           <span class="bind-email">{{ u.email }}</span>
           <span class="bind-name">{{ u.name }}</span>
         </div>
-        <van-empty v-if="!bindOptions.length" description="无可绑定的用户" :image-size="50" />
+        <van-empty v-if="!bindOptions.length" :description="bindSearch ? '没有匹配的用户' : '没有可绑定的用户'" :image-size="50" />
       </div>
     </van-popup>
   </div>
@@ -722,6 +756,9 @@ onMounted(() => loadPage(true));
 .total-hint { font-size: 12px; color: #969799; }
 .filter-tag { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
 .member-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.bal { flex-shrink: 0; font-size: 15px; font-weight: 600; color: #07c160; font-variant-numeric: tabular-nums; }
+.bal.neg { color: #ee0a24; }
+.bal-unit { font-size: 10px; font-weight: 400; color: #969799; margin-left: 1px; }
 .member-row:active { background: #f2f3f5; }
 .avatar { width: 42px; height: 42px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 18px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .avatar.inactive { background: #c8c9cc; }
@@ -766,6 +803,8 @@ onMounted(() => loadPage(true));
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
 .bind-list { max-height: 50vh; overflow-y: auto; padding-bottom: calc(12px + var(--safe-bottom)); }
+.bind-cur { display: flex; align-items: center; justify-content: space-between; padding: 0 18px 10px; }
+.bind-cur-email { font-size: 13px; color: #646566; }
 .bind-row { display: flex; justify-content: space-between; align-items: center; padding: 13px 18px; font-size: 14px; border-bottom: 1px solid #f2f3f5; }
 .bind-row:active { background: #f2f3f5; }
 .bind-email { color: #323233; }

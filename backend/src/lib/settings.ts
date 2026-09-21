@@ -40,6 +40,7 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: "notify_retry_backoff_sec", label: "重试退避基数（秒）", type: "number", description: "第 n 次重试等待 基数×2^(n-1) 秒（10-86400，默认 300）", group: "notify" },
   { key: "notify_sent_keep_days", label: "已发送保留天数", type: "number", description: "超期已发送记录自动清理（1-365，默认 30）", group: "notify" },
   { key: "report_enabled", label: "变动报告邮件总开关", type: "bool", description: "关闭后不再向「邮件投递」目标发送变动报告（定时备份不受影响）", group: "report" },
+  { key: "report_exclude_scopes", label: "报告排除范围", type: "string", description: "不推送的变动类型，逗号分隔（默认留空 = 全部推送，含登录通知；填 auth 可不推送登录/密码重置）", group: "report" },
   { key: "report_digest_interval_min", label: "摘要报告间隔（分钟）", type: "number", description: "定期摘要模式的报告汇邮间隔（5-1440，默认 60）", group: "report" },
   { key: "report_digest_max_rows", label: "摘要报告条数上限", type: "number", description: "每封摘要最多包含的变动条数（10-1000，默认 200，超出提示截断）", group: "report" },
   { key: "backup_attachment_max_mb", label: "备份附件上限（MB）", type: "number", description: "定时备份邮件附件大小上限（1-25，默认 20；超出则中止发送并记录失败）", group: "report" },

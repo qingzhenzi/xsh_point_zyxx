@@ -76,7 +76,7 @@ export interface TargetMailInput {
 
 /**
  * 向一组目标入队邮件（逐目标一条 MailJob；同邮箱去重）。
- * nextAttemptAt 推迟一个节流间隔，避免与用户通知抢首批配额。
+ * nextAttemptAt 短暂推迟（≤15s）：用户通知仍优先占首批配额，报告/备份邮件在下一拍投出。
  * 返回入队数。
  */
 export async function enqueueToTargets(targets: MailTargetRow[], input: TargetMailInput): Promise<number> {
@@ -98,7 +98,7 @@ export async function enqueueToTargets(targets: MailTargetRow[], input: TargetMa
         orgId: input.orgId ?? null,
         attachmentName: input.attachments?.[0]?.filename ?? null,
         attachmentB64: input.attachments?.[0]?.base64 ?? null,
-        nextAttemptAt: new Date(Date.now() + Math.max(cfg.intervalSec, 10) * 1000),
+        nextAttemptAt: new Date(Date.now() + Math.min(cfg.intervalSec, 15) * 1000),
       },
     });
     queued++;

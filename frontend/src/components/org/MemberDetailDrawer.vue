@@ -103,7 +103,7 @@ const templateOption = computed(() => {
   return {
     tooltip: { trigger: "axis", formatter: (ps: any[]) => {
       const t = stats[ps[0].dataIndex];
-      return `${t.name}<br/>获得 +${t.earned}　扣除 ${t.spent}<br/>共 ${t.count} 次`;
+      return `${t.name}<br/>获得 +${t.earned}　扣除 ${Math.abs(t.spent)}<br/>共 ${t.count} 次`;
     } },
     grid: { left: 8, right: 20, top: 8, bottom: 8, containLabel: true },
     xAxis: { type: "value", splitLine: { lineStyle: { type: "dashed" } } },
@@ -158,6 +158,17 @@ async function loadLogs() {
 
 /** 流水明细筛选（类型：全部/流水/归档；方向：全部/加分/扣分） */
 const logFilter = reactive({ type: "", direction: "" });
+
+/** 流水明细默认折叠，展开后加载并查看全部 */
+const logsOpen = ref(false);
+const logsLoaded = ref(false);
+function toggleLogs() {
+  logsOpen.value = !logsOpen.value;
+  if (logsOpen.value && !logsLoaded.value) {
+    logsLoaded.value = true;
+    loadLogs();
+  }
+}
 function applyLogFilter() {
   logPage.value = 1;
   loadLogs();
@@ -272,8 +283,9 @@ watch(
       granularity.value = "day";
       logRange.value = null;
       logPage.value = 1;
+      logsOpen.value = false;
+      logsLoaded.value = false;
       loadStats();
-      loadLogs();
     }
   }
 );
@@ -332,9 +344,15 @@ watch(logRange, () => {
         <EChart v-if="templateOption" :option="templateOption" height="200px" />
         <div v-else class="empty-chart td-muted">暂无模板数据</div>
 
-        <!-- 流水明细（日期/类型/方向筛选） -->
-        <div class="section-head">
-          <span class="section-title">流水明细</span>
+        <!-- 流水明细（日期/类型/方向筛选；默认折叠，展开查看全部） -->
+        <div class="section-head logs-collapse" @click="toggleLogs">
+          <span class="section-title">
+            流水明细
+            <span v-if="summary?.logCount" class="logs-total">{{ summary.logCount }} 笔</span>
+          </span>
+          <span class="logs-arrow" :class="{ open: logsOpen }">▾</span>
+        </div>
+        <template v-if="logsOpen">
           <div class="log-filters">
             <el-select v-model="logFilter.type" size="small" style="width: 96px" @change="applyLogFilter">
               <el-option label="全部状态" value="" />
@@ -348,7 +366,6 @@ watch(logRange, () => {
             </el-select>
             <DateRangeQuick v-model="logRange" width="240px" size="small" placeholder="日期" @change="applyLogFilter" />
           </div>
-        </div>
         <el-table :data="logs" v-loading="logsLoading" size="small" stripe :row-class-name="({ row }) => (row.active ? '' : 'archived-row')" class="logs-table" @row-click="openLogDetail">
           <el-table-column label="时间" width="150">
             <template #default="{ row }">
@@ -415,6 +432,7 @@ watch(logRange, () => {
             small
           />
         </div>
+        </template>
       </template>
     </div>
 
@@ -423,7 +441,7 @@ watch(logRange, () => {
       <div v-loading="logDetailLoading" style="min-height: 120px">
         <template v-if="logDetail">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px">
-            <span style="font-size: 15px; font-weight: 600">{{ logDetail.orgUser?.name ?? "-" }}</span>
+            <span style="font-size: 15px; font-weight: 600">{{ logDetail.orgMember?.name ?? logDetail.snapshot?.memberName ?? "-" }}</span>
             <span :class="logDetail.point >= 0 ? 'delta plus' : 'delta minus'" style="font-size: 22px">
               {{ logDetail.point > 0 ? `+${logDetail.point}` : logDetail.point }} 分
             </span>
@@ -433,10 +451,10 @@ watch(logRange, () => {
           </div>
           <el-descriptions :column="1" border size="small">
             <el-descriptions-item label="成员">
-              {{ logDetail.orgUser?.name ?? "-" }}
-              <span v-if="logDetail.orgUser?.id" class="member-id">
-                ID：{{ logDetail.orgUser.id }}
-                <el-button text size="small" :icon="CopyDocument" class="copy-btn" @click="copyMemberId(logDetail.orgUser!.id)" />
+              {{ logDetail.orgMember?.name ?? "-" }}
+              <span v-if="logDetail.orgMember?.id" class="member-id">
+                ID：{{ logDetail.orgMember.id }}
+                <el-button text size="small" :icon="CopyDocument" class="copy-btn" @click="copyMemberId(logDetail.orgMember!.id)" />
               </span>
             </el-descriptions-item>
             <el-descriptions-item label="发生时间">{{ fmtTime(logDetail.createdAt) }}</el-descriptions-item>
@@ -662,6 +680,25 @@ watch(logRange, () => {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.logs-collapse {
+  cursor: pointer;
+  user-select: none;
+}
+.logs-total {
+  font-size: 12px;
+  font-weight: 400;
+  color: #909399;
+  margin-left: 6px;
+}
+.logs-arrow {
+  color: #909399;
+  font-size: 12px;
+  display: inline-block;
+  transition: transform 0.2s;
+}
+.logs-arrow.open {
+  transform: rotate(180deg);
 }
 .att-badge {
   font-size: 12px;

@@ -75,9 +75,9 @@ const needCustom = computed(() => {
 
 async function doIssue() {
   const t = tplMeta(issueForm.value.tplId);
-  if (!t && !issueForm.value.point) return showToast("请选择模板或填写分值");
+  // 0 分合法（仅记录操作），只拦未选模板且未填分值
+  if (!t && issueForm.value.point == null) return showToast("请选择模板或填写分值");
   if (needCustom.value) return showToast("该模板为范围模板，需填写分值");
-  if (issueForm.value.point === 0) return showToast("分值不能为 0");
   issueSaving.value = true;
   try {
     // 后端 action 固定为 "add"，正负由 point 符号决定（与桌面端/快速发分一致）
@@ -97,7 +97,7 @@ async function doIssue() {
     showToast({ type: "success", message: "发放成功" });
     showIssue.value = false;
     load();
-    loadLogs(true);
+    if (logsLoaded.value) loadLogs(true);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "发放失败");
   } finally {
@@ -177,6 +177,17 @@ function clearLogDate() {
   loadLogs(true);
 }
 
+/** 积分流水默认折叠，展开后加载并查看全部 */
+const logsOpen = ref(false);
+const logsLoaded = ref(false);
+function toggleLogs() {
+  logsOpen.value = !logsOpen.value;
+  if (logsOpen.value && !logsLoaded.value) {
+    logsLoaded.value = true;
+    loadLogs(true);
+  }
+}
+
 async function loadLogs(reset = false) {
   if (reset) {
     logPage.value = 1;
@@ -188,7 +199,8 @@ async function loadLogs(reset = false) {
       page: logPage.value,
       pageSize: 20,
       orgMemberId: memberId,
-      active: active.value || undefined,
+      // 后端 buildPointLogWhere 只认 type（active=计入中 / archive=已归档）；传 active 参数会被忽略导致归档流水混入默认列表
+      type: active.value ? "active" : "archive",
       ...(logFrom.value && { startDate: logFrom.value }),
       ...(logTo.value && { endDate: logTo.value }),
     });
@@ -238,7 +250,6 @@ async function openLogDetail(l: PointLog) {
 
 onMounted(() => {
   load();
-  loadLogs(true);
 });
 </script>
 
@@ -274,7 +285,7 @@ onMounted(() => {
       <div class="stat-grid">
         <div class="stat-cell"><b>{{ stats?.summary.earned ?? 0 }}</b><span>累计获得</span></div>
         <div class="stat-cell"><b>{{ stats?.summary.spent ?? 0 }}</b><span>累计扣除</span></div>
-        <div class="stat-cell"><b>{{ stats?.summary.logCount ?? 0 }}</b><span>流水数</span></div>
+        <div class="stat-cell"><b>{{ stats?.summary.activeCount ?? 0 }}</b><span>流水数</span></div>
         <div class="stat-cell"><b>{{ stats?.summary.activeDays ?? 0 }}</b><span>活跃天数</span></div>
       </div>
 
@@ -290,7 +301,7 @@ onMounted(() => {
         <div v-for="t in stats.templateStats" :key="t.id ?? 'none'" class="tpl-row">
           <span class="tpl-name">{{ t.name }}</span>
           <span class="tpl-count">{{ t.count }} 次</span>
-          <span class="tpl-sum" :class="{ minus: t.earned - t.spent < 0 }">{{ t.earned - t.spent > 0 ? "+" : "" }}{{ t.earned - t.spent }}</span>
+          <span class="tpl-sum" :class="{ minus: t.earned + t.spent < 0 }">{{ t.earned + t.spent > 0 ? "+" : "" }}{{ t.earned + t.spent }}</span>
         </div>
       </div>
 
@@ -300,7 +311,7 @@ onMounted(() => {
         <div v-for="s in stats.slotStats" :key="s.id ?? 'none'" class="tpl-row">
           <span class="tpl-name">{{ s.name }}</span>
           <span class="tpl-count">{{ s.count }} 次</span>
-          <span class="tpl-sum" :class="{ minus: s.earned - s.spent < 0 }">{{ s.earned - s.spent > 0 ? "+" : "" }}{{ s.earned - s.spent }}</span>
+          <span class="tpl-sum" :class="{ minus: s.earned + s.spent < 0 }">{{ s.earned + s.spent > 0 ? "+" : "" }}{{ s.earned + s.spent }}</span>
         </div>
       </div>
 
@@ -310,20 +321,24 @@ onMounted(() => {
         <van-button round :type="member.active ? 'danger' : 'success'" plain @click="toggleArchive">{{ member.active ? "归档成员" : "恢复成员" }}</van-button>
       </div>
 
-      <!-- 流水 -->
-      <div class="sec-title log-title">积分流水</div>
-      <van-tabs v-model:active="active" @change="() => loadLogs(true)">
+      <!-- 流水（默认折叠，展开查看全部） -->
+      <div class="sec-title log-title logs-toggle" @click="toggleLogs">
+        积分流水
+        <van-tag v-if="stats?.summary.activeCount" plain type="primary" class="logs-total">{{ stats.summary.activeCount }}</van-tag>
+        <van-icon :name="logsOpen ? 'arrow-up' : 'arrow-down'" class="logs-arrow" />
+      </div>
+      <van-tabs v-if="logsOpen" v-model:active="active" @change="() => loadLogs(true)">
         <van-tab :name="true" title="在用" />
         <van-tab :name="false" title="已归档" />
       </van-tabs>
-      <div class="log-date-row">
+      <div v-if="logsOpen" class="log-date-row">
         <van-tag plain size="large" class="date-tag" @click="showLogDate = true">
           <van-icon name="calendar-o" />
           {{ logFrom || logTo ? `${logFrom || "…"} ~ ${logTo || "…"}` : "全部时间" }}
         </van-tag>
         <van-tag v-if="logFrom || logTo" plain size="large" type="danger" closeable @close="clearLogDate">清除</van-tag>
       </div>
-      <van-list v-model:loading="logLoading" :finished="logFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
+      <van-list v-if="logsOpen" v-model:loading="logLoading" :finished="logFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
         <van-swipe-cell v-for="l in logs" :key="l.id">
           <div class="log-row" @click="openLogDetail(l)">
             <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
@@ -449,6 +464,9 @@ onMounted(() => {
 .stat-cell span { font-size: 11px; color: #969799; }
 .trend-card { padding-bottom: 10px; }
 .sec-title { font-size: 14px; font-weight: 600; color: #323233; padding: 14px 16px 8px; }
+.logs-toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.logs-total { font-weight: 400; }
+.logs-arrow { margin-left: auto; color: #969799; font-size: 13px; }
 .sec-title-plain { font-size: 14px; font-weight: 600; color: #323233; padding: 12px 16px 6px; }
 .log-title { padding-top: 18px; }
 .tpl-row { display: flex; align-items: center; padding: 9px 16px; font-size: 13px; border-bottom: 1px solid #f7f8fa; }

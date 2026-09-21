@@ -516,7 +516,7 @@ onMounted(async () => {
         </el-form-item>
         <template v-else-if="form.triggerType !== 'member_created'">
           <el-form-item label="触发时刻" required>
-            <el-time-picker v-model="form.runTime" format="HH:mm" placeholder="HH:mm" style="width: 120px" />
+            <el-time-picker v-model="form.runTime" format="HH:mm" value-format="HH:mm" placeholder="HH:mm" style="width: 120px" />
           </el-form-item>
           <el-form-item v-if="form.triggerType === 'weekly'" label="星期" required>
             <el-select v-model="form.weekday" style="width: 120px">

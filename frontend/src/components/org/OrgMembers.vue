@@ -1159,6 +1159,10 @@ defineExpose({ reload: load });
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   min-height: 40px;
+  /* 模板多时区域内滚动，不撑爆对话框 */
+  max-height: 272px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 .tpl-card {
   border: 1.5px solid var(--el-border-color-lighter);

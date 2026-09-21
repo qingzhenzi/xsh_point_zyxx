@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { authApi, orgApi, userApi, type Org } from "@/api";
@@ -9,6 +9,15 @@ import { useOrgCtx } from "@app/stores/orgctx";
 const router = useRouter();
 const auth = useAuthStore();
 const ctx = useOrgCtx();
+
+// 空闲时预取「个人设置」页面 chunk：点开时不再等待下载，消除进入卡顿
+onMounted(() => {
+  const w = window as Window & { requestIdleCallback?: (cb: () => void) => number };
+  const idle = w.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 1500));
+  idle(() => {
+    import("@app/views/SettingsView.vue").catch(() => {});
+  });
+});
 
 const showOrgPicker = ref(false);
 
@@ -53,93 +62,6 @@ async function submitCreate() {
   }
 }
 
-/* ---------- 邮件通知订阅 ---------- */
-const NOTIFY_LABELS = [
-  { key: "pointChange", label: "积分变动", desc: "收到积分增减时邮件提醒" },
-  { key: "schedule", label: "日程提醒", desc: "日程变更/到期提醒" },
-  { key: "reviewPending", label: "待审提醒", desc: "有新申请待审核时提醒" },
-  { key: "reviewResult", label: "审核结果", desc: "申请通过或驳回时提醒" },
-  { key: "notice", label: "组织公告", desc: "发布新公告时提醒" },
-] as const;
-const showNotify = ref(false);
-const notifyLoaded = ref(false);
-const notifySaving = ref(false);
-const notifyForm = ref<Record<string, string>>({});
-const notifyOnCount = computed(() => NOTIFY_LABELS.filter((it) => notifyForm.value[it.key] === "1").length);
-
-async function openNotify() {
-  showNotify.value = true;
-  if (notifyLoaded.value) return;
-  try {
-    const d = await userApi.getNotifyPrefs();
-    notifyForm.value = {
-      pointChange: d.pointChange,
-      schedule: d.schedule,
-      reviewPending: d.reviewPending,
-      reviewResult: d.reviewResult,
-      notice: d.notice,
-      quietStart: d.quietStart ?? "",
-      quietEnd: d.quietEnd ?? "",
-    };
-    notifyLoaded.value = true;
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载订阅配置失败");
-    showNotify.value = false;
-  }
-}
-
-async function saveNotify() {
-  const f = notifyForm.value;
-  const qs = f.quietStart?.trim() ?? "";
-  const qe = f.quietEnd?.trim() ?? "";
-  if (!!qs !== !!qe) return showToast("免打扰时段需要同时填写开始与结束时间");
-  if ((qs && !/^\d{1,2}:\d{2}$/.test(qs)) || (qe && !/^\d{1,2}:\d{2}$/.test(qe))) return showToast("免打扰时间格式需为 HH:MM，如 22:00");
-  notifySaving.value = true;
-  try {
-    await userApi.updateNotifyPrefs({
-      pointChange: f.pointChange === "1" ? "1" : "0",
-      schedule: f.schedule === "1" ? "1" : "0",
-      reviewPending: f.reviewPending === "1" ? "1" : "0",
-      reviewResult: f.reviewResult === "1" ? "1" : "0",
-      notice: f.notice === "1" ? "1" : "0",
-      quietStart: qs || null,
-      quietEnd: qe || null,
-    });
-    navigator.vibrate?.(15);
-    showToast({ type: "success", message: "订阅设置已保存" });
-    showNotify.value = false;
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "保存失败");
-  } finally {
-    notifySaving.value = false;
-  }
-}
-
-/* 免打扰时间选择 */
-const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
-const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
-const showQuietPicker = ref(false);
-const quietPick = ref<string[]>(["22", "00"]);
-const quietWhich = ref<"start" | "end">("start");
-function openQuiet(which: "start" | "end") {
-  quietWhich.value = which;
-  const cur = (which === "start" ? notifyForm.value.quietStart : notifyForm.value.quietEnd) || "22:00";
-  const [h, m] = cur.split(":");
-  quietPick.value = [h ?? "22", m ?? "00"];
-  showQuietPicker.value = true;
-}
-function confirmQuiet() {
-  const v = `${quietPick.value[0]}:${quietPick.value[1]}`;
-  if (quietWhich.value === "start") notifyForm.value.quietStart = v;
-  else notifyForm.value.quietEnd = v;
-  showQuietPicker.value = false;
-}
-function clearQuiet() {
-  notifyForm.value.quietStart = "";
-  notifyForm.value.quietEnd = "";
-  showQuietPicker.value = false;
-}
-
 async function logout() {
   try {
     await showConfirmDialog({ title: "退出登录", message: "确定要退出当前账号吗？" });
@@ -175,7 +97,7 @@ async function logout() {
 
       <!-- 邮件通知 -->
       <van-cell-group inset class="cell-group">
-        <van-cell title="邮件通知" icon="bell" is-link :value="notifyLoaded ? `${notifyOnCount} 项开启` : ''" @click="openNotify" />
+        <van-cell title="个人设置" icon="setting-o" is-link to="/settings" />
       </van-cell-group>
 
       <!-- 功能入口（按组织级 RBAC 权限渲染） -->
@@ -239,33 +161,6 @@ async function logout() {
         <van-button block round type="primary" :loading="creating" @click="submitCreate">创建</van-button>
       </div>
     </van-popup>
-      <!-- 邮件通知订阅弹层 -->
-      <van-popup v-model:show="showNotify" position="bottom" round :style="{ maxHeight: '80vh' }">
-        <div class="picker-title">邮件通知订阅</div>
-        <van-cell-group inset>
-          <van-cell v-for="it in NOTIFY_LABELS" :key="it.key" :title="it.label" :label="it.desc" center>
-            <template #right-icon>
-              <van-switch :model-value="notifyForm[it.key] === '1'" size="22" @update:model-value="(v: unknown) => (notifyForm[it.key] = v ? '1' : '0')" />
-            </template>
-          </van-cell>
-          <van-field :model-value="notifyForm.quietStart" label="免打扰开始" placeholder="未开启" readonly is-link @click="openQuiet('start')" />
-          <van-field :model-value="notifyForm.quietEnd" label="免打扰结束" placeholder="未开启" readonly is-link @click="openQuiet('end')" />
-        </van-cell-group>
-        <div class="notify-tip">免打扰时段内的通知推迟到时段结束后集中发送</div>
-        <div class="popup-foot safe-bottom">
-          <van-button block round @click="showNotify = false">取消</van-button>
-          <van-button block round type="primary" :loading="notifySaving" @click="saveNotify">保存</van-button>
-        </div>
-      </van-popup>
-
-      <!-- 免打扰时间选择 -->
-      <van-popup v-model:show="showQuietPicker" position="bottom" round>
-        <div class="quiet-bar">
-          <span class="quiet-clear" @click="clearQuiet">清除</span>
-          <span class="quiet-ok" @click="confirmQuiet">确定</span>
-        </div>
-        <van-picker v-model="quietPick" :columns="[HOURS, MINUTES]" :show-toolbar="false" />
-      </van-popup>
   </div>
 </template>
 

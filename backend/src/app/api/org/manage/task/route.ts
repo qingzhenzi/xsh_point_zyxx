@@ -54,10 +54,7 @@ export async function POST(req: Request) {
     const refError = await validateTaskRefs(data.orgId, data);
     if (refError) return fail(refError, 400);
 
-    if (data.triggerType === "once") {
-      const onceAt = new Date(data.onceAt!);
-      if (onceAt.getTime() <= Date.now()) return fail("触发时间必须晚于当前时间", 400);
-    }
+    // once 触发时间允许过去：nextRunAt=null 不自动执行，可手动执行（run-now）
 
     const task = await prisma.scheduledTask.create({
       data: {

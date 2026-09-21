@@ -83,6 +83,101 @@ const ORG_DATASETS: Record<string, string> = {
   notices: "公告",
 };
 const showOrgExport = ref(false);
+const ORG_MT_CAT: Record<string, string> = { backup: "备份", report: "报告" };
+const ORG_MT_MODE: Record<string, string> = { realtime: "实时", digest: "摘要", off: "关闭" };
+function mtCatText(v: string) {
+  const parts = v.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.includes("*")) return "全部";
+  return parts.map((p) => ORG_MT_CAT[p] ?? p).join("、") || "-";
+}
+interface OrgMtRow { id: string; email: string; label: string | null; categories: string; reportMode: string; active: boolean }
+const showMt = ref(false);
+const mtList = ref<OrgMtRow[]>([]);
+const mtLoading = ref(false);
+const mtEditingId = ref<string | null>(null);
+const mtSaving = ref(false);
+const mtForm = ref({ email: "", label: "", catBackup: true, catReport: true, reportMode: "digest", active: true });
+async function openMt() {
+  showMt.value = true;
+  await loadMt();
+}
+async function loadMt() {
+  if (!ctx.orgId) return;
+  mtLoading.value = true;
+  try {
+    mtList.value = (await orgApi.mailTargetList(ctx.orgId)).list as unknown as OrgMtRow[];
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+  } finally {
+    mtLoading.value = false;
+  }
+}
+function openMtForm(row?: OrgMtRow) {
+  mtEditingId.value = row?.id ?? null;
+  const parts = (row?.categories ?? "backup,report").split(",").map((s) => s.trim());
+  mtForm.value = {
+    email: row?.email ?? "",
+    label: row?.label ?? "",
+    catBackup: parts.includes("*") || parts.includes("backup"),
+    catReport: parts.includes("*") || parts.includes("report"),
+    reportMode: row?.reportMode ?? "digest",
+    active: row?.active ?? true,
+  };
+}
+async function saveMt() {
+  if (!ctx.orgId) return;
+  const email = mtForm.value.email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showToast("请输入有效邮箱");
+  const categories = mtForm.value.catBackup && mtForm.value.catReport ? "*" : mtForm.value.catBackup ? "backup" : mtForm.value.catReport ? "report" : "";
+  if (!categories) return showToast("请至少订阅一个类别");
+  mtSaving.value = true;
+  try {
+    const payload = { orgId: ctx.orgId, email, label: mtForm.value.label.trim() || undefined, categories, reportMode: mtForm.value.reportMode, active: mtForm.value.active };
+    if (mtEditingId.value) await orgApi.mailTargetUpdate(mtEditingId.value, payload);
+    else await orgApi.mailTargetCreate(payload);
+    showToast({ type: "success", message: "已保存" });
+    mtEditingId.value = null;
+    mtForm.value.email = "";
+    mtForm.value.label = "";
+    await loadMt();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    mtSaving.value = false;
+  }
+}
+async function toggleMt(row: OrgMtRow) {
+  try {
+    await orgApi.mailTargetUpdate(row.id, { active: !row.active });
+    showToast({ type: "success", message: row.active ? "已停用" : "已启用" });
+    loadMt();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+async function removeMt(row: OrgMtRow) {
+  try {
+    await showConfirmDialog({ title: "删除", message: `确定删除「${row.email}」？` });
+  } catch {
+    return;
+  }
+  try {
+    await orgApi.mailTargetRemove(row.id);
+    showToast({ type: "success", message: "已删除" });
+    loadMt();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "删除失败");
+  }
+}
+async function testMt() {
+  if (!ctx.orgId) return;
+  try {
+    const r = await orgApi.mailTargetTest(ctx.orgId);
+    showToast({ type: "success", message: `测试邮件已入队（${r.queued} 个目标）` });
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "发送失败");
+  }
+}
 const oxFormat = ref("xlsx");
 const oxDataset = ref("point_logs");
 const oxStart = ref("");
@@ -356,6 +451,7 @@ onMounted(() => {
         <van-cell title="打开公示页" is-link @click="openPublicPage" />
       </template>
       <van-cell title="导出本组织数据" label="完整备份 / 时间段导出 / XLSX · JSON · CSV" is-link @click="showOrgExport = true" />
+      <van-cell title="邮件投递" label="备份/变动报告收件邮箱" is-link @click="openMt" />
     </van-cell-group>
     <van-tabs v-model:active="tab" sticky swipeable animated>
       <!-- 时段 -->
@@ -433,6 +529,40 @@ onMounted(() => {
 
     <!-- FAB 新增 -->
     <van-floating-bubble axis="y" icon="plus" @click="tab === 0 ? openSlot() : tab === 1 ? openTpl() : tab === 2 ? openWork() : openGroup()" />
+
+    <!-- 邮件投递目标 -->
+    <van-popup :show="showMt" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showMt = false)">
+      <div class="popup-title">邮件投递目标</div>
+      <div class="form-scroll">
+        <div class="mq-actions">
+          <van-button size="small" round type="primary" plain icon="plus" @click="openMtForm()">新增</van-button>
+          <van-button size="small" round plain icon="guide-o" :loading="mtLoading" @click="testMt">测试邮件</van-button>
+        </div>
+        <van-swipe-cell v-for="t in mtList" :key="t.id">
+          <div class="mq-item">
+            <div class="mq-top">
+              <span class="mq-subject">{{ t.label || t.email }}</span>
+              <van-tag :type="t.active ? 'primary' : 'default'">{{ t.active ? '启用' : '停用' }}</van-tag>
+            </div>
+            <div class="mq-meta">{{ t.email }} · {{ mtCatText(t.categories) }} · {{ ORG_MT_MODE[t.reportMode] ?? t.reportMode }}</div>
+            <div class="mq-actions" style="padding: 6px 0 0">
+              <van-button size="mini" round plain @click="openMtForm(t)">编辑</van-button>
+              <van-button size="mini" round plain :type="t.active ? 'warning' : 'primary'" @click="toggleMt(t)">{{ t.active ? '停用' : '启用' }}</van-button>
+              <van-button size="mini" round plain type="danger" @click="removeMt(t)">删除</van-button>
+            </div>
+          </div>
+        </van-swipe-cell>
+        <van-empty v-if="!mtList.length && !mtLoading" description="暂无投递目标" :image-size="70" />
+      </div>
+      <div v-if="mtEditingId !== null || mtForm.email !== ''" class="popup-foot safe-bottom" style="flex-direction: column; gap: 8px; align-items: stretch">
+        <van-field v-model="mtForm.email" label="邮箱" type="email" placeholder="接收通知的邮箱地址" class="mt-field" />
+        <van-field v-model="mtForm.label" label="名称" maxlength="50" placeholder="选填" class="mt-field" />
+        <div style="display: flex; gap: 8px">
+          <van-button block round plain @click="mtEditingId = null; mtForm.email = ''; mtForm.label = ''">取消</van-button>
+          <van-button block round type="primary" :loading="mtSaving" @click="saveMt">保存</van-button>
+        </div>
+      </div>
+    </van-popup>
 
     <!-- 组织信息编辑 -->
     <van-popup v-model:show="showOrgEdit" position="bottom" round>

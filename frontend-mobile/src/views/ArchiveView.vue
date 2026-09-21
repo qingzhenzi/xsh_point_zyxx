@@ -166,7 +166,15 @@ onMounted(() => loadSection(tab.value));
       <van-button size="small" round type="primary" @click="restoreSelected">批量恢复</van-button>
     </div>
 
-    <van-loading v-if="loading" class="pg-pad" vertical>加载中…</van-loading>
+<div v-if="loading" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 4" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 85%" />
+        </div>
+      </div>
+    </div>
     <div v-else class="arch-list">
       <div v-for="item in currentList" :key="item.id" class="m-card arch-row" @click="toggleSel(item.id)">
         <van-icon :name="selected.has(item.id) ? 'checked' : 'circle'" :color="selected.has(item.id) ? '#1989fa' : '#c8c9cc'" size="20" />

@@ -160,7 +160,15 @@ onMounted(load);
 
     <div class="page-hint">组织用户 = 可登录本组织管理端的系统账号。权限仅对普通用户生效，owner/超管全权。</div>
 
-    <van-loading v-if="loading" class="pg-pad" vertical>加载中…</van-loading>
+<div v-if="loading" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 4" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 85%" />
+        </div>
+      </div>
+    </div>
     <template v-else>
       <van-swipe-cell v-for="u in list" :key="u.id">
         <div class="m-card ou-row" @click="openPerms(u)">

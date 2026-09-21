@@ -103,6 +103,7 @@ export async function POST(req: Request) {
       targetType: "组织",
       targetId: org.id,
       targetLabel: org.name,
+      detail: briefDetail({ description: org.description, publicStats: org.publicStats }),
     });
 
     return ok(org, 201);

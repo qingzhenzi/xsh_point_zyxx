@@ -344,7 +344,7 @@ defineExpose({ reload: loadAll });
       <el-table v-if="schedules.total" :data="schedules.list" size="small" stripe>
         <el-table-column prop="title" label="标题" min-width="150" show-overflow-tooltip />
         <el-table-column label="成员" min-width="100">
-          <template #default="{ row }"><span class="muted">{{ row.orgUser?.name ?? "-" }}</span></template>
+          <template #default="{ row }"><span class="muted">{{ row.orgMember?.name ?? "-" }}</span></template>
         </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
@@ -384,7 +384,7 @@ defineExpose({ reload: loadAll });
           <template #default="{ row }">{{ row.schedule?.title ?? "-" }}</template>
         </el-table-column>
         <el-table-column label="成员" min-width="100">
-          <template #default="{ row }"><span class="muted">{{ row.schedule?.orgUser?.name ?? "-" }}</span></template>
+          <template #default="{ row }"><span class="muted">{{ row.schedule?.orgMember?.name ?? "-" }}</span></template>
         </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">

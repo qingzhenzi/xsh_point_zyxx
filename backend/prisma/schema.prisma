@@ -480,6 +480,7 @@ model ScheduleSlot {
   schedule Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
   timeSlot TimeSlot @relation(fields: [timeSlotId], references: [id], onDelete: Cascade)
   requestEvents ScheduleChangeEvent[]
+  scheduleEvents ScheduleEvent[]
 
   @@unique([scheduleId, timeSlotId])
   @@map("schedule_slot")
@@ -548,10 +549,13 @@ model ScheduleEvent {
   /// 操作人（定时任务生成时为空，operatorName = "系统"）
   operatorUserId      String?   @map("operator_user_id")
   operatorName        String?
+  /// 结评时段（管理者按时段结评时挂的日程时段）
+  scheduleSlotId      String?   @map("schedule_slot_id")
   createdAt           DateTime  @default(now()) @map("created_at")
   updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  schedule Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  schedule     Schedule      @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  scheduleSlot ScheduleSlot? @relation(fields: [scheduleSlotId], references: [id], onDelete: SetNull)
 
   @@index([scheduleId])
   @@map("schedule_event")
@@ -629,6 +633,25 @@ model ScheduleChangeEventAttachment {
   event ScheduleChangeEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
   @@map("schedule_change_event_attachment")
+}
+
+/// 独立上传的暂存附件（先传后提：提交日程申请时引用转正，24h 未引用自动清理）
+model AttachmentStaging {
+  id         String   @id @default(cuid())
+  orgId      String   @map("org_id")
+  userId     String   @map("user_id")
+  /// SHA-256（秒传去重；客户端计算，可能为空）
+  hash       String?
+  fileName   String   @map("file_name")
+  fileSize   Int      @map("file_size")
+  mimeType   String   @map("mime_type")
+  storageKey String   @map("storage_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([orgId, userId])
+  @@index([orgId, userId, hash])
+  @@index([createdAt])
+  @@map("attachment_staging")
 }
 
 // ===== 定时触发任务（闹钟：到点创建日程或按模板发放积分） =====

@@ -276,7 +276,15 @@ onMounted(() => {
 <template>
   <van-pull-refresh v-model="refreshing" success-text="已刷新" @refresh="onRefresh">
   <div class="public-page">
-    <van-loading v-if="loading" class="pg-pad" vertical>加载中…</van-loading>
+<div v-if="loading" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 4" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 85%" />
+        </div>
+      </div>
+    </div>
 
     <template v-else-if="data">
       <!-- 组织头 -->
@@ -389,7 +397,7 @@ onMounted(() => {
       </div>
       <van-list v-model:loading="rankLoading" :finished="rankFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRank()">
         <div v-for="(m, i) in rank" :key="m.id" class="m-card rank-row" @click="openLogs(m)">
-          <span class="rank-no" :class="{ top: i < 3 }">{{ i + 1 }}</span>
+          <span class="rank-no" :class="{ top: (m.rank ?? i + 1) <= 3 }">{{ m.rank ?? i + 1 }}</span>
           <div class="rank-info">
             <div class="rank-name">{{ m.name }}</div>
             <div v-if="m.description" class="rank-desc">{{ m.description }}</div>

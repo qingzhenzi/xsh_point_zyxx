@@ -50,6 +50,8 @@ export interface PublicMemberRankItem {
   active: boolean;
   balance: number;
   rangeNet: number;
+  /** 同分同名次（并列，跨分页一致）；升序/降序皆按排序键编名次 */
+  rank: number | null;
 }
 
 export interface PublicPointLogItem {
@@ -271,7 +273,6 @@ export interface GroupMember {
   createdAt: string;
   updatedAt: string;
   orgMember?: { id: string; name: string };
-  orgUser?: { id: string; name: string };
   workTemplate?: { id: string; name: string };
 }
 
@@ -339,7 +340,6 @@ export interface PointLog {
   createdAt: string;
   updatedAt: string;
   orgMember?: { id: string; name: string } | null;
-  orgUser?: { id: string; name: string };
   pointTemplate?: { id: string; name: string; point: number } | null;
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
   attachments?: PointLogAttachment[];
@@ -395,7 +395,7 @@ export interface Schedule {
   expireTime: string | null;
   createdAt: string;
   updatedAt: string;
-  orgUser?: { id: string; name: string; active: boolean } | null;
+  orgMember?: { id: string; name: string; active: boolean } | null;
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
   /** 日程多时段（每时段独立发奖励/负奖励各一次） */
   slots?: ScheduleSlotInfo[];
@@ -410,6 +410,10 @@ export interface Schedule {
   openRejected?: boolean;
   /** 有状态申请待审核（列表用，仅 pending 时可能为 true） */
   openAwaiting?: boolean;
+  /** 受理中的申请单 id（列表用；驳回需走该申请） */
+  openRequestId?: string | null;
+  /** 待审核提交对应的时段 id 集合（多时段日程锁粒度为时段，其余时段可单独打卡） */
+  pendingSlotIds?: string[];
 }
 
 /** 日程事件（创建/修改/状态变更/任务生成的快照流水） */
@@ -442,6 +446,8 @@ export interface ScheduleEvent {
   } | null;
   operatorUserId: string | null;
   operatorName: string | null;
+  /** 结评时段（管理者按时段结评时挂的日程时段） */
+  scheduleSlot?: { id: string; timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } } | null;
   createdAt: string;
 }
 
@@ -498,10 +504,33 @@ export interface ScheduleChangeRequest {
     status: string;
     content: string | null;
     expireTime: string | null;
-    orgUser?: { id: string; name: string } | null;
+    orgMember?: { id: string; name: string } | null;
     timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
   };
   events: ScheduleChangeEvent[];
+}
+
+/** 独立上传附件（带进度回调 loaded/total 字节数；hash 用于秒传去重）；返回暂存附件 id */
+export function uploadAttachment(orgId: string, file: File, onProgress?: (loaded: number, total: number) => void, hash?: string): Promise<{ id: string; fileName: string; fileSize: number; mimeType: string; instant?: boolean }> {
+  const fd = new FormData();
+  fd.append("orgId", orgId);
+  fd.append("file", file);
+  if (hash) fd.append("hash", hash);
+  return request<{ id: string; fileName: string; fileSize: number; mimeType: string; instant?: boolean }>({
+    method: "POST",
+    url: "/org/attachment/upload",
+    data: fd,
+    timeout: 120000,
+    // axios 进度回调（已传字节 / 总字节）
+    onUploadProgress: (e: { loaded?: number; total?: number }) => {
+      if (onProgress && e.total) onProgress(e.loaded ?? 0, e.total);
+    },
+  });
+}
+
+/** 删除暂存附件（取消选择时调用；幂等） */
+export function deleteStagingAttachment(id: string): Promise<{ removed: boolean }> {
+  return request<{ removed: boolean }>({ method: "DELETE", url: `/org/attachment/upload?id=${encodeURIComponent(id)}` });
 }
 
 /** 定时触发任务 */
@@ -593,6 +622,9 @@ export const authApi = {
 
 // ===== 用户管理（admin+） =====
 export const userApi = {
+  /** 登录用户修改自己的密码（个人设置；校验旧密码） */
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request<{ changed: boolean }>({ method: "POST", url: "/user/change-password", data: { oldPassword, newPassword } }),
   list: (params: { page?: number; pageSize?: number; q?: string }) =>
     request<Paged<User>>({ method: "GET", url: "/user/manage", params }),
   create: (data: {
@@ -822,6 +854,13 @@ export const orgApi = {
       url: "/org/manage/orguser/candidates",
       params: { orgId, q },
     }),
+  /** 成员绑定账号的候选（member.manage 门，非 owner 可用；排除已绑定本组织的账号） */
+  bindCandidates: (orgId: string, q?: string) =>
+    request<{ list: { id: string; name: string; email: string }[] }>({
+      method: "GET",
+      url: "/org/manage/user/bind-candidates",
+      params: { orgId, q },
+    }),
   /** 邀请系统用户加入组织（仅 owner/超管） */
   inviteOrgUser: (orgId: string, userId: string, permissions?: string[]) =>
     request<OrgUser>({ method: "POST", url: "/org/manage/orguser", data: { orgId, userId, permissions } }),
@@ -857,6 +896,15 @@ export const orgApi = {
     if (params?.order) sp.set("order", params.order);
     return `/api/org/manage/user/export?${sp.toString()}`;
   },
+
+  /** 按流水重算组织全部成员余额（修复历史余额与流水不一致） */
+  recalcPointBalance: (orgId: string) =>
+    request<{
+      scanned: number;
+      fixed: number;
+      orphanRemoved: number;
+      changed: { name: string; before: number; after: number }[];
+    }>({ method: "POST", url: "/org/manage/point/recalc", data: { orgId } }),
 
   // ---- 积分操作 ----
   /**
@@ -1144,7 +1192,7 @@ export const orgApi = {
     archive: (id: string, active: boolean, archiveReason?: string) =>
       request<Schedule>({ method: "PATCH", url: `/org/manage/schedule/${id}/archive`, data: { active, archiveReason } }),
     /** 管理者直接标记完成/失败；若有待审申请则回写结论并关闭（closedRequests） */
-    review: (id: string, data: { targetType: "done" | "failed"; point?: number; content?: string }) =>
+    review: (id: string, data: { targetType: "done" | "failed"; point?: number; content?: string; timeSlotIds?: string[] }) =>
       request<{ schedule: Schedule; issuedPoint: number | null; closedRequests?: number }>({
         method: "POST",
         url: `/org/manage/schedule/${id}/review`,
@@ -1228,6 +1276,8 @@ export const orgApi = {
   mailTargetUpdate: (id: string, data: { email?: string; label?: string | null; categories?: string; reportMode?: string; active?: boolean }) =>
     request<MailTarget>({ method: "PATCH", url: `/org/manage/mailtarget/${id}`, data }),
   mailTargetRemove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/org/manage/mailtarget/${id}` }),
+  mailTargetTest: (orgId: string) =>
+    request<{ queued: number }>({ method: "POST", url: "/org/manage/mailtarget/test", data: { orgId } }),
 
   // ---- 我的日程（成员端） ----
   mySchedule: {

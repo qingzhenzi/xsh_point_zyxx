@@ -2,14 +2,23 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { validateScheduleRefs } from "@/lib/schedule";
 
+/** 触发时刻归一化：全角冒号/前后空格/单数字小时/带秒 → HH:MM；无法解析则原样返回交由 regex 报错 */
+function normalizeRunTime(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  const s = v.trim().replace(/：/g, ":");
+  const m = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!m) return s;
+  return `${m[1].padStart(2, "0")}:${m[2]}`;
+}
+
 /** 定时/条件任务创建/编辑共用 schema（orgId 空 = 系统级任务，仅超管） */
 export const taskSchema = z.object({
   orgId: z.string().min(1).nullish(),
   name: z.string().trim().min(1, "请输入任务名称").max(50),
   /** once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 / member_created 条件：新成员加入时 */
   triggerType: z.enum(["once", "daily", "weekly", "monthly", "yearly", "member_created"]),
-  /** 触发时刻 HH:MM（once 可空） */
-  runTime: z.string().regex(/^\d{1,2}:\d{2}$/, "触发时刻格式为 HH:MM").nullish(),
+  /** 触发时刻 HH:MM（once 可空；兼容全角冒号/单数字小时/带秒） */
+  runTime: z.preprocess(normalizeRunTime, z.string().regex(/^\d{2}:\d{2}$/, "触发时刻格式为 HH:MM").nullish()),
   /** weekly：0=周日 … 6=周六 */
   weekday: z.number().int().min(0).max(6).nullish(),
   /** monthly/yearly：几号（1-31，超出按当月最后一天） */

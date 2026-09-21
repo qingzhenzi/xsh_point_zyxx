@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
-import { buildScheduleSnapshot, issueTemplatePoints } from "@/lib/schedule";
+import { buildScheduleSnapshot, issueTemplatePoints, maybeCompleteSchedule } from "@/lib/schedule";
 import { notifyScheduleMarked } from "@/lib/notify";
 import type { Prisma } from "@prisma/client";
 
@@ -15,6 +15,8 @@ const reviewSchema = z.object({
   point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 状态自定义内容 */
   content: z.string().trim().max(500).optional(),
+  /** 结评时段（可选，多时段日程：指定本次完成/失败覆盖哪些时段，每个时段各记一条状态事件） */
+  timeSlotIds: z.array(z.string()).max(20).optional(),
 });
 
 /**
@@ -31,40 +33,60 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!auth.ok) return fail(auth.error, auth.status);
     const parsed = reviewSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { targetType, point, content } = parsed.data;
+    const { targetType, point, content, timeSlotIds } = parsed.data;
     const { id } = await params;
 
-    const schedule = await prisma.schedule.findUnique({ where: { id } });
+    const schedule = await prisma.schedule.findUnique({ where: { id }, include: { slots: { include: { timeSlot: { select: { name: true } } } } } });
     if (!schedule) return fail("日程不存在", 404);
     const wr = await canWriteOrg(auth.user, schedule.orgId, "org.schedule.review");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!schedule.active) return fail("已归档日程不可操作", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，不可重复操作", 400);
 
+    // 结评时段校验：必须属于该日程；已发分的时段自动跳过
+    const reviewedSlots = (timeSlotIds ?? [])
+      .map((tsid) => schedule.slots.find((s) => s.id === tsid))
+      .filter((s): s is NonNullable<typeof s> => !!s);
+    if (timeSlotIds?.length && reviewedSlots.length !== timeSlotIds.length) return fail("所选时段不属于该日程", 400);
+    const slotMode = reviewedSlots.length > 0; // 时段级结评：只处理所选时段，全部时段有结论后日程自动完成
+    const skippedSlotNames = reviewedSlots.filter((s) => s.rewardIssuedAt || s.punishIssuedAt).map((s) => s.timeSlot?.name ?? s.id);
+    const actionableSlots = reviewedSlots.filter((s) => !s.rewardIssuedAt && !s.punishIssuedAt);
+
     const result = await prisma.$transaction(async (tx) => {
-      // 0. 已有待审的成员申请 → 本次直审即审核：回写结论并关闭，不再另建合并记录
+      // 0. 挂起的 open 申请回写：整条结评 → 全部回写关闭；时段级结评 → 仅回写对应时段的申请（其余保持受理中）
       const openRequests = await tx.scheduleChangeRequest.findMany({
         where: { scheduleId: id, status: "open" },
         select: { id: true },
       });
       let mergedEventId: string | null = null;
       let closedRequests = 0;
+      const pendingEventsWhere = {
+        requestId: { in: openRequests.map((r) => r.id) },
+        active: true,
+        getActive: null as string | null,
+        ...(slotMode && { scheduleSlotId: { in: actionableSlots.map((s) => s.id) } }),
+      };
+      const pendingEvents = openRequests.length ? await tx.scheduleChangeEvent.findMany({ where: pendingEventsWhere, select: { id: true, requestId: true } }) : [];
       if (openRequests.length) {
-        await tx.scheduleChangeEvent.updateMany({
-          where: { requestId: { in: openRequests.map((r) => r.id) }, active: true, getActive: null },
-          data: {
-            getActive: targetType,
-            reviewerUserId: auth.user.id,
-            reviewerName: auth.user.name,
-            reviewContent: content ?? null,
-          },
-        });
-        await tx.scheduleChangeRequest.updateMany({
-          where: { id: { in: openRequests.map((r) => r.id) } },
-          data: { status: "closed" },
-        });
-        closedRequests = openRequests.length;
-      } else {
+        if (pendingEvents.length) {
+          await tx.scheduleChangeEvent.updateMany({
+            where: { id: { in: pendingEvents.map((e) => e.id) } },
+            data: {
+              getActive: targetType,
+              reviewerUserId: auth.user.id,
+              reviewerName: auth.user.name,
+              reviewContent: content ?? null,
+            },
+          });
+        }
+        // 关闭申请：仅当该申请下不再有待审事件（时段级结评后其他时段仍受理中 → 保持 open）
+        const affectedRequestIds = [...new Set(pendingEvents.map((e) => e.requestId))];
+        for (const rid of affectedRequestIds) {
+          const restPending = await tx.scheduleChangeEvent.count({ where: { requestId: rid, active: true, getActive: null } });
+          await tx.scheduleChangeRequest.update({ where: { id: rid }, data: { status: restPending ? "open" : "closed" } });
+          if (!restPending) closedRequests++;
+        }
+      } else if (!slotMode) {
         // 1. 申请单（直接审核 → 立即关闭）
         const request = await tx.scheduleChangeRequest.create({
           data: { orgId: schedule.orgId, scheduleId: id, status: "closed" },
@@ -86,53 +108,135 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         });
         mergedEventId = merged.id;
       }
-      // 3. 落地日程状态 + 事件
-      await tx.schedule.update({ where: { id }, data: { status: targetType } });
       const snapshot = await buildScheduleSnapshot(tx, schedule);
-      await tx.scheduleEvent.create({
-        data: {
-          orgId: schedule.orgId,
-          scheduleId: id,
-          type: "status",
-          title: schedule.title,
-          content: schedule.content,
-          timeSlotId: schedule.timeSlotId,
-          orgMemberId: schedule.orgMemberId,
-          workTemplateId: schedule.workTemplateId,
-          pointTemplateId: schedule.pointTemplateId,
-          failPointTemplateId: schedule.failPointTemplateId,
-          expireTime: schedule.expireTime,
-          status: targetType,
-          statusNote: content ?? null,
-          snapshot: snapshot as unknown as Prisma.InputJsonValue,
-          operatorUserId: auth.user.id,
-          operatorName: auth.user.name,
-        },
-      });
-      // 4. 积分（走模板流程）
       let issued: { point: number; logId: string } | null = null;
-      if (targetType === "done" && schedule.pointTemplateId) {
-        issued = await issueTemplatePoints(tx, {
-          orgId: schedule.orgId,
-          orgMemberId: schedule.orgMemberId!,
-          templateId: schedule.pointTemplateId,
-          amountOverride: point ?? null,
-          note: `日程完成：${schedule.title}`,
-          timeSlotId: schedule.timeSlotId,
-          operator: { id: auth.user.id, name: auth.user.name },
-          notify: true,
+      let skippedPoints = false;
+      let autoCompleted = false;
+      if (slotMode) {
+        // 时段级结评：逐时段标记发分 + 留痕事件；不改动整条状态，全部时段有结论后自动完成
+        for (const slot of actionableSlots) {
+          await tx.scheduleSlot.update({
+            where: { id: slot.id },
+            data: targetType === "done" ? { rewardIssuedAt: new Date() } : { punishIssuedAt: new Date() },
+          });
+          const slotLabel = slot.timeSlot?.name ?? "所选时段";
+          await tx.scheduleEvent.create({
+            data: {
+              orgId: schedule.orgId,
+              scheduleId: id,
+              type: "status",
+              title: schedule.title,
+              content: schedule.content,
+              timeSlotId: slot.timeSlotId,
+              orgMemberId: schedule.orgMemberId,
+              workTemplateId: schedule.workTemplateId,
+              pointTemplateId: schedule.pointTemplateId,
+              failPointTemplateId: schedule.failPointTemplateId,
+              expireTime: schedule.expireTime,
+              status: targetType,
+              statusNote: [`时段：${slotLabel}`, content].filter(Boolean).join("；") || null,
+              scheduleSlotId: slot.id,
+              snapshot: snapshot as unknown as Prisma.InputJsonValue,
+              operatorUserId: auth.user.id,
+              operatorName: auth.user.name,
+            },
+          });
+          if (targetType === "done" && schedule.pointTemplateId) {
+            await issueTemplatePoints(tx, {
+              orgId: schedule.orgId,
+              orgMemberId: schedule.orgMemberId!,
+              templateId: schedule.pointTemplateId,
+              amountOverride: point ?? null,
+              note: `日程完成（时段：${slotLabel}）：${schedule.title}`,
+              timeSlotId: slot.timeSlotId,
+              operator: { id: auth.user.id, name: auth.user.name },
+              notify: true,
+            });
+          } else if (targetType === "failed" && schedule.failPointTemplateId) {
+            await issueTemplatePoints(tx, {
+              orgId: schedule.orgId,
+              orgMemberId: schedule.orgMemberId!,
+              templateId: schedule.failPointTemplateId,
+              amountOverride: point ?? null,
+              note: `日程失败（时段：${slotLabel}）：${schedule.title}`,
+              timeSlotId: slot.timeSlotId,
+              operator: { id: auth.user.id, name: auth.user.name },
+              notify: true,
+            });
+          }
+        }
+        autoCompleted = await maybeCompleteSchedule(tx, id);
+        if (autoCompleted) {
+          await tx.scheduleEvent.create({
+            data: {
+              orgId: schedule.orgId,
+              scheduleId: id,
+              type: "status",
+              title: schedule.title,
+              content: schedule.content,
+              timeSlotId: schedule.timeSlotId,
+              orgMemberId: schedule.orgMemberId,
+              workTemplateId: schedule.workTemplateId,
+              pointTemplateId: schedule.pointTemplateId,
+              failPointTemplateId: schedule.failPointTemplateId,
+              expireTime: schedule.expireTime,
+              status: "done",
+              statusNote: "全部时段已处理，日程自动完成",
+              snapshot: snapshot as unknown as Prisma.InputJsonValue,
+              operatorUserId: auth.user.id,
+              operatorName: auth.user.name,
+            },
+          });
+        }
+      } else {
+        // 整条结评：整条置状态 + 主事件；已有时段级发分时不再重复发分
+        await tx.schedule.update({ where: { id }, data: { status: targetType } });
+        await tx.scheduleEvent.create({
+          data: {
+            orgId: schedule.orgId,
+            scheduleId: id,
+            type: "status",
+            title: schedule.title,
+            content: schedule.content,
+            timeSlotId: schedule.timeSlotId,
+            orgMemberId: schedule.orgMemberId,
+            workTemplateId: schedule.workTemplateId,
+            pointTemplateId: schedule.pointTemplateId,
+            failPointTemplateId: schedule.failPointTemplateId,
+            expireTime: schedule.expireTime,
+            status: targetType,
+            statusNote: content ?? null,
+            snapshot: snapshot as unknown as Prisma.InputJsonValue,
+            operatorUserId: auth.user.id,
+            operatorName: auth.user.name,
+          },
         });
-      } else if (targetType === "failed" && schedule.failPointTemplateId) {
-        issued = await issueTemplatePoints(tx, {
-          orgId: schedule.orgId,
-          orgMemberId: schedule.orgMemberId!,
-          templateId: schedule.failPointTemplateId,
-          amountOverride: point ?? null,
-          note: `日程失败：${schedule.title}`,
-          timeSlotId: schedule.timeSlotId,
-          operator: { id: auth.user.id, name: auth.user.name },
-          notify: true,
-        });
+        const slotIssued = schedule.slots.some((s) => s.rewardIssuedAt || s.punishIssuedAt);
+        if (slotIssued) {
+          skippedPoints = true;
+        } else if (targetType === "done" && schedule.pointTemplateId) {
+          issued = await issueTemplatePoints(tx, {
+            orgId: schedule.orgId,
+            orgMemberId: schedule.orgMemberId!,
+            templateId: schedule.pointTemplateId,
+            amountOverride: point ?? null,
+            note: `日程完成：${schedule.title}`,
+            timeSlotId: schedule.timeSlotId,
+            operator: { id: auth.user.id, name: auth.user.name },
+            notify: true,
+          });
+        } else if (targetType === "failed" && schedule.failPointTemplateId) {
+          issued = await issueTemplatePoints(tx, {
+            orgId: schedule.orgId,
+            orgMemberId: schedule.orgMemberId!,
+            templateId: schedule.failPointTemplateId,
+            amountOverride: point ?? null,
+            note: `日程失败：${schedule.title}`,
+            timeSlotId: schedule.timeSlotId,
+            operator: { id: auth.user.id, name: auth.user.name },
+            notify: true,
+          });
+        }
       }
       // 回写实际发放分：被审核的成员申请事件 / 自提自批合并事件
       if (mergedEventId) {
@@ -143,7 +247,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           data: { issuedPoint: issued?.point ?? null },
         });
       }
-      return { issuedPoint: issued?.point ?? null, closedRequests };
+      return { issuedPoint: issued?.point ?? null, closedRequests, skippedPoints, autoCompleted, skippedSlotNames };
     });
 
     const updated = await prisma.schedule.findUnique({
@@ -172,7 +276,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         (err) => console.error("[notify] 直审标记邮件入队失败:", err)
       );
     }
-    return ok({ schedule: updated, issuedPoint: result.issuedPoint, closedRequests: result.closedRequests });
+    return ok({ schedule: updated, issuedPoint: result.issuedPoint, closedRequests: result.closedRequests, skippedPoints: result.skippedPoints, autoCompleted: result.autoCompleted, skippedSlotNames: result.skippedSlotNames });
   } catch (e) {
     return handleError(e, "org/manage/schedule/[id]/review");
   }

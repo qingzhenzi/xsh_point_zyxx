@@ -136,7 +136,8 @@ export async function GET(
         totalSpent,
         monthEarned,
         monthSpent,
-        logCount: logs.length,
+        // 与发放/扣除同口径：仅统计 active 流水，归档不计入
+        logCount: activeLogs.length,
       },
       range: {
         hasFilter: inRange,

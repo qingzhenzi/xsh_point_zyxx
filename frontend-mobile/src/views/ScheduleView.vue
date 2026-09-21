@@ -88,7 +88,7 @@ onMounted(() => loadPage(true));
 </script>
 
 <template>
-  <div>
+  <div class="schedule-page">
     <van-nav-bar title="我的日程" fixed placeholder />
     <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="status-chips">
@@ -110,7 +110,16 @@ onMounted(() => loadPage(true));
       </van-tag>
     </div>
 
-    <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
+    <!-- 首屏骨架屏：数据加载中显示明显的等待动画 -->
+    <div v-if="loading && !items.length" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 4" :key="n" class="sk-card">
+        <div class="sk-block" style="height: 15px; width: 55%; margin-bottom: 10px" />
+        <div class="sk-block" style="height: 12px; width: 80%; margin-bottom: 8px" />
+        <div class="sk-block" style="height: 12px; width: 40%" />
+      </div>
+    </div>
+
+    <van-pull-refresh v-show="!loading || items.length" v-model="refreshing" @refresh="onRefresh">
       <van-list
         v-model:loading="loading"
         :finished="finished"
@@ -120,7 +129,11 @@ onMounted(() => loadPage(true));
         <div v-for="item in items" :key="item.id" class="m-card sch-card" @click="openDetail(item)">
           <div class="sch-top">
             <span class="sch-title">{{ item.title }}</span>
-            <van-tag :type="STATUS[item.status]?.type ?? 'default'">{{ STATUS[item.status]?.text ?? item.status }}</van-tag>
+            <span class="sch-tags">
+              <van-tag v-if="item.status === 'pending' && item.openRejected" plain type="danger">已驳回可重提</van-tag>
+              <van-tag v-else-if="item.status === 'pending' && item.openAwaiting" plain type="warning">审核中</van-tag>
+              <van-tag :type="STATUS[item.status]?.type ?? 'default'">{{ STATUS[item.status]?.text ?? item.status }}</van-tag>
+            </span>
           </div>
           <div class="sch-meta">
             <span v-if="item.timeSlot">{{ item.timeSlot.name }}</span>
@@ -139,6 +152,7 @@ onMounted(() => loadPage(true));
 </template>
 
 <style scoped>
+.schedule-page { padding-bottom: calc(66px + var(--safe-bottom)); }
 .status-chips {
   display: flex;
   gap: 8px;
@@ -159,12 +173,20 @@ onMounted(() => loadPage(true));
   gap: 8px;
 }
 .sch-title {
+  flex: 1;
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
   color: #323233;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.sch-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 .sch-meta {
   margin-top: 8px;

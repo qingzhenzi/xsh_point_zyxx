@@ -193,7 +193,15 @@ onMounted(load);
     </van-tabs>
     <van-search v-if="isSuper && scope === 'all'" v-model="keyword" placeholder="搜索组织名称" @search="load" />
 
-    <van-loading v-if="loading" class="pg-pad" vertical>加载中…</van-loading>
+<div v-if="loading" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 4" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 85%" />
+        </div>
+      </div>
+    </div>
     <template v-else>
       <!-- 批量工具条 -->
       <div v-if="batchMode" class="batch-bar">

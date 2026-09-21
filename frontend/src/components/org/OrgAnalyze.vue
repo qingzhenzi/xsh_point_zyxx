@@ -183,18 +183,30 @@ const rankOption = computed(() => {
   if (rankMode.value === "net") ms.sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
   else if (rankMode.value === "plus") ms.sort((a, b) => b.plus - a.plus);
   else ms.sort((a, b) => a.minus - b.minus); // 扣得最多的（绝对值大）在前
-  const top = ms.slice(0, 15);
-  const value = (m: (typeof top)[number]) => (rankMode.value === "net" ? m.net : rankMode.value === "plus" ? m.plus : m.minus);
+  // 同分同名次（并列）：如两人同 10 分都标第 1 名，不同分的继续往下排
+  const sortVal = (m: (typeof ms)[number]) => (rankMode.value === "net" ? Math.abs(m.net) : rankMode.value === "plus" ? m.plus : Math.abs(m.minus));
+  let rank = 0;
+  let prev: number | undefined;
+  const ranked = ms.map((m) => {
+    const v = sortVal(m);
+    if (prev === undefined || v !== prev) {
+      rank++;
+      prev = v;
+    }
+    return { m, rank };
+  });
+  const top = ranked.slice(0, 15);
+  const value = (m: (typeof ms)[number]) => (rankMode.value === "net" ? m.net : rankMode.value === "plus" ? m.plus : m.minus);
   return {
     grid: { left: 8, right: 44, top: 6, bottom: 6, containLabel: true },
     tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
     xAxis: { type: "value" },
-    yAxis: { type: "category", data: top.map((m) => m.name).reverse() },
+    yAxis: { type: "category", data: top.map((r) => `第${r.rank}名 ${r.m.name}`).reverse() },
     series: [
       {
         type: "bar",
         barMaxWidth: 18,
-        data: top.map((m) => ({ value: value(m) })),
+        data: top.map((r) => ({ value: value(r.m) })),
         itemStyle: {
           borderRadius: 3,
           color: (p: { value: number }) => (p.value >= 0 ? "#67c23a" : "#f56c6c"),
@@ -205,7 +217,9 @@ const rankOption = computed(() => {
   };
 });
 async function onRankClick(params: { name?: string }) {
-  const m = data.value?.members.find((x) => x.name === params.name);
+  // y 轴项带「第N名 」前缀，点击时去掉前缀再匹配成员名
+  const name = (params.name ?? "").replace(/^第\d+名\s*/, "");
+  const m = data.value?.members.find((x) => x.name === name);
   if (!m) return;
   drillMember.value = { id: m.id } as OrgMember; // 抽屉内部会拉取完整成员汇总
 }

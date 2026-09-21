@@ -3,9 +3,9 @@ import { onMounted, ref } from "vue";
 import { orgApi } from "@/api";
 
 /**
- * 系统用户远程搜索选择器（组织所有者视角）
- * 用于成员绑定系统账号 / 邀请组织用户。
- * 走 /org/manage/orguser/candidates（owner/超管门），不依赖 admin 才能用的 /user/manage。
+ * 系统用户远程搜索选择器（成员绑定系统账号用）
+ * 走 /org/manage/user/bind-candidates（member.manage 门，非 owner 管理员也能绑定），
+ * 自动排除已绑定到本组织的账号。邀请组织用户另用 candidates（owner 门）。
  */
 const props = defineProps<{ orgId: string; width?: string; placeholder?: string }>();
 
@@ -23,7 +23,7 @@ const loading = ref(false);
 async function search(query: string) {
   loading.value = true;
   try {
-    const data = await orgApi.candidates(props.orgId, query || undefined);
+    const data = await orgApi.bindCandidates(props.orgId, query || undefined);
     options.value = data.list;
   } catch {
     options.value = [];

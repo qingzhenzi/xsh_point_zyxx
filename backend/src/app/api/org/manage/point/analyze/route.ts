@@ -30,7 +30,8 @@ export async function GET(req: Request) {
     if (!orgId) return fail("缺少组织 id", 400);
     if (!(await canReadOrg(auth.user, orgId, ["org.stats.view"]))) return fail("无权操作该组织", 403);
 
-    const where = buildPointLogWhere(searchParams);
+    // 归档成员不参与统计（排行/汇总/构成/趋势均排除其流水，与归档语义「归档后不参与统计与列表」一致）
+    const where = { ...buildPointLogWhere(searchParams), orgMember: { active: true } };
 
     const logs = await prisma.pointLog.findMany({
       where,

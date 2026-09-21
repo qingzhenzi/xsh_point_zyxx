@@ -9,6 +9,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 const ctx = useOrgCtx();
 
 const summary = ref<MySummary | null>(null);
+const loadingSummary = ref(false);
 const logs = ref<MyPointLog[]>([]);
 const page = ref(1);
 const pageSize = 20;
@@ -101,10 +102,13 @@ function onCalConfirm(dates: [Date, Date]) {
 
 onMounted(async () => {
   if (ctx.orgId) {
+    loadingSummary.value = true;
     try {
       summary.value = await myApi.summary(ctx.orgId);
     } catch {
       /* 空 */
+    } finally {
+      loadingSummary.value = false;
     }
   }
   loadPage(true);
@@ -117,11 +121,16 @@ function fmtDate(iso: string) {
 </script>
 
 <template>
-  <div>
+  <div class="points-page">
     <van-nav-bar title="我的积分" fixed placeholder />
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
-      <!-- 余额卡 -->
-      <div class="balance-card">
+      <!-- 余额卡（加载中显示骨架） -->
+      <div v-if="loadingSummary && !summary" class="balance-card sk-skeleton" aria-hidden="true" style="padding: 18px">
+        <div class="sk-block" style="height: 12px; width: 30%; margin-bottom: 10px" />
+        <div class="sk-block" style="height: 30px; width: 45%; margin-bottom: 8px" />
+        <div class="sk-block" style="height: 11px; width: 55%" />
+      </div>
+      <div v-else class="balance-card">
         <div class="balance-label">当前余额</div>
         <div class="balance-num">{{ summary?.member.balance ?? "—" }}</div>
         <div class="balance-sub" v-if="summary">{{ summary.org.name }} · 累计 {{ summary.member.logCount }} 笔流水</div>
@@ -138,7 +147,16 @@ function fmtDate(iso: string) {
         <span class="chip" :class="{ on: rangeKey === 'custom' }" @click="pickRange('custom')">自定义</span>
       </div>
 
-      <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
+      <div v-if="loading && !list.length" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 5" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 50%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 80%" />
+        </div>
+      </div>
+    </div>
+    <van-list v-show="!loading || list.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <DayGroups v-model:active="logGroupsActive" :logs="logs">
           <template #row="{ log }">
             <div class="log-line">
@@ -172,6 +190,7 @@ function fmtDate(iso: string) {
 </template>
 
 <style scoped>
+.points-page { padding-bottom: calc(66px + var(--safe-bottom)); }
 .chip-row { display: flex; gap: 8px; padding: 10px 12px 2px; overflow-x: auto; }
 .chip { flex-shrink: 0; padding: 5px 12px; border-radius: 14px; background: #fff; border: 1px solid #ebedf0; font-size: 12px; color: #323233; }
 .chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }

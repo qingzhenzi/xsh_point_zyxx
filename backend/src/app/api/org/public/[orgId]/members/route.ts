@@ -6,7 +6,7 @@ import { ok, fail, handleError } from "@/lib/response";
 /**
  * 公示页成员积分榜（免登录，分页）：
  * 仅当组织开启 publicStats 时可用。
- * sort=rangeNet（默认）：范围内净分降序；sort=balance：启用优先、累计余额降序。
+ * sort=rangeNet（默认）：范围内净分降序；sort=balance：累计余额降序。归档成员不出现在榜中。
  * startDate/endDate 可选（不传 = 全部 active 流水的净分），余额始终为累计值。
  * 高级筛选：q 姓名模糊搜索；groupId 分组；workId 工作；template/slot 模板/时段名（范围内有相关 active 流水）。
  */
@@ -45,8 +45,8 @@ export async function GET(
     });
     const rangeNetMap = new Map(grouped.map((g) => [g.orgMemberId, g._sum.point ?? 0]));
 
-    // 高级筛选：姓名 / 分组 / 工作 / 模板 / 时段（后两者 = 范围内有相关 active 流水）
-    const memberWhere: Record<string, unknown> = { orgId };
+    // 高级筛选：姓名 / 分组 / 工作 / 模板 / 时段（后两者 = 范围内有相关 active 流水）；归档成员不进公示榜
+    const memberWhere: Record<string, unknown> = { orgId, active: true };
     if (q) memberWhere.name = { contains: q };
     if (groupId || workId) {
       memberWhere.groupMembers = { some: { ...(groupId && { groupId }), ...(workId && { workTemplateId: workId }) } };
@@ -71,15 +71,20 @@ export async function GET(
     const dir = order === "asc" ? 1 : -1;
     const sorted = all.sort((a, b) => {
       if (sort === "rangeNet") return (a.rangeNet - b.rangeNet) * dir || (a.balance - b.balance) * dir;
-      if (a.active !== b.active) return a.active ? -1 : 1; // 余额排序：启用成员始终优先展示，升降序仅反转数值
       return (a.balance - b.balance) * dir;
     });
+
+    // 同分同名次（并列）：按排序键分组编名次，跨分页一致（1,1,2…）
+    const keyOf = (m: (typeof all)[number]) => (sort === "rangeNet" ? m.rangeNet : m.balance);
+    const uniqVals = [...new Set(all.map(keyOf))].sort((a, b) => (a - b) * dir);
+    const rankMap = new Map(uniqVals.map((v, i) => [v, i + 1]));
+    const withRank = sorted.map((m) => ({ ...m, rank: rankMap.get(keyOf(m)) ?? null }));
 
     return ok({
       total: sorted.length,
       page,
       pageSize,
-      list: sorted.slice(skip, skip + take),
+      list: withRank.slice(skip, skip + take),
     });
   } catch (e) {
     return handleError(e, "org/public/[orgId]/members");

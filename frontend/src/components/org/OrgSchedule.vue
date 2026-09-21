@@ -280,6 +280,8 @@ const reviewForm = reactive({
   targetType: "done" as "done" | "failed" | "reject",
   point: undefined as number | undefined,
   content: "",
+  /** 结评时段（多时段日程可选：本次完成/失败覆盖哪些时段） */
+  timeSlotIds: [] as string[],
 });
 
 /** 当前结论对应的发放模板（done→完成奖励，failed→失败模板） */
@@ -322,6 +324,7 @@ function openReview(row: Schedule) {
   reviewForm.targetType = "done";
   reviewForm.point = undefined;
   reviewForm.content = "";
+  reviewForm.timeSlotIds = [];
   reviewFromRequest.value = false;
   reviewRequestId.value = null;
   reviewVisible.value = true;
@@ -352,6 +355,7 @@ async function submitReview() {
       targetType: reviewForm.targetType,
       ...(reviewForm.point != null && { point: reviewForm.point }),
       content: reviewForm.content || undefined,
+      ...(reviewForm.targetType !== "reject" && reviewForm.timeSlotIds.length && { timeSlotIds: reviewForm.timeSlotIds }),
     });
     ElMessage.success(
       res.issuedPoint != null
@@ -492,7 +496,7 @@ onMounted(async () => {
         </template>
       </el-table-column>
       <el-table-column label="成员" width="120">
-        <template #default="{ row }">{{ row.orgUser?.name ?? "-" }}</template>
+        <template #default="{ row }">{{ row.orgMember?.name ?? "-" }}</template>
       </el-table-column>
       <el-table-column label="时段" min-width="150">
         <template #default="{ row }">
@@ -709,6 +713,12 @@ onMounted(async () => {
           />
           <div class="field-hint">{{ reviewPointHint }}</div>
         </el-form-item>
+        <el-form-item v-if="reviewForm.targetType !== 'reject' && (reviewRow?.slots?.length ?? 0) > 1" label="结评时段">
+          <el-checkbox-group v-model="reviewForm.timeSlotIds">
+            <el-checkbox v-for="s in reviewRow?.slots ?? []" :key="s.id" :value="s.id">{{ s.timeSlot?.name ?? s.timeSlotId }}</el-checkbox>
+          </el-checkbox-group>
+          <div class="field-hint">选填：勾选后为每个时段各记一条状态记录（动态可见）；不选则仅整条结评</div>
+        </el-form-item>
         <el-form-item label="状态说明">
           <el-input v-model="reviewForm.content" type="textarea" :rows="2" maxlength="500" :placeholder="reviewForm.targetType === 'reject' ? '驳回原因（建议填写，成员可见）' : '备注（选填，成员可见）'" />
         </el-form-item>
@@ -724,7 +734,7 @@ onMounted(async () => {
       <div v-loading="detailLoading">
         <template v-if="detail">
           <el-descriptions :column="1" border size="small">
-            <el-descriptions-item label="成员">{{ detail.orgUser?.name ?? "-" }}</el-descriptions-item>
+            <el-descriptions-item label="成员">{{ detail.orgMember?.name ?? "-" }}</el-descriptions-item>
             <el-descriptions-item label="状态">
               <el-tag :type="statusMap[detail.status]?.type ?? 'info'" effect="light">{{ statusMap[detail.status]?.label ?? detail.status }}</el-tag>
               <el-tag v-if="isExpired(detail)" size="small" type="danger" effect="light" style="margin-left: 6px">已过期</el-tag>

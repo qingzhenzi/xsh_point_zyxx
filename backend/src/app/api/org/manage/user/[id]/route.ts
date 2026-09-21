@@ -12,19 +12,21 @@ const updateSchema = z.object({
   active: z.boolean().optional(),
   /** 性别（male/female；null = 未设置） */
   gender: z.enum(["male", "female"]).nullable().optional(),
-  /** 手机号（空串 = 清除） */
+  /** 手机号（null 或空串 = 清除） */
   phone: z
     .string()
     .trim()
     .max(20)
     .refine((v) => v === "" || /^[+\-\d ]{5,20}$/.test(v), "手机号格式不正确")
+    .nullable()
     .optional(),
-  /** 邮箱（空串 = 清除） */
+  /** 邮箱（null 或空串 = 清除） */
   email: z
     .string()
     .trim()
     .max(50)
     .refine((v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "邮箱格式不正确")
+    .nullable()
     .optional(),
 });
 

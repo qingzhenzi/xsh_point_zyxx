@@ -16,7 +16,8 @@ const loading = ref(false);
 /* ---------- 快捷时间范围（公共组件 RangeChips：全部/今天/昨天/近7天/近30天/本周/上周/本月/上个月/今年/自定义；成员排行跟随所选时期） ---------- */
 const dateFrom = ref("");
 const dateTo = ref("");
-const qType = ref<"" | "active" | "archive">("");
+// 默认只统计计入中流水（归档不计入余额，排行/汇总对齐余额口径）；可在筛选里切换看归档
+const qType = ref<"" | "active" | "archive">("active");
 const qDirection = ref<"" | "plus" | "minus">("");
 
 async function load() {
@@ -43,7 +44,18 @@ const rankList = computed(() => {
   if (rankMode.value === "plus") ms.sort((a, b) => b.plus - a.plus);
   else if (rankMode.value === "minus") ms.sort((a, b) => b.minus - a.minus);
   else ms.sort((a, b) => b.net - a.net || Math.abs(b.plus) - Math.abs(a.plus));
-  return ms.slice(0, 15);
+  // 同分同名次（并列）：如两人同 10 分都是第 1 名，下一个不同分接着排第 2 名
+  let rank = 0;
+  let prev: number | undefined;
+  const withRank = ms.map((m) => {
+    const v = rankVal(m);
+    if (prev === undefined || v !== prev) {
+      rank++;
+      prev = v;
+    }
+    return { ...m, rank };
+  });
+  return withRank.slice(0, 15);
 });
 const rankMax = computed(() => Math.max(1, ...rankList.value.map((m) => (rankMode.value === "net" ? Math.abs(m.net) : rankMode.value === "plus" ? m.plus : m.minus))));
 function rankVal(m: { plus: number; minus: number; net: number }) {
@@ -161,7 +173,15 @@ onMounted(async () => {
       <van-dropdown-item v-model="qDirection" :options="[{ text: '全部变动', value: '' }, { text: '仅加分', value: 'plus' }, { text: '仅扣分', value: 'minus' }]" @change="load" />
     </van-dropdown-menu>
 
-    <van-loading v-if="loading" class="pg-pad" vertical>分析中…</van-loading>
+<div v-if="loading" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 4" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 85%" />
+        </div>
+      </div>
+    </div>
 
     <template v-else-if="data">
       <!-- 汇总卡 -->
@@ -186,6 +206,7 @@ onMounted(async () => {
             </div>
           </div>
           <div v-for="m in rankList" :key="m.id" class="rank-row" @click="openMember(m.id)">
+            <span class="rank-no" :class="{ top: m.rank <= 3 }">{{ m.rank }}</span>
             <span class="rank-name">{{ m.name }}</span>
             <div class="rank-bar">
               <div
@@ -296,7 +317,9 @@ onMounted(async () => {
 .mini-tabs span { font-size: 11px; padding: 3px 8px; border-radius: 6px; color: #969799; }
 .mini-tabs span.on { background: #fff; color: #1989fa; font-weight: 600; }
 .rank-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
-.rank-name { width: 64px; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-no { width: 20px; text-align: center; font-size: 12px; font-weight: 600; color: #969799; flex-shrink: 0; }
+.rank-no.top { color: #ee8c1e; }
+.rank-name { width: 60px; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rank-bar { flex: 1; height: 14px; background: #f7f8fa; border-radius: 7px; overflow: hidden; }
 .rank-fill { height: 100%; background: linear-gradient(90deg, #1989fa, #4a9bff); border-radius: 7px; min-width: 2px; }
 .rank-fill.minus { background: linear-gradient(90deg, #ee0a24, #ff6b6b); }

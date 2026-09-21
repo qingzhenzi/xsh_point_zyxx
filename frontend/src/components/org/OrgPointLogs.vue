@@ -11,6 +11,39 @@ const props = defineProps<{ orgId: string }>();
 const list = ref<PointLog[]>([]);
 const total = ref(0);
 const loading = ref(false);
+const recalcing = ref(false);
+
+/** 按流水重算组织全部成员余额（修复历史余额与流水不一致） */
+async function recalcBalance() {
+  try {
+    await ElMessageBox.confirm(
+      "将把全部成员余额重算为各自有效流水之和（用于修复历史遗留的余额不一致）。确定执行？",
+      "按流水重算余额",
+      { type: "warning", confirmButtonText: "重算", cancelButtonText: "取消" }
+    );
+  } catch {
+    return;
+  }
+  recalcing.value = true;
+  try {
+    const r = await orgApi.recalcPointBalance(props.orgId);
+    if (r.fixed) {
+      const lines = r.changed.slice(0, 10).map((c) => `${c.name}：${c.before} → ${c.after}`);
+      ElMessageBox.alert(
+        `<div style="font-size:13px;line-height:1.8">已扫描 ${r.scanned} 名成员，修正 ${r.fixed} 人${r.orphanRemoved ? `，清理孤立余额行 ${r.orphanRemoved} 条` : ""}：<br/>${lines.join("<br/>")}${r.fixed > lines.length ? "<br/>…" : ""}</div>`,
+        "重算完成",
+        { dangerouslyUseHTMLString: true, confirmButtonText: "知道了" }
+      );
+    } else {
+      ElMessage.success(`已扫描 ${r.scanned} 名成员，余额全部一致，无需修正`);
+    }
+    load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "重算失败");
+  } finally {
+    recalcing.value = false;
+  }
+}
 const query = reactive({
   orgMemberId: "",
   page: 1,
@@ -262,6 +295,7 @@ defineExpose({ reload: load });
       <el-button @click="applyFilter">查询</el-button>
       <el-button @click="resetFilter">重置</el-button>
       <div class="spacer" />
+      <el-button type="warning" plain :loading="recalcing" @click="recalcBalance">按流水重算余额</el-button>
       <el-button :disabled="!selectedLogs.length" @click="batchToggleArchive(true)">批量归档</el-button>
       <el-button :disabled="!selectedLogs.length" @click="batchToggleArchive(false)">批量恢复</el-button>
       <el-button type="success" plain :icon="Download" @click="exportCsv">导出 CSV</el-button>
@@ -271,7 +305,7 @@ defineExpose({ reload: load });
       <el-table-column type="selection" width="42" />
       <el-table-column label="成员" width="130">
         <template #default="{ row }">
-          <span class="member-name">{{ row.orgUser?.name ?? "-" }}</span>
+          <span class="member-name">{{ row.orgMember?.name ?? row.snapshot?.memberName ?? "-" }}</span>
         </template>
       </el-table-column>
       <el-table-column label="变动" width="100">
@@ -347,7 +381,7 @@ defineExpose({ reload: load });
       <div v-loading="detailLoading" class="detail-body">
         <template v-if="detail">
           <div class="detail-head">
-            <span class="detail-member">{{ detail.orgUser?.name ?? "-" }}</span>
+            <span class="detail-member">{{ detail.orgMember?.name ?? detail.snapshot?.memberName ?? "-" }}</span>
             <span :class="detail.point >= 0 ? 'delta plus' : 'delta minus'" style="font-size: 24px">
               {{ detail.point > 0 ? `+${detail.point}` : detail.point }} 分
             </span>
@@ -357,10 +391,10 @@ defineExpose({ reload: load });
           </div>
           <el-descriptions :column="2" border size="small" style="margin-top: 14px">
             <el-descriptions-item label="成员" :span="2">
-              {{ detail.orgUser?.name ?? "-" }}
-              <span v-if="detail.orgUser?.id" class="member-id">
-                ID：{{ detail.orgUser.id }}
-                <el-button text size="small" :icon="CopyDocument" class="copy-btn" @click="copyMemberId(detail.orgUser!.id)" />
+              {{ detail.orgMember?.name ?? "-" }}
+              <span v-if="detail.orgMember?.id" class="member-id">
+                ID：{{ detail.orgMember.id }}
+                <el-button text size="small" :icon="CopyDocument" class="copy-btn" @click="copyMemberId(detail.orgMember!.id)" />
               </span>
             </el-descriptions-item>
             <el-descriptions-item label="发生时间" :span="2">{{ fmtTime(detail.createdAt) }}</el-descriptions-item>
@@ -394,7 +428,7 @@ defineExpose({ reload: load });
             <el-descriptions :column="2" border size="small">
               <el-descriptions-item label="当时成员" :span="2">
                 {{ detail.snapshot.memberName }}
-                <span v-if="detail.orgUser && detail.snapshot.memberName !== detail.orgUser.name" class="stale-hint">（已改名）</span>
+                <span v-if="detail.orgMember && detail.snapshot.memberName !== detail.orgMember.name" class="stale-hint">（已改名）</span>
               </el-descriptions-item>
               <el-descriptions-item label="当时所在组" :span="2">
                 <span v-if="detail.snapshot.groups.length">

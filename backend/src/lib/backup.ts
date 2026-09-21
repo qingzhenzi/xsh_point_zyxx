@@ -135,7 +135,7 @@ export async function executeBackup(
 
     return {
       result: "success",
-      detail: { action: "backup", scope, format, filename, bytes: content.byteLength, recipients: queued },
+      detail: { action: "backup", scope, format, filename, bytes: content.byteLength, recipients: queued, counts: bundle.meta.counts },
     };
   } catch (e) {
     return { result: "error", detail: { action: "backup", error: e instanceof Error ? e.message : String(e) } };

@@ -45,7 +45,7 @@ const editIsTransfer = computed(() => !!editForm.groupId && editForm.groupId !==
 function openEditMember(g: GroupPreset, m: GroupMember) {
   editForm.memberId = m.id;
   editForm.sourceGroupId = g.id;
-  editForm.memberName = m.orgUser?.name ?? "该成员";
+  editForm.memberName = m.orgMember?.name ?? "该成员";
   editForm.groupId = g.id;
   editForm.workTemplateId = m.workTemplateId;
   editDialog.value = true;
@@ -310,10 +310,10 @@ defineExpose({ reload: load });
                 @change="(v: boolean | string | number) => toggleMemberSelect(m.id, !!v, row.id)"
               />
               <span class="chip-name" @click="openEditMember(row, m)">
-                {{ m.orgUser?.name ?? "?" }} · {{ m.workTemplate?.name ?? "?" }}
+                {{ m.orgMember?.name ?? "?" }} · {{ m.workTemplate?.name ?? "?" }}
               </span>
               <el-icon class="chip-edit" title="编辑/迁移" @click="openEditMember(row, m)"><EditPen /></el-icon>
-              <el-icon class="chip-close" title="移出" @click="removeMember(row.id, m.id, m.orgUser?.name ?? '该成员')"><Close /></el-icon>
+              <el-icon class="chip-close" title="移出" @click="removeMember(row.id, m.id, m.orgMember?.name ?? '该成员')"><Close /></el-icon>
             </span>
           </div>
         </template>

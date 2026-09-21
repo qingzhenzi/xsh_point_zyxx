@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /** 超管聚合页：系统状态 / 系统配置 / 公共配置 / 全局公告 / 用户管理（含权限编辑，对齐桌面 SystemView + UsersView + AlertsView + SystemPermissionsView） */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp } from "@/api";
+import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp, type MailTarget, type ScheduledTask, type ScheduledTaskRun } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { fmtDateTime } from "@app/utils/datetime";
 import PermEditor from "@app/components/PermEditor.vue";
@@ -351,7 +351,7 @@ function doExport() {
 /* ---------- 邮件通知队列 ---------- */
 const MAIL_STATUS: Record<string, string> = { pending: "待投递", sending: "发送中", sent: "已发送", failed: "失败", dead: "死信" };
 const MAIL_STATUS_COLOR: Record<string, "primary" | "warning" | "success" | "danger"> = { pending: "primary", sending: "warning", sent: "success", failed: "danger", dead: "danger" };
-const MAIL_KIND: Record<string, string> = { point: "积分", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "通用" };
+const MAIL_KIND: Record<string, string> = { point: "积分", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "通用", backup: "定时备份", report: "变动报告" };
 type MailJob = MailQueueResp["list"][number];
 const qStats = ref<MailQueueResp["stats"] | null>(null);
 const qList = ref<MailJob[]>([]);
@@ -436,6 +436,267 @@ function onTabChange() {
     loadSettings();
     loadExportOrgs();
   } else if (tab.value === 7) loadQueue();
+  else if (tab.value === 8) loadMailTargets();
+  else if (tab.value === 9) loadSysTasks();
+}
+
+/* ---------- 邮件投递目标（系统级） ---------- */
+const mtList = ref<MailTarget[]>([]);
+const mtLoading = ref(false);
+const MT_CAT: Record<string, string> = { backup: "备份", report: "报告" };
+const MT_MODE: Record<string, string> = { realtime: "实时", digest: "摘要", off: "关闭" };
+function mtCatText(v: string) {
+  const parts = v.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.includes("*")) return "全部";
+  return parts.map((p) => MT_CAT[p] ?? p).join("、") || "-";
+}
+async function loadMailTargets() {
+  mtLoading.value = true;
+  try {
+    mtList.value = (await systemApi.mailTargetList()).list;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+  } finally {
+    mtLoading.value = false;
+  }
+}
+const showMt = ref(false);
+const mtSaving = ref(false);
+const mtEditingId = ref<string | null>(null);
+const mtForm = reactive({ email: "", label: "", catBackup: true, catReport: true, reportMode: "digest", active: true });
+function openMt(row?: MailTarget) {
+  mtEditingId.value = row?.id ?? null;
+  const parts = (row?.categories ?? "backup,report").split(",").map((s) => s.trim());
+  Object.assign(mtForm, {
+    email: row?.email ?? "",
+    label: row?.label ?? "",
+    catBackup: parts.includes("*") || parts.includes("backup"),
+    catReport: parts.includes("*") || parts.includes("report"),
+    reportMode: row?.reportMode ?? "digest",
+    active: row?.active ?? true,
+  });
+  showMt.value = true;
+}
+async function saveMt() {
+  const email = mtForm.email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showToast("请输入有效邮箱");
+  const categories = mtForm.catBackup && mtForm.catReport ? "*" : mtForm.catBackup ? "backup" : mtForm.catReport ? "report" : "";
+  if (!categories) return showToast("请至少订阅一个类别");
+  mtSaving.value = true;
+  try {
+    const payload = { email, label: mtForm.label.trim() || undefined, categories, reportMode: mtForm.reportMode, active: mtForm.active };
+    if (mtEditingId.value) await systemApi.mailTargetUpdate(mtEditingId.value, payload);
+    else await systemApi.mailTargetCreate(payload);
+    showToast({ type: "success", message: "已保存" });
+    showMt.value = false;
+    loadMailTargets();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    mtSaving.value = false;
+  }
+}
+async function toggleMt(row: MailTarget) {
+  try {
+    await systemApi.mailTargetUpdate(row.id, { active: !row.active });
+    showToast({ type: "success", message: row.active ? "已停用" : "已启用" });
+    loadMailTargets();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+async function removeMt(row: MailTarget) {
+  try {
+    await showConfirmDialog({ title: "删除", message: `确定删除「${row.email}」？` });
+  } catch {
+    return;
+  }
+  try {
+    await systemApi.mailTargetRemove(row.id);
+    showToast({ type: "success", message: "已删除" });
+    loadMailTargets();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "删除失败");
+  }
+}
+async function testMt() {
+  try {
+    const r = await systemApi.mailTargetTest("system");
+    showToast({ type: "success", message: `测试邮件已入队（${r.queued} 个目标）` });
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "发送失败");
+  }
+}
+
+/* ---------- 系统级定时任务（邮件备份） ---------- */
+const ST_SCOPE: Record<string, string> = { all: "全站", org: "指定组织", users: "系统用户", public: "公共统计", archive: "存档" };
+const ST_FMT: Record<string, string> = { xlsx: "XLSX", json: "JSON", csv: "CSV" };
+const ST_TARGET: Record<string, string> = { system: "系统邮箱", org: "组织邮箱", both: "系统+组织" };
+const ST_WEEK = ["日", "一", "二", "三", "四", "五", "六"];
+const ST_DATASETS: Record<string, string[]> = {
+  all: ["org_info", "members", "org_users", "time_slots", "point_templates", "work_templates", "groups", "group_members", "point_logs", "point_log_attachments", "schedules", "schedule_events", "change_requests", "notices", "users", "public_summary", "public_members"],
+  org: ["org_info", "members", "org_users", "time_slots", "point_templates", "work_templates", "groups", "group_members", "point_logs", "point_log_attachments", "schedules", "schedule_events", "change_requests", "notices"],
+  users: ["users"],
+  public: ["public_summary", "public_members"],
+  archive: ["members", "org_users", "time_slots", "point_templates", "work_templates", "groups", "group_members", "point_logs", "schedules", "change_requests", "notices"],
+};
+const stList = ref<ScheduledTask[]>([]);
+const stTotal = ref(0);
+const stLoading = ref(false);
+const stArchived = ref(false);
+function stTriggerText(t: ScheduledTask) {
+  const time = t.triggerType === "once" ? fmtDateTime(t.onceAt ?? "") : t.runTime ?? "";
+  switch (t.triggerType) {
+    case "once": return `单次 · ${time}`;
+    case "daily": return `每天 ${time}`;
+    case "weekly": return `每周${ST_WEEK[t.weekday ?? 0]} ${time}`;
+    case "monthly": return `每月 ${t.dayOfMonth} 日 ${time}`;
+    case "yearly": return `每年 ${t.month} 月 ${t.dayOfMonth} 日 ${time}`;
+    default: return t.triggerType;
+  }
+}
+function stActionText(t: ScheduledTask) {
+  const org = t.backupScope === "org" ? exOrgs.value.find((o) => o.id === t.backupOrgId)?.name ?? "" : "";
+  return `${ST_SCOPE[t.backupScope ?? "all"]}${org ? `·${org}` : ""} → ${ST_FMT[t.backupFormat ?? "xlsx"]}`;
+}
+async function loadSysTasks(reset = true) {
+  stLoading.value = true;
+  try {
+    const d = await systemApi.taskList({ page: reset ? 1 : Math.ceil(stList.value.length / 20) + 1, pageSize: 20, active: stArchived.value ? "false" : undefined });
+    if (reset) stList.value = d.list;
+    else stList.value = [...stList.value, ...d.list];
+    stTotal.value = d.total;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+  } finally {
+    stLoading.value = false;
+  }
+}
+function stMore() {
+  loadSysTasks(false);
+}
+const showSt = ref(false);
+const stSaving = ref(false);
+const stEditingId = ref<string | null>(null);
+const stForm = reactive({
+  name: "", triggerType: "daily" as "once" | "daily" | "weekly" | "monthly" | "yearly",
+  runTime: "09:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "",
+  backupScope: "all" as "all" | "org" | "users" | "public" | "archive",
+  backupOrgId: "", backupFormat: "xlsx" as "xlsx" | "json" | "csv",
+  backupDataset: "point_logs", backupTargetScope: "system" as "system" | "org" | "both",
+});
+const stDatasetOptions = computed(() => (ST_DATASETS[stForm.backupScope] ?? []).map((v) => ({ value: v, label: v })));
+function openSt(row?: ScheduledTask) {
+  if (!exOrgs.value.length) loadExportOrgs();
+  stEditingId.value = row?.id ?? null;
+  Object.assign(stForm, {
+    name: row?.name ?? "",
+    triggerType: (row?.triggerType === "member_created" ? "daily" : row?.triggerType ?? "daily") as typeof stForm.triggerType,
+    runTime: row?.runTime ?? "09:00",
+    weekday: row?.weekday ?? 1,
+    dayOfMonth: row?.dayOfMonth ?? 1,
+    month: row?.month ?? 1,
+    onceAt: row?.onceAt ? (() => { const d = new Date(row.onceAt); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); })() : "",
+    backupScope: (row?.backupScope ?? "all") as typeof stForm.backupScope,
+    backupOrgId: row?.backupOrgId ?? "",
+    backupFormat: (row?.backupFormat ?? "xlsx") as typeof stForm.backupFormat,
+    backupDataset: row?.backupDataset ?? "point_logs",
+    backupTargetScope: (row?.backupTargetScope ?? "system") as typeof stForm.backupTargetScope,
+  });
+  showSt.value = true;
+}
+async function saveSt() {
+  if (!stForm.name.trim()) return showToast("请输入任务名称");
+  if (stForm.triggerType === "once" && !stForm.onceAt) return showToast("请选择触发时间");
+  if (stForm.backupScope === "org" && !stForm.backupOrgId) return showToast("请选择备份目标组织");
+  stSaving.value = true;
+  try {
+    const payload = {
+      name: stForm.name.trim(),
+      triggerType: stForm.triggerType,
+      runTime: stForm.triggerType !== "once" ? stForm.runTime : null,
+      weekday: stForm.triggerType === "weekly" ? stForm.weekday : null,
+      dayOfMonth: ["monthly", "yearly"].includes(stForm.triggerType) ? stForm.dayOfMonth : null,
+      month: stForm.triggerType === "yearly" ? stForm.month : null,
+      onceAt: stForm.triggerType === "once" && stForm.onceAt ? new Date(stForm.onceAt).toISOString() : null,
+      actionType: "backup" as const,
+      backupScope: stForm.backupScope,
+      backupOrgId: stForm.backupScope === "org" ? stForm.backupOrgId || null : null,
+      backupFormat: stForm.backupFormat,
+      backupDataset: stForm.backupFormat === "csv" ? stForm.backupDataset : null,
+      backupTargetScope: stForm.backupTargetScope,
+    };
+    if (stEditingId.value) await systemApi.taskUpdate(stEditingId.value, payload);
+    else await systemApi.taskCreate(payload);
+    showToast({ type: "success", message: "已保存" });
+    showSt.value = false;
+    loadSysTasks();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    stSaving.value = false;
+  }
+}
+const stRunningId = ref<string | null>(null);
+async function runSt(row: ScheduledTask) {
+  stRunningId.value = row.id;
+  try {
+    const { run } = await systemApi.taskRunNow(row.id);
+    if (run.result === "success") showToast({ type: "success", message: `已入队 ${run.detail?.recipients ?? 0} 个邮箱` });
+    else showToast(run.detail?.error ?? "执行失败");
+    loadSysTasks();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "执行失败");
+  } finally {
+    stRunningId.value = null;
+  }
+}
+async function archiveSt(row: ScheduledTask) {
+  const toArchive = row.active;
+  let archiveReason: string | undefined;
+  if (toArchive) {
+    try {
+      const { value } = await showConfirmDialog({ title: "归档任务", message: "归档后停止执行，可随时恢复。是否继续？", showCancelButton: true });
+      if (!value) return;
+      archiveReason = "移动端归档";
+    } catch {
+      return;
+    }
+  }
+  try {
+    await systemApi.taskArchive(row.id, !toArchive, archiveReason);
+    showToast({ type: "success", message: toArchive ? "已归档" : "已恢复" });
+    loadSysTasks();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+/* 执行记录 */
+const showRuns = ref(false);
+const showStOrgPicker = ref(false);
+const showDatasetPicker = ref(false);
+const runsTask = ref<ScheduledTask | null>(null);
+const runs = ref<ScheduledTaskRun[]>([]);
+const runsLoading = ref(false);
+function runDetailText(run: ScheduledTaskRun) {
+  const d = run.detail;
+  if (!d) return "-";
+  if (run.result === "success") return `入队 ${d.recipients ?? 0} 个邮箱 · ${(d.filename as string) ?? ""}`;
+  return d.error ?? "失败";
+}
+async function openRuns(row: ScheduledTask) {
+  runsTask.value = row;
+  runs.value = [];
+  showRuns.value = true;
+  runsLoading.value = true;
+  try {
+    const d = await systemApi.taskRuns(row.id, { page: 1, pageSize: 20 });
+    runs.value = d.list;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+  } finally {
+    runsLoading.value = false;
+  }
 }
 
 /* ---------- 系统设置（表单化） ---------- */
@@ -453,7 +714,7 @@ const settingItems = ref<SettingItem[]>([]);
 const settingForm = ref<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
-const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "邮件通知" };
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "邮件通知", report: "变动报告 / 备份" };
 
 async function loadSettings() {
   try {
@@ -785,6 +1046,54 @@ onMounted(() => {
           <van-button block round plain :loading="qLoading" @click="qMore">加载更多（{{ qList.length }}/{{ qTotal }}）</van-button>
         </div>
       </van-tab>
+
+      <van-tab title="邮件投递">
+        <div class="mq-actions">
+          <van-button size="small" round type="primary" plain icon="plus" @click="openMt()">新增目标</van-button>
+          <van-button size="small" round plain icon="guide-o" :loading="mtLoading" @click="testMt">发送测试邮件</van-button>
+        </div>
+        <van-swipe-cell v-for="t in mtList" :key="t.id">
+          <div class="mq-item">
+            <div class="mq-top">
+              <span class="mq-subject">{{ t.label || t.email }}</span>
+              <van-tag :type="t.active ? 'primary' : 'default'">{{ t.active ? '启用' : '停用' }}</van-tag>
+            </div>
+            <div class="mq-meta">{{ t.email }} · {{ mtCatText(t.categories) }} · {{ MT_MODE[t.reportMode] ?? t.reportMode }}</div>
+            <div class="mq-actions" style="padding: 6px 0 0">
+              <van-button size="mini" round plain @click="openMt(t)">编辑</van-button>
+              <van-button size="mini" round plain :type="t.active ? 'warning' : 'primary'" @click="toggleMt(t)">{{ t.active ? '停用' : '启用' }}</van-button>
+              <van-button size="mini" round plain type="danger" @click="removeMt(t)">删除</van-button>
+            </div>
+          </div>
+        </van-swipe-cell>
+        <van-empty v-if="!mtList.length && !mtLoading" description="暂无投递目标" :image-size="70" />
+      </van-tab>
+
+      <van-tab title="系统任务">
+        <div class="ex-chips" style="padding: 8px 16px 0">
+          <span class="ex-chip" :class="{ on: !stArchived }" @click="stArchived = false; loadSysTasks()">进行中</span>
+          <span class="ex-chip" :class="{ on: stArchived }" @click="stArchived = true; loadSysTasks()">已归档</span>
+          <span class="ex-chip" @click="openSt()">＋ 新建备份任务</span>
+        </div>
+        <div v-for="t in stList" :key="t.id" class="mq-item">
+          <div class="mq-top">
+            <span class="mq-subject">{{ t.name }}</span>
+            <van-tag :type="t.active ? 'primary' : 'default'">{{ t.active ? '启用' : '已归档' }}</van-tag>
+          </div>
+          <div class="mq-meta">{{ stTriggerText(t) }} · {{ stActionText(t) }} · 收件：{{ ST_TARGET[t.backupTargetScope ?? 'system'] }}</div>
+          <div v-if="t.nextRunAt" class="mq-meta">下次执行：{{ fmtDateTime(t.nextRunAt) }}</div>
+          <div class="mq-actions" style="padding: 6px 0 0">
+            <van-button size="mini" round plain @click="openRuns(t)">执行记录{{ t._count?.runs ? `（${t._count.runs}）` : '' }}</van-button>
+            <van-button size="mini" round plain type="primary" :loading="stRunningId === t.id" @click="runSt(t)">立即执行</van-button>
+            <van-button size="mini" round plain @click="openSt(t)">编辑</van-button>
+            <van-button size="mini" round plain :type="t.active ? 'warning' : 'primary'" @click="archiveSt(t)">{{ t.active ? '归档' : '恢复' }}</van-button>
+          </div>
+        </div>
+        <van-empty v-if="!stList.length && !stLoading" :description="stArchived ? '暂无归档任务' : '暂无系统任务'" :image-size="70" />
+        <div v-if="stList.length < stTotal" class="pg-pad">
+          <van-button block round plain :loading="stLoading" @click="stMore">加载更多（{{ stList.length }}/{{ stTotal }}）</van-button>
+        </div>
+      </van-tab>
     </van-tabs>
 
     <!-- 首页公开组织选择弹层 -->
@@ -883,6 +1192,140 @@ onMounted(() => {
         <van-button block round type="primary" :loading="permSaving" @click="savePerms">保存权限</van-button>
       </div>
     </van-popup>
+    <!-- 投递目标编辑 -->
+    <van-popup :show="showMt" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showMt = false)">
+      <div class="popup-title">{{ mtEditingId ? '编辑投递目标' : '新增投递目标' }}</div>
+      <div class="form-scroll">
+        <van-cell-group inset>
+          <van-field v-model="mtForm.email" label="邮箱" type="email" placeholder="接收通知的邮箱地址" />
+          <van-field v-model="mtForm.label" label="名称" maxlength="50" placeholder="选填，如：运维值班" />
+          <van-cell title="备份邮件">
+            <template #right-icon><van-switch v-model="mtForm.catBackup" size="22" /></template>
+          </van-cell>
+          <van-cell title="变动报告">
+            <template #right-icon><van-switch v-model="mtForm.catReport" size="22" /></template>
+          </van-cell>
+          <van-field label="报告模式">
+            <template #input>
+              <van-radio-group v-model="mtForm.reportMode" direction="horizontal">
+                <van-radio name="realtime">实时</van-radio>
+                <van-radio name="digest">摘要</van-radio>
+                <van-radio name="off">关闭</van-radio>
+              </van-radio-group>
+            </template>
+          </van-field>
+          <van-cell title="启用">
+            <template #right-icon><van-switch v-model="mtForm.active" size="22" /></template>
+          </van-cell>
+        </van-cell-group>
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showMt = false">取消</van-button>
+        <van-button block round type="primary" :loading="mtSaving" @click="saveMt">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 系统任务编辑 -->
+    <van-popup :show="showSt" position="bottom" round :style="{ height: '85vh' }" @update:show="(v: boolean) => !v && (showSt = false)">
+      <div class="popup-title">{{ stEditingId ? '编辑任务' : '新建备份任务' }}</div>
+      <div class="form-scroll">
+        <van-cell-group inset>
+          <van-field v-model="stForm.name" label="任务名称" maxlength="50" placeholder="如：每日积分流水备份" />
+          <van-field label="触发">
+            <template #input>
+              <van-radio-group v-model="stForm.triggerType" direction="horizontal">
+                <van-radio name="once">单次</van-radio>
+                <van-radio name="daily">每天</van-radio>
+                <van-radio name="weekly">每周</van-radio>
+                <van-radio name="monthly">每月</van-radio>
+                <van-radio name="yearly">每年</van-radio>
+              </van-radio-group>
+            </template>
+          </van-field>
+          <van-field v-if="stForm.triggerType === 'once'" v-model="stForm.onceAt" label="触发时间" type="datetime-local" />
+          <van-field v-else v-model="stForm.runTime" label="执行时间" type="time" />
+          <van-field v-if="stForm.triggerType === 'weekly'" label="星期">
+            <template #input>
+              <div class="pf-chips">
+                <span v-for="(w, i) in ST_WEEK" :key="i" class="chip" :class="{ on: stForm.weekday === i }" @click="stForm.weekday = i">{{ w }}</span>
+              </div>
+            </template>
+          </van-field>
+          <van-field v-if="stForm.triggerType === 'monthly' || stForm.triggerType === 'yearly'" v-model.number="stForm.dayOfMonth" label="日号" type="digit" placeholder="1-31" />
+          <van-field v-if="stForm.triggerType === 'yearly'" v-model.number="stForm.month" label="月份" type="digit" placeholder="1-12" />
+          <van-field label="备份范围">
+            <template #input>
+              <div class="pf-chips">
+                <span v-for="(label, s) in ST_SCOPE" :key="s" class="chip" :class="{ on: stForm.backupScope === s }" @click="stForm.backupScope = s">{{ label }}</span>
+              </div>
+            </template>
+          </van-field>
+          <van-field v-if="stForm.backupScope === 'org'" label="目标组织" is-link :model-value="exOrgs.find((o) => o.id === stForm.backupOrgId)?.name ?? '请选择'" @click="showStOrgPicker = true" />
+          <van-field label="格式">
+            <template #input>
+              <van-radio-group v-model="stForm.backupFormat" direction="horizontal">
+                <van-radio name="xlsx">XLSX</van-radio>
+                <van-radio name="json">JSON</van-radio>
+                <van-radio name="csv">CSV</van-radio>
+              </van-radio-group>
+            </template>
+          </van-field>
+          <van-field v-if="stForm.backupFormat === 'csv'" label="数据集" is-link :model-value="stForm.backupDataset" @click="showDatasetPicker = true" />
+          <van-field label="收件">
+            <template #input>
+              <van-radio-group v-model="stForm.backupTargetScope" direction="horizontal">
+                <van-radio name="system">系统</van-radio>
+                <van-radio name="org">组织</van-radio>
+                <van-radio name="both">都发</van-radio>
+              </van-radio-group>
+            </template>
+          </van-field>
+        </van-cell-group>
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showSt = false">取消</van-button>
+        <van-button block round type="primary" :loading="stSaving" @click="saveSt">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 备份组织选择 -->
+    <van-popup :show="showStOrgPicker" position="bottom" round :style="{ height: '60vh' }" @update:show="(v: boolean) => !v && (showStOrgPicker = false)">
+      <div class="popup-title">选择备份目标组织</div>
+      <div class="org-pick-body">
+        <div class="pf-chips">
+          <span v-for="o in exOrgs" :key="o.id" class="chip" :class="{ on: stForm.backupOrgId === o.id }" @click="stForm.backupOrgId = o.id; showStOrgPicker = false">{{ o.name }}</span>
+        </div>
+        <van-empty v-if="!exOrgs.length" description="暂无组织" />
+      </div>
+    </van-popup>
+
+    <!-- CSV 数据集选择 -->
+    <van-popup :show="showDatasetPicker" position="bottom" round :style="{ height: '60vh' }" @update:show="(v: boolean) => !v && (showDatasetPicker = false)">
+      <div class="popup-title">选择 CSV 数据集</div>
+      <div class="org-pick-body">
+        <div class="pf-chips">
+          <span v-for="o in stDatasetOptions" :key="o.value" class="chip" :class="{ on: stForm.backupDataset === o.value }" @click="stForm.backupDataset = o.value; showDatasetPicker = false">{{ o.label }}</span>
+        </div>
+      </div>
+    </van-popup>
+
+    <!-- 执行记录 -->
+    <van-popup :show="showRuns" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showRuns = false)">
+      <div class="popup-title">执行记录 · {{ runsTask?.name }}</div>
+      <div class="form-scroll">
+        <van-loading v-if="runsLoading" class="pg-pad" vertical>加载中…</van-loading>
+        <template v-else>
+          <div v-for="r in runs" :key="r.id" class="run-item">
+            <div class="mq-top">
+              <span class="run-time">{{ fmtDateTime(r.executedAt) }}（{{ r.result === 'success' ? '成功' : '失败' }}）</span>
+              <van-tag :type="r.result === 'success' ? 'success' : 'danger'">{{ r.detail?.trigger === 'system-run' ? '手动' : '定时' }}</van-tag>
+            </div>
+            <div class="mq-meta" :class="{ 'mq-err': r.result === 'error' }">{{ runDetailText(r) }}</div>
+          </div>
+          <van-empty v-if="!runs.length" description="暂无执行记录" :image-size="70" />
+        </template>
+      </div>
+    </van-popup>
   </div>
 </template>
 
@@ -939,4 +1382,7 @@ onMounted(() => {
 .perm-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .ptag { font-size: 10px; }
 .perm-hint { font-size: 11px; color: #969799; padding: 2px 12px 12px; }
+.run-item { padding: 12px 16px; background: #fff; border-bottom: 1px solid #f2f3f5; }
+.run-time { font-size: 13px; color: #323233; }
+.show-org { font-size: 13px; color: #323233; }
 </style>

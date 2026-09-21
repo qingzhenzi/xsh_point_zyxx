@@ -42,10 +42,11 @@ const slots = ref<TimeSlot[]>([]);
 const templates = ref<PointTemplate[]>([]);
 const works = ref<WorkTemplate[]>([]);
 async function loadBase() {
+  // 拉全量（含停用）：编辑旧任务时，原配置可能挂在已停用的时段/模板上，不能从选择器消失
   const [s, t, w] = await Promise.all([
-    orgApi.listTimeSlots(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as TimeSlot[] })),
-    orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as PointTemplate[] })),
-    orgApi.listWorks(ctx.orgId!, { page: 1, pageSize: 100, active: true }).catch(() => ({ list: [] as WorkTemplate[] })),
+    orgApi.listTimeSlots(ctx.orgId!, { page: 1, pageSize: 200 }).catch(() => ({ list: [] as TimeSlot[] })),
+    orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 200 }).catch(() => ({ list: [] as PointTemplate[] })),
+    orgApi.listWorks(ctx.orgId!, { page: 1, pageSize: 200 }).catch(() => ({ list: [] as WorkTemplate[] })),
   ]);
   slots.value = s.list;
   templates.value = t.list;
@@ -148,12 +149,18 @@ function openEdit(t: ScheduledTask) {
 }
 type TargetPoolItem = PoolItem;
 
-const tplName = (id: string) => templates.value.find((t) => t.id === id)?.name ?? "";
-const workName = (id: string) => works.value.find((w) => w.id === id)?.name ?? "";
+const tplName = (id: string) => {
+  const t = templates.value.find((x) => x.id === id);
+  return t ? t.name + (t.active === false ? "（停用）" : "") : "";
+};
+const workName = (id: string) => {
+  const w = works.value.find((x) => x.id === id);
+  return w ? w.name + (w.active === false ? "（停用）" : "") : "";
+};
 const pickField = ref<"" | "workTemplateId" | "pointTemplateId" | "failPointTemplateId">("");
 const pickOptions = computed(() => {
-  if (pickField.value === "workTemplateId") return works.value.map((w) => ({ id: w.id, name: w.name }));
-  return templates.value.map((t) => ({ id: t.id, name: t.name }));
+  if (pickField.value === "workTemplateId") return works.value.map((w) => ({ id: w.id, name: w.name + (w.active === false ? "（停用）" : "") }));
+  return templates.value.map((t) => ({ id: t.id, name: t.name + (t.active === false ? "（停用）" : "") }));
 });
 function setTemplate(id: string) {
   if (pickField.value) form.value = { ...form.value, [pickField.value]: id };
@@ -353,7 +360,16 @@ onMounted(async () => {
     </div>
 
     <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); loadPage(true); }">
-      <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
+      <div v-if="loading && !list.length" class="sk-skeleton" aria-hidden="true">
+      <div v-for="n in 5" :key="n" class="sk-row">
+        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+        <div style="flex: 1">
+          <div class="sk-block" style="height: 14px; width: 50%; margin-bottom: 8px" />
+          <div class="sk-block" style="height: 12px; width: 80%" />
+        </div>
+      </div>
+    </div>
+    <van-list v-show="!loading || list.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <van-swipe-cell v-for="t in list" :key="t.id">
           <div class="m-card task-row" @click="openRuns(t)">
             <div class="t-top">
@@ -424,7 +440,7 @@ onMounted(async () => {
           </van-cell-group>
           <div class="form-sec">时段（可多选）</div>
           <div class="chips">
-            <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: form.slotIds.includes(s.id) }" @click="form.slotIds.includes(s.id) ? form.slotIds.splice(form.slotIds.indexOf(s.id), 1) : form.slotIds.push(s.id)">{{ s.name }}</span>
+            <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: form.slotIds.includes(s.id) }" @click="form.slotIds.includes(s.id) ? form.slotIds.splice(form.slotIds.indexOf(s.id), 1) : form.slotIds.push(s.id)">{{ s.name }}{{ s.active === false ? "（停用）" : "" }}</span>
             <span v-if="!slots.length" class="chip-empty">请先创建时段</span>
           </div>
           <van-cell-group inset>

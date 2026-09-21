@@ -143,6 +143,13 @@ async function refresh() {
           <div class="stat-label">累计流水</div>
         </div>
       </div>
+      <!-- 概要加载骨架：网络慢时明显占位，避免卡片闪现 -->
+      <div v-else-if="loading" class="m-card stats" aria-hidden="true">
+        <div v-for="n in 3" :key="n" class="stat">
+          <div class="sk-block" style="width: 56px; height: 30px; margin: 0 auto" />
+          <div class="sk-block" style="width: 44px; height: 11px; margin: 8px auto 0" />
+        </div>
+      </div>
 
       <!-- 基础入口 -->
       <div class="m-card">

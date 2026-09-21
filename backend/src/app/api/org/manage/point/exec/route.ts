@@ -12,7 +12,7 @@ const schema = z.object({
   orgId: z.string().min(1),
   orgMemberId: z.string().min(1),
   action: z.literal("add"), // 仅发放/扣除；流水归档走 PATCH /point/log/[id]
-  point: z.number().int(), // 可正可负，0 拒绝
+  point: z.number().int(), // 可正可负，0 合法（仅记录操作，不改变余额）
   note: z.string().optional(),
   pointTemplateId: z.string().optional(), // 关联积分模板（可选）
   timeSlotId: z.string().optional(), // 关联时段（可选）
@@ -55,8 +55,6 @@ export async function POST(req: Request) {
     const { orgId, orgMemberId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.point.exec");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
-
-    if (point === 0) return fail("积分变动不能为 0", 400);
 
     // 关联字段归属校验（不属于该组织则拒绝，避免脏关联）
     let tpl: { name: string; point: number } | null = null;
@@ -103,17 +101,20 @@ export async function POST(req: Request) {
       },
     });
 
-    const result = await prisma.$transaction(async (tx) => {
-      // 当前余额
-      const current = await tx.point.findUnique({ where: { orgMemberId } });
-      const balance = current?.point ?? 0;
+    const delta = point;
 
-      const delta = point!;
-      // 更新余额
+    const result = await prisma.$transaction(async (tx) => {
+      // 余额以流水为准：覆盖式写入 = 全部 active 流水之和 + 本次变动
+      // （SQLite 串行写，事务内聚合无并发竞态；归档路径同规则，保证 Point.point ≡ SUM(active)）
+      const sum = await tx.pointLog.aggregate({
+        _sum: { point: true },
+        where: { orgMemberId, active: true },
+      });
+      const balance = (sum._sum.point ?? 0) + delta;
       await tx.point.upsert({
         where: { orgMemberId },
-        create: { orgId, orgMemberId, point: delta },
-        update: { point: { increment: delta } },
+        create: { orgId, orgMemberId, point: balance },
+        update: { point: balance },
       });
       // 当时状态快照（详情页优先展示快照，旧流水回退实时关联）
       const snapshot = {
@@ -124,8 +125,8 @@ export async function POST(req: Request) {
           timeSlotName: slot.name,
           ...(slot.startTime && slot.endTime && { timeSlotRange: `${slot.startTime}~${slot.endTime}` }),
         }),
-        balanceBefore: balance,
-        balanceAfter: balance + delta,
+        balanceBefore: balance - delta,
+        balanceAfter: balance,
         operator: { id: auth.user.id, name: auth.user.name },
       };
       // 写流水（记录来源模板与时段）
@@ -141,7 +142,7 @@ export async function POST(req: Request) {
           ...(timeSlotId && { timeSlotId }),
         },
       });
-      return { balance: balance + delta, log };
+      return { balance, log };
     });
 
     // 附件落盘（预检已在事务前通过）：失败则清理已落盘文件，避免孤儿文件

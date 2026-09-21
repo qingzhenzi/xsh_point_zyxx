@@ -18,6 +18,8 @@ const submitSchema = z.object({
   content: z.string().trim().max(2000).optional(),
   /** 期望发放分值（仅作参考；需在模板 min/max 范围内；实际发放 = 模板默认或审核人覆盖） */
   point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
+  /** 已独立上传的暂存附件 id 列表（先传后提；与 multipart files 二选一或混用） */
+  attachmentIds: z.array(z.string()).max(10).optional(),
 });
 
 /**
@@ -68,9 +70,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
     if (!mine.active) return fail("成员已归档，无法提交申请", 400);
 
-    // 附件预检（在申请事务之前）：数量/大小/空文件/组织配额全部通过才执行事务，
-    // 避免"申请已落库但响应 400"留下半成品待审核申请
+    // 附件预检（在申请事务之前）：multipart 附件数量/大小/空文件/组织配额全部通过才执行事务，
+    // 避免“申请已落库但响应 400”留下半成品待审核申请
     let pendingFiles: File[] = [];
+    const stagingIds = parsed.data.attachmentIds ?? [];
     if (form) {
       pendingFiles = form.getAll("files").filter((f): f is File => f instanceof File);
       if (pendingFiles.length) {
@@ -82,6 +85,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           if (f.size === 0) return fail(`附件「${f.name}」为空文件`, 400);
         }
         await assertOrgQuota(schedule.orgId, pendingFiles.reduce((s, f) => s + f.size, 0));
+      }
+    }
+    // 暂存附件预检：全部存在且归属当前用户（避免引用失败留下无附件申请）
+    if (stagingIds.length) {
+      const staged = await prisma.attachmentStaging.findMany({
+        where: { id: { in: stagingIds }, orgId: schedule.orgId, userId: auth.user.id },
+      });
+      if (staged.length !== stagingIds.length) {
+        return fail("部分上传附件已失效或不存在，请重新上传", 400);
       }
     }
 
@@ -122,16 +134,25 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       }
     }
 
-    // 受理中的申请：存在则追加事件；但有未审核提交时拒绝（避免重复提交刷屏）
+    // 受理中的申请：存在则追加事件；同一时段/日程有未审核提交时拒绝（避免重复提交刷屏）。
+    // 多时段日程按“时段”为锁粒度：时段 A 审核中不阻塞时段 B 单独打卡。
     const openRequest = await prisma.scheduleChangeRequest.findFirst({
       where: { scheduleId: id, status: "open", active: true },
       orderBy: { createdAt: "desc" },
     });
     if (openRequest) {
       const pendingCount = await prisma.scheduleChangeEvent.count({
-        where: { requestId: openRequest.id, getActive: null, active: true },
+        where: {
+          requestId: openRequest.id,
+          getActive: null,
+          active: true,
+          // 有时段：只锁该时段；无时段日程：锁整个日程
+          ...(targetSlot ? { scheduleSlotId: targetSlot.id } : { scheduleSlotId: null }),
+        },
       });
-      if (pendingCount > 0) return fail("已有待审核的申请，请等待审核结果", 400);
+      if (pendingCount > 0) {
+        return fail(targetSlot ? "该时段已有待审核的申请，请等待审核结果" : "已有待审核的申请，请等待审核结果", 400);
+      }
     }
 
     const request = await prisma.$transaction(async (tx) => {
@@ -173,6 +194,29 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         throw err;
       }
     }
+    // 暂存附件转正：引用到本次提交的最新事件（文件已在独立上传时落盘，无需复制）
+    if (stagingIds.length) {
+      const lastEvent = await prisma.scheduleChangeEvent.findFirst({
+        where: { requestId: request.id },
+        orderBy: { createdAt: "desc" },
+      });
+      const staged = await prisma.attachmentStaging.findMany({
+        where: { id: { in: stagingIds }, orgId: schedule.orgId, userId: auth.user.id },
+      });
+      await prisma.$transaction([
+        prisma.scheduleChangeEventAttachment.createMany({
+          data: staged.map((s) => ({
+            orgId: s.orgId,
+            eventId: lastEvent!.id,
+            fileName: s.fileName,
+            fileSize: s.fileSize,
+            mimeType: s.mimeType,
+            storageKey: s.storageKey,
+          })),
+        }),
+        prisma.attachmentStaging.deleteMany({ where: { id: { in: staged.map((s) => s.id) } } }),
+      ]);
+    }
 
     await recordAudit({
       ...userOperator(auth.user),
@@ -181,7 +225,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       action: "submit",
       targetType: "日程申请",
       targetId: request.id,
-      detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, scheduleSlotId: parsed.data.scheduleSlotId ?? null, point: parsed.data.point ?? null, attachments: attachments.length }),
+      detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, scheduleSlotId: parsed.data.scheduleSlotId ?? null, point: parsed.data.point ?? null, attachments: attachments.length + stagingIds.length }),
     });
 
     // 邮件通知：待审核申请 → 组织内有日程审核权限的管理者

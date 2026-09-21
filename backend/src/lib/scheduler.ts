@@ -4,6 +4,7 @@ import { createSchedulesWithEvents, issueTemplatePoints, resolveTaskTargets } fr
 import { recordAudit, SYSTEM_OPERATOR } from "./audit";
 import { executeBackup } from "./backup";
 import { dispatchReportDigest } from "./report";
+import { deleteStoredFile } from "./storage";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
 const TICK_INTERVAL = 30_000;
@@ -256,7 +257,7 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
       targetType: "定时任务",
       targetId: task.id,
       targetLabel: task.name,
-      detail: { runId: run.id, result, scheduledAt: scheduledAt.toISOString() },
+      detail: { ...(detail as Record<string, unknown>), runId: run.id, result, scheduledAt: scheduledAt.toISOString() },
     });
   }
   return ran;
@@ -360,6 +361,23 @@ export function startScheduler() {
     dispatchReportDigest().catch((e) => console.error("[report] 摘要报告失败:", e));
   }, MAIL_TICK_INTERVAL);
   if (typeof mailTimer.unref === "function") mailTimer.unref();
+
+  // 暂存附件清理：每小时删除 24h 未被引用的独立上传附件（含落盘文件）
+  cleanupStaleStaging().catch((e) => console.error("[staging] 启动清理失败:", e));
+  const stagingTimer = setInterval(() => {
+    cleanupStaleStaging().catch((e) => console.error("[staging] 清理失败:", e));
+  }, 60 * 60_000);
+  if (typeof stagingTimer.unref === "function") stagingTimer.unref();
+}
+
+/** 清理超过 24h 未被引用的暂存附件 */
+async function cleanupStaleStaging() {
+  const cutoff = new Date(Date.now() - 24 * 60 * 60_000);
+  const stale = await prisma.attachmentStaging.findMany({ where: { createdAt: { lt: cutoff } }, take: 200 });
+  if (!stale.length) return;
+  await Promise.allSettled(stale.map((s) => deleteStoredFile(s.storageKey)));
+  await prisma.attachmentStaging.deleteMany({ where: { id: { in: stale.map((s) => s.id) } } });
+  console.log(`[staging] 已清理 ${stale.length} 个过期暂存附件`);
 }
 
 /** 邮件队列扫描间隔（毫秒）：固定 30s 巡检，但每轮投递前检查 notify_interval_sec 节流 */
@@ -392,20 +410,25 @@ export async function dispatchMailQueue(force = false): Promise<{ sent: number; 
   const stats = { sent: 0, failed: 0, dead: 0 };
   if (!cfg.enabled) return stats;
 
+  // force = 管理端手动投递：忽略单封到期时间，把所有待发邮件立即清出
   const jobs = await prisma.mailJob.findMany({
-    where: { status: "pending", nextAttemptAt: { lte: new Date() } },
+    where: force ? { status: "pending" } : { status: "pending", nextAttemptAt: { lte: new Date() } },
     orderBy: { createdAt: "asc" },
-    take: cfg.batchSize,
+    take: force ? 500 : cfg.batchSize,
   });
 
+  // 先全部抢占（pending → sending），再并发出站（多封同时发，不再逐封串行）
+  const claimedJobs: typeof jobs = [];
   for (const job of jobs) {
-    // 抢占：pending → sending（单实例部署，updateMany 条件抢占足够）
     const claimed = await prisma.mailJob.updateMany({
       where: { id: job.id, status: "pending" },
       data: { status: "sending" },
     });
-    if (!claimed.count) continue;
+    if (claimed.count) claimedJobs.push(job);
+  }
 
+  /** 单封投递（成功/重试/死信） */
+  const deliverOne = async (job: (typeof claimedJobs)[number]) => {
     try {
       const r = await sendMail(
         job.to,
@@ -442,6 +465,12 @@ export async function dispatchMailQueue(force = false): Promise<{ sent: number; 
         stats.failed++;
       }
     }
+  };
+
+  // 并发 4 封同时出站（SMTP 服务商普遍限制并发连接数，4 为安全值）
+  const CONCURRENCY = 4;
+  for (let i = 0; i < claimedJobs.length; i += CONCURRENCY) {
+    await Promise.all(claimedJobs.slice(i, i + CONCURRENCY).map((job) => deliverOne(job)));
   }
 
   // 清理过期已发送记录
