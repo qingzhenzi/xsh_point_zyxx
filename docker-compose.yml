@@ -17,6 +17,9 @@ services:
 
   backend:
     build: ./backend
+    # CI 构建的 GHCR 镜像；GHCR_OWNER/IMAGE_TAG 在部署机 .env 里配置
+    # compose build 时也会用同名打标签，compose pull 时拉取
+    image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-backend:${IMAGE_TAG:-latest}
     environment:
       DATABASE_URL: postgresql://app:app_password@postgres:5432/app
       # ⚠️ 必须替换：后端生产启动会校验密钥，仍为 change-me 占位值将拒绝启动
@@ -40,7 +43,11 @@ services:
       - "3000:3000"
 
   frontend:
-    build: ./frontend
+    # 上下文为仓库根目录：Dockerfile 内同时构建桌面端与移动端（/m/）
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-web:${IMAGE_TAG:-latest}
     depends_on:
       - backend
     ports:

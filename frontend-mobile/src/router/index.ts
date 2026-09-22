@@ -3,7 +3,8 @@ import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 
 const router = createRouter({
-  history: createWebHistory(),
+  // BASE_URL：部署在 /m/ 子路径时由 vite --base 注入，根路径部署时为 "/"
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     { path: "/login", name: "login", component: () => import("@app/views/LoginView.vue"), meta: { public: true } },
     {

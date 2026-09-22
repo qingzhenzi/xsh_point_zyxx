@@ -7,7 +7,7 @@ import path from "node:path";
  * 构建后把 dist/sw.js 的 __SW_VERSION__ 占位符替换为构建时间戳：
  * sw.js 内容变化 → 浏览器 byte-compare 发现更新 → 新 SW install/activate 并清理旧缓存
  */
-function swVersion(): Plugin {
+function swVersion(base: string): Plugin {
   return {
     name: "sw-version",
     closeBundle() {
@@ -15,14 +15,25 @@ function swVersion(): Plugin {
       if (fs.existsSync(p)) {
         fs.writeFileSync(
           p,
-          fs.readFileSync(p, "utf8").replace("__SW_VERSION__", `v${Date.now().toString(36)}`)
+          fs.readFileSync(p, "utf8")
+            .replace("__SW_VERSION__", `v${Date.now().toString(36)}`)
+            .replace("__SW_BASE__", base)
         );
       }
     },
   };
 }
 
+// 部署基路径（先算出，供 base 与 swVersion 插件共用）：
+// Docker 构建移动端时设 MOBILE_BASE=/m/（dev 不设 → "/"）；
+// 归一化：兼容带/不带前导与尾随斜杠的写法（Git Bash 会把 "/m/" 改写成 "M://"，传 "m/" 可绕开）
+const APP_BASE = (() => {
+  const raw = process.env.MOBILE_BASE?.trim().replace(/^\/+|\/+$/g, "");
+  return raw ? `/${raw}/` : "/";
+})();
+
 export default defineConfig({
+  base: APP_BASE,
   plugins: [
     vue({
       template: {
@@ -33,7 +44,7 @@ export default defineConfig({
         },
       },
     }),
-    swVersion(),
+    swVersion(APP_BASE),
   ],
   resolve: {
     alias: {

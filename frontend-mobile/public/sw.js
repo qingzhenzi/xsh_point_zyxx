@@ -10,7 +10,8 @@
 const VERSION = "__SW_VERSION__";
 const SHELL_CACHE = `mshell-${VERSION}`;
 const RUNTIME_CACHE = `mrt-${VERSION}`;
-const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon.svg"];
+const SW_BASE = "__SW_BASE__"; // 构建时由 swVersion 插件注入（"/" 或 "/m/"）；/api/ 是源站根路径，保持绝对
+const SHELL = [SW_BASE, `${SW_BASE}index.html`, `${SW_BASE}manifest.webmanifest`, `${SW_BASE}icons/icon.svg`];
 const API_NETWORK_TIMEOUT = 4000;
 
 self.addEventListener("install", (event) => {
@@ -46,10 +47,10 @@ self.addEventListener("fetch", (event) => {
       fetch(req)
         .then((res) => {
           const copy = res.clone();
-          caches.open(SHELL_CACHE).then((c) => c.put("/index.html", copy)).catch(() => {});
+          caches.open(SHELL_CACHE).then((c) => c.put(`${SW_BASE}index.html`, copy)).catch(() => {});
           return res;
         })
-        .catch(() => caches.match("/index.html").then((r) => r || Response.error()))
+        .catch(() => caches.match(`${SW_BASE}index.html`).then((r) => r || Response.error()))
     );
     return;
   }

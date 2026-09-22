@@ -1,0 +1,12 @@
+# 根上下文构建（frontend/Dockerfile）时的排除清单
+**/node_modules
+**/dist
+**/.git
+**/.env
+**/*.log
+**/uploads
+backend/.next
+backend/prisma/*.db
+backend/prisma/*.db-journal
+backend/prisma/data-dump.json
+.github

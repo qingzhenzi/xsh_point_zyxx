@@ -25,12 +25,54 @@ npm run dev
 docker compose up -d --build
 ```
 
-- 前端：`http://localhost`（nginx 托管静态 + 反代 `/api`）
+- 前端：`http://localhost`（nginx 托管桌面端 + `/m/` 移动端 + 反代 `/api`）
 - 后端：`http://localhost:3000`
-- PostgreSQL：容器内 `postgres:5432`，数据持久化在 `pgdata` 卷
+- PostgreSQL：容器内 `postgres:5432`，数据持久化在 `pgdata` 卷；附件持久化在 `uploads` 卷
 
 > 后端 Dockerfile 构建时会自动把 Prisma 的 `provider` 从 `sqlite` 换成 `postgresql`，
 > 启动时自动 `prisma db push` 建表。
+> 
+> 也可改为拉取 CI 构建的 GHCR 镜像，见「二·补、CI/CD 上线流程」。
+
+## 二·补、CI/CD 上线流程（GitHub Actions → GHCR）
+
+`.github/workflows/build.yml`：push 到 `main` 或打 `v*` 标签时，自动构建两个镜像并发布到 GitHub Container Registry：
+
+- `ghcr.io/<owner>/<repo>-backend:latest`（后端，context = `backend/`）
+- `ghcr.io/<owner>/<repo>-web:latest`（前端，一个镜像同时含桌面端 + 移动端 `/m/`，context = 仓库根）
+
+tag 构建额外产出语义化版本（如 `1.2.3`）和 sha 标签。
+
+### 首次接入
+
+```bash
+# ① 本地推到 GitHub（仓库可私有）
+git remote add origin git@github.com:<owner>/<repo>.git
+git push -u origin main          # 推送后 Actions 自动构建
+
+# ② 服务器拉取镜像：GHCR 包默认私有，需一个有 read:packages 权限的 PAT 登录
+docker login ghcr.io -u <github用户名> -p <PAT>
+#   （或把仓库 Packages 可见性改为 Public，免登录）
+
+# ③ 部署机 .env（与 docker-compose.yml 同目录）写入：
+#    GHCR_OWNER=<owner>/<repo>     # 小写
+#    IMAGE_TAG=latest
+
+# ④ 拉取并启动（首次或更新均同）
+docker compose pull
+docker compose up -d
+```
+
+### 日常发布
+
+```bash
+git push                        # push main → 构建并覆盖 latest
+# 或发版：git tag v1.2.3 && git push --tags → 产出 1.2.3 版本镜像
+# 服务器：docker compose pull && docker compose up -d（回滚：IMAGE_TAG 改成旧版本号再 up -d）
+```
+
+> 注意：镜像名必须全小写，workflow 已自动把仓库名转小写；
+> compose 里的 `image:` 用 `${GHCR_OWNER}/${IMAGE_TAG}` 插值，本地 `docker compose build` 也会打同名标签。
 
 ## 三、生产环境必改配置
 
