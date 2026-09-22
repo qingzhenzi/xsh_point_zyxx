@@ -1,8 +1,7 @@
 // ============================================================
 // 数据库 Schema
-// 开发环境：SQLite（零配置）
-// 生产环境：把 datasource 的 provider 改为 "postgresql"，
-//           并设置 DATABASE_URL 指向 PG 即可（字段类型已做兼容设计）
+// 当前：PostgreSQL（本地开发通过 SSH 隧道连远程，DATABASE_URL 指向 localhost:5432）
+// 历史开发环境 SQLite（prisma/dev.db 保留，可随时改回 provider="sqlite" 回滚）
 // ============================================================
 
 generator client {
@@ -10,7 +9,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite" // 生产切换为 "postgresql"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
