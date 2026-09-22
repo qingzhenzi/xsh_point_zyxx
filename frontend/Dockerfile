@@ -20,6 +20,11 @@ WORKDIR /src/frontend-mobile
 COPY frontend-mobile/package.json frontend-mobile/package-lock.json ./
 RUN npm ci
 
+# 把依赖树挪到两级目录的公共祖先 /src/node_modules：
+# 共享源码在 /src/frontend/src 下 import 时沿目录向上找 node_modules，
+# 永远看不到隔壁的 frontend-mobile/node_modules（本地能跑是因为桌面端的 node_modules 兜底）
+RUN mv node_modules /src/node_modules
+
 COPY frontend-mobile/ .
 RUN MOBILE_BASE=/m/ npm run build
 
