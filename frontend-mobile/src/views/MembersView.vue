@@ -367,33 +367,38 @@ async function submitIssue() {
   if (issuePoint.value == null) return showToast("请选择模板或填写分值");
   issuing.value = true;
   const note = issueNote.value.trim();
-  const results = await Promise.allSettled(
-    selectedIds.value.map((mid) =>
-      orgApi.execPoint(
-        {
-          orgId: ctx.orgId!,
-          orgMemberId: mid,
-          point: issuePoint.value!,
-          ...(issueTplId.value && { pointTemplateId: issueTplId.value }),
-          ...(issueSlotId.value && { timeSlotId: issueSlotId.value }),
-          ...(note && { note }),
-          action: "add",
-        },
-        issueFiles.value.length ? issueFiles.value : undefined
-      )
-    )
-  );
-  issuing.value = false;
-  const okCount = results.filter((r) => r.status === "fulfilled").length;
-  showIssue.value = false;
-  if (okCount === selectedIds.value.length) {
-    navigator.vibrate?.(30);
-    showToast({ type: "success", message: `已为 ${okCount} 名成员${issuePoint.value > 0 ? "发放" : "扣除"} ${Math.abs(issuePoint.value)} 分` });
-    batchMode.value = false;
-    selectedIds.value = [];
-  } else {
-    const fail = results.find((r) => r.status === "rejected");
-    showToast(`成功 ${okCount}/${selectedIds.value.length}，失败：${fail && fail.status === "rejected" ? (fail.reason as Error)?.message ?? "未知错误" : "未知错误"}`);
+  try {
+    // 集合提交：单请求完成整批（不再逐人发 N 个请求）
+    const res = await orgApi.execPointBatch(
+      {
+        orgId: ctx.orgId!,
+        orgMemberIds: [...selectedIds.value],
+        point: issuePoint.value,
+        ...(issueTplId.value && { pointTemplateId: issueTplId.value }),
+        ...(issueSlotId.value && { timeSlotId: issueSlotId.value }),
+        ...(note && { note }),
+        action: "add",
+      },
+      issueFiles.value.length ? issueFiles.value : undefined
+    );
+    showIssue.value = false;
+    // 只刷新余额列表，保留勾选与批量模式，方便连续操作
+    loadPage(true);
+    const okCount = res.results.length;
+    const skipCount = res.skipped.length;
+    if (!skipCount) {
+      navigator.vibrate?.(30);
+      showToast({ type: "success", message: `已为 ${okCount} 名成员${issuePoint.value > 0 ? "发放" : "扣除"} ${Math.abs(issuePoint.value)} 分` });
+    } else if (okCount) {
+      showToast(`成功 ${okCount} 人，跳过 ${skipCount} 人（已归档/不存在），已保留勾选`);
+    } else {
+      showToast(`全部跳过：${res.skipped[0]?.reason ?? "成员不可用"}`);
+    }
+  } catch (e) {
+    // 整批事务原子性：失败不关弹窗，可直接重试
+    showToast(e instanceof Error ? e.message : "发放失败");
+  } finally {
+    issuing.value = false;
   }
 }
 

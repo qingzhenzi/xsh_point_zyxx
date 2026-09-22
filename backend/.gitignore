@@ -34,3 +34,6 @@ prisma/dev.db
 
 # uploads
 /uploads
+
+# SQLite → PG 迁移导出（含真实用户数据，禁止提交/进镜像）
+prisma/data-dump.json

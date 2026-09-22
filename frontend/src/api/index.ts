@@ -367,6 +367,12 @@ export interface ExecPointResult {
   log: PointLog;
 }
 
+/** 批量积分操作结果（集合提交，单请求） */
+export interface ExecPointBatchResult {
+  results: { orgMemberId: string; name: string; balance: number; logId: string }[];
+  skipped: { orgMemberId: string; name: string | null; reason: string }[];
+}
+
 // ===== 日程系统 =====
 
 /** 日程总表（状态靠申请流或管理者推进） */
@@ -933,6 +939,37 @@ export const orgApi = {
     return request<ExecPointResult>({
       method: "POST",
       url: "/org/manage/point/exec",
+      data: fd,
+      timeout: 60000,
+    });
+  },
+
+  /**
+   * 批量积分操作（集合提交，单请求完成整批）：全员同一分值/模板/时段/备注/附件。
+   * files：可选附件（每个 ≤ 5MB，≤ 5 个），同一组附件会挂到每名成员的流水。
+   * 返回成功明细与跳过明细（不存在/已归档的成员被跳过，不影响其余成员）。
+   */
+  execPointBatch: (
+    data: {
+      orgId: string;
+      orgMemberIds: string[];
+      action: "add";
+      point: number;
+      note?: string;
+      pointTemplateId?: string;
+      timeSlotId?: string;
+    },
+    files?: File[]
+  ) => {
+    if (!files?.length) {
+      return request<ExecPointBatchResult>({ method: "POST", url: "/org/manage/point/exec-batch", data, timeout: 60000 });
+    }
+    const fd = new FormData();
+    fd.append("data", JSON.stringify(data));
+    for (const f of files) fd.append("files", f);
+    return request<ExecPointBatchResult>({
+      method: "POST",
+      url: "/org/manage/point/exec-batch",
       data: fd,
       timeout: 60000,
     });

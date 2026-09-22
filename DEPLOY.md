@@ -67,11 +67,43 @@ cd backend && npx prisma migrate dev --name init
 npx prisma migrate deploy && npm run start
 ```
 
-## 六、从 SQLite 迁移数据到 PG（可选）
+## 六、从 SQLite 迁移数据到 PG（已有 prisma/data-dump.json 导入脚本）
 
-如果已有 SQLite 生产数据要迁到 PG：
+本项目 schema 做了兼容设计（`DateTime` + `cuid()` 主键、无自增/原生类型注解），两库表结构一致，
+迁移就是「导出 → 切 provider 建表 → 导入」三步，脚本已内置：
 
-1. 用 [Prisma 官方指南](https://www.prisma.io/docs/orm/prisma-migrate/migrate-from-sqlite) 的 dump/reimport 流程；
-2. 或简单的：保持 schema 一致，写脚本把 SQLite 各表导出，再 `prisma db push` 后导入 PG。
+### 开发机（SQLite → 本地/远程 PG）
 
-> 本项目 schema 做了兼容设计（`DateTime` + `cuid()` 主键），两库表结构一致，迁移主要是数据搬运。
+```bash
+cd backend
+npm run db:dump                  # ① 还在 SQLite 时导出全部数据 → prisma/data-dump.json
+
+# ② 切 provider：schema.prisma 里 datasource 改为 provider = "postgresql"
+#    并把 .env 的 DATABASE_URL 改为 PG 连接串，如：
+#    DATABASE_URL="postgresql://app:app_password@localhost:5432/app"
+
+npx prisma db push               # ③ 建表（自动重新生成 PG 客户端）
+npm run db:load                  # ④ 导入数据（拓扑序插入 + 逐表行数校验）
+```
+
+说明：
+- `db:load` 目标库非空时会拒绝执行；确要覆盖加 `--fresh`（先清空全部表）；`--dry-run` 只看计划不写库；
+- 导入完成后重启后端（`next dev` / `next start` 启动时读 `.env`，改库不热生效）；
+- 导入真实数据后无需再 `db:seed`（seed 会额外创建测试账号）；
+- `prisma/data-dump.json` 含真实用户数据，已加入 `.gitignore` / `.dockerignore`，不要提交或打进镜像。
+
+### 生产（把开发机 SQLite 数据带进 docker compose 的 PG）
+
+```bash
+# 开发机导出后，把 data-dump.json 传到服务器项目根目录，然后：
+docker compose up -d --build                                        # 首次启动自动 db push 建表
+docker compose cp prisma/data-dump.json backend:/tmp/dump.json
+docker compose exec backend npx tsx prisma/load-pg.ts /tmp/dump.json
+```
+
+### 验证
+
+```bash
+# 容器内抽查：成员积分余额应与迁移前一致
+docker compose exec backend npx tsx -e "import{PrismaClient}from'@prisma/client';const p=new PrismaClient();console.log(await p.orgMember.findMany({select:{name:true},include:{point:true}}));await p.$disconnect()"
+```

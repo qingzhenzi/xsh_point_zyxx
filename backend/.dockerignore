@@ -6,3 +6,4 @@ prisma/*.db-journal
 .git
 *.log
 scripts
+prisma/data-dump.json

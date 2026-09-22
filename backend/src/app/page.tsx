@@ -22,6 +22,7 @@ const routes = [
   ["PATCH", "/api/org/manage/user/:id", "更新组织用户"],
   ["DELETE", "/api/org/manage/user/:id", "删除组织用户"],
   ["POST", "/api/org/manage/point/exec", "添加/归档积分"],
+  ["POST", "/api/org/manage/point/exec-batch", "批量添加积分（集合提交，单请求）"],
   ["GET", "/api/org/manage/point/template?orgId=", "积分模板列表"],
   ["POST", "/api/org/manage/point/template", "创建积分模板"],
   ["PATCH", "/api/org/manage/point/template/:id", "更新积分模板"],
