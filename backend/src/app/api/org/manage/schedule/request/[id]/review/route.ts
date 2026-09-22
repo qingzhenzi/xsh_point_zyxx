@@ -234,7 +234,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         data: { issuedPoint: issued?.point ?? null },
       });
       return issued?.point ?? null;
-    });
+    }, { timeout: 30_000, maxWait: 10_000 });
 
     const updated = await prisma.schedule.findUnique({
       where: { id: schedule.id },

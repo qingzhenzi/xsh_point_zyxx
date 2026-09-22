@@ -248,7 +248,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         });
       }
       return { issuedPoint: issued?.point ?? null, closedRequests, skippedPoints, autoCompleted, skippedSlotNames };
-    });
+    }, { timeout: 30_000, maxWait: 10_000 });
 
     const updated = await prisma.schedule.findUnique({
       where: { id },

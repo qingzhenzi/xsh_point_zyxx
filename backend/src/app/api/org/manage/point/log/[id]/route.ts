@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { lockBalance } from "@/lib/pglock";
 
 /** 单条积分流水详情（含成员/模板/时段/附件） */
 export async function GET(
@@ -74,6 +75,8 @@ export async function PATCH(
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      // 按成员串行化余额读改写（与发分路径互斥，防止并发丢更新）
+      await lockBalance(tx, log.orgMemberId);
       const updated = await tx.pointLog.update({
         where: { id },
         data: { active, ...(active ? { archiveReason: null } : { archiveReason: archiveReason! }) },
@@ -96,7 +99,7 @@ export async function PATCH(
         update: { point: balance },
       });
       return { log: updated, balance };
-    });
+    }, { timeout: 30_000, maxWait: 10_000 });
 
     await recordAudit({
       ...userOperator(auth.user),

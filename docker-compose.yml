@@ -29,9 +29,13 @@ services:
       # SMTP_PASS: pass
       # SMTP_FROM: no-reply@example.com
       # APP_URL: http://localhost
+      UPLOAD_DIR: /app/uploads
     depends_on:
       postgres:
         condition: service_healthy
+    volumes:
+      # 附件持久化：不挂卷则文件写在容器可写层，重建/重新部署即丢失
+      - uploads:/app/uploads
     ports:
       - "3000:3000"
 
@@ -44,3 +48,4 @@ services:
 
 volumes:
   pgdata:
+  uploads:

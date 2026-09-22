@@ -7,6 +7,7 @@ import { saveUpload, deleteStoredFile, getMaxAttachmentSize, getMaxAttachmentsPe
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { notifyPointLog } from "@/lib/notify";
+import { lockBalance } from "@/lib/pglock";
 
 const schema = z.object({
   orgId: z.string().min(1),
@@ -104,8 +105,11 @@ export async function POST(req: Request) {
     const delta = point;
 
     const result = await prisma.$transaction(async (tx) => {
+      // 按成员串行化余额读改写（PG 并发安全，替代 SQLite 时代的串行写）
+      // 高并发同成员时会在锁上排队，放宽默认 5s 事务超时
+      await lockBalance(tx, orgMemberId);
       // 余额以流水为准：覆盖式写入 = 全部 active 流水之和 + 本次变动
-      // （SQLite 串行写，事务内聚合无并发竞态；归档路径同规则，保证 Point.point ≡ SUM(active)）
+      // （事务内聚合 + 成员级咨询锁，保证 Point.point ≡ SUM(active)；归档路径同规则）
       const sum = await tx.pointLog.aggregate({
         _sum: { point: true },
         where: { orgMemberId, active: true },
@@ -143,7 +147,7 @@ export async function POST(req: Request) {
         },
       });
       return { balance, log };
-    });
+    }, { timeout: 30_000, maxWait: 10_000 });
 
     // 附件落盘（预检已在事务前通过）：失败则清理已落盘文件，避免孤儿文件
     let attachments: { fileName: string; fileSize: number; mimeType: string; storageKey: string }[] = [];

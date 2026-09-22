@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { lockBalance } from "@/lib/pglock";
 
 const schema = z.object({
   orgId: z.string().min(1),
@@ -45,12 +46,22 @@ export async function POST(req: Request) {
       const before = m.point?.point ?? 0;
       const after = sumMap.get(m.id) ?? 0;
       if (before === after) continue;
-      await prisma.point.upsert({
-        where: { orgMemberId: m.id },
-        create: { orgId, orgMemberId: m.id, point: after },
-        update: { point: after },
-      });
-      changed.push({ name: m.name, before, after });
+      // 锁内重新聚合再覆盖写，避免与并发发分/归档互相覆盖
+      const balance = await prisma.$transaction(async (tx) => {
+        await lockBalance(tx, m.id);
+        const fresh = await tx.pointLog.aggregate({
+          _sum: { point: true },
+          where: { orgMemberId: m.id, active: true },
+        });
+        const value = fresh._sum.point ?? 0;
+        await tx.point.upsert({
+          where: { orgMemberId: m.id },
+          create: { orgId, orgMemberId: m.id, point: value },
+          update: { point: value },
+        });
+        return value;
+      }, { timeout: 30_000, maxWait: 10_000 });
+      changed.push({ name: m.name, before, after: balance });
       if (changed.length >= 50) break;
     }
 

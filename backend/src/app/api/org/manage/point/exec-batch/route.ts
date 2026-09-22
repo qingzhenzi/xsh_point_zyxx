@@ -7,6 +7,7 @@ import { saveUpload, deleteStoredFile, getMaxAttachmentSize, getMaxAttachmentsPe
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { notifyPointLog } from "@/lib/notify";
+import { lockBalance } from "@/lib/pglock";
 
 /** 单次批量上限（与批量创建成员一致） */
 const MAX_MEMBERS = 200;
@@ -137,8 +138,9 @@ export async function POST(req: Request) {
 
     const delta = point;
 
-    // 单事务完成整批：先一次聚合全部目标成员的 active 流水总和，再逐人更新余额 + 写流水
+    // 单事务完成整批：先按成员序加锁（串行化每个成员的余额读改写），再一次聚合全部目标成员的 active 流水总和，逐人更新余额 + 写流水
     const txResult = await prisma.$transaction(async (tx) => {
+      await lockBalance(tx, targets);
       const sums = await tx.pointLog.groupBy({
         by: ["orgMemberId"],
         _sum: { point: true },
@@ -184,7 +186,7 @@ export async function POST(req: Request) {
         results.push({ orgMemberId: id, name: member.name, balance, logId: log.id });
       }
       return results;
-    });
+    }, { timeout: 30_000, maxWait: 10_000 });
 
     // 附件落盘（预检已在事务前通过）：每个文件只存一份，为每条新流水各建一条附件记录；
     // 失败则清理已落盘文件，避免孤儿文件

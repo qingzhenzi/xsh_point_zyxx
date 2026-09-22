@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { prisma } from "./prisma";
 import { BizError } from "./response";
 import { notifyPointLogTx } from "./notify";
+import { lockBalance } from "./pglock";
 
 type Client = Prisma.TransactionClient | PrismaClient;
 
@@ -344,7 +345,8 @@ export async function issueTemplatePoints(
     ? await client.timeSlot.findFirst({ where: { id: args.timeSlotId }, select: { name: true, startTime: true, endTime: true } })
     : null;
 
-  // 余额以流水为准：先聚合 SUM(active 流水)（不含本次），再写流水、覆盖式回写余额
+  // 余额以流水为准：先按成员加锁（与发分/归档路径互斥，PG 并发安全），再聚合 SUM(active 流水)（不含本次），写流水、覆盖式回写余额
+  await lockBalance(client, args.orgMemberId);
   const sumAgg = await client.pointLog.aggregate({
     _sum: { point: true },
     where: { orgMemberId: args.orgMemberId, active: true },

@@ -190,15 +190,18 @@ async function executeTask(
         continue;
       }
       try {
-        await prisma.$transaction((tx) =>
-          issueTemplatePoints(tx, {
-            orgId,
-            orgMemberId,
-            templateId: tplId,
-            note: `${task.triggerType === "member_created" ? "条件任务" : "定时任务"}：${task.name}`,
-            operator: operator ?? { id: null, name: "系统" },
-            notify: true,
-          })
+        await prisma.$transaction(
+          (tx) =>
+            issueTemplatePoints(tx, {
+              orgId,
+              orgMemberId,
+              templateId: tplId,
+              note: `${task.triggerType === "member_created" ? "条件任务" : "定时任务"}：${task.name}`,
+              operator: operator ?? { id: null, name: "系统" },
+              notify: true,
+            }),
+          // 同成员高并发时在余额锁上排队，放宽默认 5s 事务超时
+          { timeout: 30_000, maxWait: 10_000 }
         );
         issued++;
       } catch (e) {
