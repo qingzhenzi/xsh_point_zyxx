@@ -1,3 +1,5 @@
+# 模板由 nginx 官方镜像启动时 envsubst 渲染（/etc/nginx/templates/*.template → conf.d/）
+# 只替换已定义的环境变量（${BACKEND_UPSTREAM}），$host/$uri 等 nginx 变量不受影响
 server {
   listen 80;
   server_name _;
@@ -11,22 +13,16 @@ server {
     add_header Cache-Control "public, immutable";
   }
 
-  # 移动端（/m/ 子路径 SPA）：无尾斜杠跳转 + 路由回退到移动端 index.html
-  location = /m {
-    return 301 /m/;
-  }
-  location /m/ {
-    try_files $uri $uri/ /m/index.html;
-  }
-
   # SPA 路由回退
   location / {
     try_files $uri $uri/ /index.html;
   }
 
-  # API 反代到后端
+  # 后端地址：运行时环境变量 BACKEND_UPSTREAM（默认 http://backend:3000）
+  # 变量形式的 proxy_pass 需要显式 resolver（127.0.0.11 = Docker 内嵌 DNS）
+  resolver 127.0.0.11 ipv6=off valid=30s;
   location /api/ {
-    proxy_pass http://backend:3000;
+    proxy_pass ${BACKEND_UPSTREAM};
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

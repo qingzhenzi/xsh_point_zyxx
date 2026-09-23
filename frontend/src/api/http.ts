@@ -8,7 +8,9 @@ export interface ApiEnvelope<T> {
 }
 
 export const http = axios.create({
-  baseURL: "/api",
+  // API 基地址：构建时可用 VITE_API_BASE 注入（如 https://api.example.com，跨域需后端开 CORS）；
+  // 默认 "/api" 走同源相对路径，由同站 nginx 反代到后端（推荐，无跨域问题）
+  baseURL: (import.meta.env.VITE_API_BASE as string | undefined) || "/api",
   withCredentials: true,
   timeout: 20000,
 });

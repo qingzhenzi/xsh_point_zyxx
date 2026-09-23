@@ -25,7 +25,9 @@ npm run dev
 docker compose up -d --build
 ```
 
-- 前端：`http://localhost`（nginx 托管桌面端 + `/m/` 移动端 + 反代 `/api`）
+- 前端镜像二选一或多选（各自独立，互不依赖）：
+  - `frontend` 桌面端 → `http://localhost`（宿主 80）
+  - `frontend-mobile` 移动端 → `http://localhost:8080`（宿主 8080）
 - 后端：`http://localhost:3000`
 - PostgreSQL：容器内 `postgres:5432`，数据持久化在 `pgdata` 卷；附件持久化在 `uploads` 卷
 
@@ -36,10 +38,11 @@ docker compose up -d --build
 
 ## 二·补、CI/CD 上线流程（GitHub Actions → GHCR）
 
-`.github/workflows/build.yml`：push 到 `main` 或打 `v*` 标签时，自动构建两个镜像并发布到 GitHub Container Registry：
+`.github/workflows/build.yml`：push 到 `main` 或打 `v*` 标签时，自动构建三个镜像并发布到 GitHub Container Registry：
 
-- `ghcr.io/<owner>/<repo>-backend:latest`（后端，context = `backend/`）
-- `ghcr.io/<owner>/<repo>-web:latest`（前端，一个镜像同时含桌面端 + 移动端 `/m/`，context = 仓库根）
+- `ghcr.io/<owner>/<repo>-backend:latest`（后端）
+- `ghcr.io/<owner>/<repo>-web:latest`（桌面端，独立可部署）
+- `ghcr.io/<owner>/<repo>-mobile:latest`（移动端，独立可部署）
 
 tag 构建额外产出语义化版本（如 `1.2.3`）和 sha 标签。
 
@@ -58,10 +61,19 @@ docker login ghcr.io -u <github用户名> -p <PAT>
 #    GHCR_OWNER=<owner>/<repo>     # 小写
 #    IMAGE_TAG=latest
 
-# ④ 拉取并启动（首次或更新均同）
+# ④ 拉取并启动（首次或更新均同；只部署其中一个前端就只 up 那个服务）
 docker compose pull
-docker compose up -d
+docker compose up -d backend frontend      # 仅桌面端
+docker compose up -d backend frontend-mobile  # 仅移动端（宿主 8080）
+docker compose up -d                       # 全部（两个前端同跑，80 + 8080）
 ```
+
+### 后端地址的两层配置
+
+| 层 | 变量 | 时机 | 说明 |
+|---|---|---|---|
+| 反代目标 | `BACKEND_UPSTREAM` | **运行时**（.env） | nginx `/api/` 转发到哪；默认 `http://backend:3000`（compose 内部服务名）。改完 `docker compose up -d frontend` 即生效，无需重新构建 |
+| API 基地址 | `VITE_API_BASE` | **构建时**（build-arg/.env） | 烙进前端 JS 的 axios baseURL；默认 `/api`（同源相对，走本容器反代，零跨域）。指向绝对地址（如 `https://api.xxx.cn`）即前端直连独立后端域名，**需后端开启 CORS**（当前未配置 CORS 中间件）|
 
 ### 日常发布
 

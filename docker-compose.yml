@@ -42,16 +42,37 @@ services:
     ports:
       - "3000:3000"
 
+  # 桌面端（可单独部署）；与移动端可同时跑，分占 80/8080，也可只留其一
   frontend:
-    # 上下文为仓库根目录：Dockerfile 内同时构建桌面端与移动端（/m/）
+    # 上下文为仓库根目录：CI 同构；后端地址见 BACKEND_UPSTREAM / VITE_API_BASE 说明
     build:
       context: .
       dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-/api}
     image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-web:${IMAGE_TAG:-latest}
+    environment:
+      # 运行时改后端地址（无需重新构建）：改 .env 后 docker compose up -d frontend
+      BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-http://backend:3000}
     depends_on:
       - backend
     ports:
       - "80:80"
+
+  # 移动端（可单独部署；手机访问 http://主机:8080/）
+  frontend-mobile:
+    build:
+      context: .
+      dockerfile: frontend-mobile/Dockerfile
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-/api}
+    image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-mobile:${IMAGE_TAG:-latest}
+    environment:
+      BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-http://backend:3000}
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
 
 volumes:
   pgdata:
