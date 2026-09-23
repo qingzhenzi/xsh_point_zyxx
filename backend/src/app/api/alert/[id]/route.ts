@@ -7,6 +7,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 const updateSchema = z.object({
   content: z.string().min(1).optional(),
   active: z.boolean().optional(),
+  isPopup: z.boolean().optional(),
 });
 
 /** 更新公告 */
@@ -34,6 +35,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       data: {
         ...(parsed.data.content !== undefined && { content: parsed.data.content }),
         ...(parsed.data.active !== undefined && { active: parsed.data.active }),
+        ...(parsed.data.isPopup !== undefined && { isPopup: parsed.data.isPopup }),
       },
     });
 

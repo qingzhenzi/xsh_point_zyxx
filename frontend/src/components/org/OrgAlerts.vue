@@ -21,12 +21,12 @@ const loading = ref(false);
 
 /* 发布 */
 const createVisible = ref(false);
-const form = reactive({ content: "" });
+const form = reactive({ content: "", isPopup: false });
 
 /* 编辑 */
 const editVisible = ref(false);
 const editing = ref<Alert | null>(null);
-const editForm = reactive({ content: "" });
+const editForm = reactive({ content: "", isPopup: false });
 
 /* 批量选择与删除 */
 const selectedIds = ref<string[]>([]);
@@ -78,10 +78,11 @@ async function create() {
     return;
   }
   try {
-    await orgApi.createAlert(props.orgId, form.content.trim());
+    await orgApi.createAlert(props.orgId, form.content.trim(), { isPopup: form.isPopup });
     ElMessage.success("发布成功");
     createVisible.value = false;
     form.content = "";
+    form.isPopup = false;
     page.value = 1;
     load();
   } catch (e) {
@@ -92,6 +93,7 @@ async function create() {
 function openEdit(a: Alert) {
   editing.value = a;
   editForm.content = a.content;
+  editForm.isPopup = a.isPopup;
   editVisible.value = true;
 }
 
@@ -102,7 +104,7 @@ async function saveEdit() {
   }
   if (!editing.value) return;
   try {
-    await alertApi.update(editing.value.id, { content: editForm.content.trim() });
+    await alertApi.update(editing.value.id, { content: editForm.content.trim(), isPopup: editForm.isPopup });
     ElMessage.success("已保存");
     editVisible.value = false;
     load();
@@ -165,7 +167,7 @@ onMounted(load);
           @change="(v: boolean | string | number) => toggleSelect(a.id, !!v)"
         />
         <div class="alert-body">
-          <p class="alert-content">{{ a.content }}</p>
+          <p class="alert-content"><el-tag v-if="a.isPopup" type="warning" size="small" class="popup-tag">弹窗</el-tag>{{ a.content }}</p>
           <p class="alert-time">{{ fmtTime(a.createdAt) }} 发布</p>
         </div>
         <div v-if="editable" class="alert-actions">
@@ -195,6 +197,7 @@ onMounted(load);
         maxlength="500"
         show-word-limit
       />
+      <el-checkbox v-model="form.isPopup">弹窗公告（成员进入组织时弹窗展示，关闭后记录已读）</el-checkbox>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
         <el-button type="primary" @click="create">发布</el-button>
@@ -204,6 +207,7 @@ onMounted(load);
     <!-- 编辑 -->
     <el-dialog v-model="editVisible" title="编辑公告" width="480px">
       <el-input v-model="editForm.content" type="textarea" :rows="5" maxlength="500" show-word-limit />
+      <el-checkbox v-model="editForm.isPopup">弹窗公告（成员进入组织时弹窗展示，关闭后记录已读）</el-checkbox>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
         <el-button type="primary" @click="saveEdit">保存</el-button>

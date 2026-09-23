@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 公告：组织公告（可发布，管理员可编辑/删除）+ 系统公告（只读，对齐桌面 OrgAlerts + AlertsView） */
 import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, alertApi, type Alert, type AlertAttachment } from "@/api";
 import { useAuthStore } from "@/stores/auth";
@@ -9,6 +9,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 
 const router = useRouter();
+const route = useRoute();
 const ctx = useOrgCtx();
 const auth = useAuthStore();
 
@@ -39,6 +40,7 @@ async function loadPage(reset = false) {
     items.value = reset ? data.list : [...items.value, ...data.list];
     if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
+    tryOpenPending(items.value);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
@@ -73,6 +75,7 @@ async function loadSystem(reset = false) {
     sysItems.value = reset ? d.list : [...sysItems.value, ...d.list];
     if (sysItems.value.length >= d.total || d.list.length < pageSize) sysFinished.value = true;
     else sysPage.value += 1;
+    tryOpenPending(sysItems.value);
   } catch {
     sysFinished.value = true;
   } finally {
@@ -87,23 +90,45 @@ const publishing = ref(false);
 const pubFiles = ref<File[]>([]);
 /** 新上传附件是否公开（免登录可下载） */
 const pubPublic = ref(false);
+/** 弹窗公告开关（可选：开启后成员进入时自动弹出，需确认已读） */
+const pubPopup = ref(false);
 
 /** 打开公告附件（新窗口；图片 inline 预览，其他自动下载） */
 function openAtt(id: string) {
   window.open(`/api/alert/attachment/${id}`, "_blank");
 }
 
-/** 公告详情弹层（完整内容 + 附件） */
+/** 公告详情弹层（完整内容 + 附件）；打开时自动记录已读 */
 const detail = ref<Alert | null>(null);
-function openDetail(a: Alert) {
+async function openDetail(a: Alert) {
   detail.value = a;
+  if (auth.user && !a.readAt) {
+    try {
+      await alertApi.markRead([a.id]);
+      a.readAt = new Date().toISOString();
+      if (detail.value?.id === a.id) detail.value = { ...a };
+    } catch {
+      /* 已读记录失败不影响查看 */
+    }
+  }
+}
+
+/** 从首页横幅跳入：/notices?tab=org|system&open=<公告id> —— 加载完自动打开对应公告详情 */
+let pendingOpen = typeof route.query.open === "string" ? route.query.open : "";
+function tryOpenPending(list: Alert[]) {
+  if (!pendingOpen) return;
+  const hit = list.find((a) => a.id === pendingOpen);
+  if (hit) {
+    pendingOpen = "";
+    openDetail(hit);
+  }
 }
 
 async function publish() {
   if (!content.value.trim()) return showToast("请输入公告内容");
   publishing.value = true;
   try {
-    const alert = await orgApi.createAlert(ctx.orgId!, content.value.trim());
+    const alert = await orgApi.createAlert(ctx.orgId!, content.value.trim(), { isPopup: pubPopup.value });
     if (pubFiles.value.length) {
       try {
         await alertApi.uploadAttachments(alert.id, pubFiles.value, pubPublic.value);
@@ -116,6 +141,7 @@ async function publish() {
     showPublish.value = false;
     content.value = "";
     pubFiles.value = [];
+    pubPopup.value = false;
     loadPage(true);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "发布失败");
@@ -131,6 +157,8 @@ const editAtts = ref<AlertAttachment[]>([]);
 const editFiles = ref<File[]>([]);
 /** 新增附件是否公开 */
 const editPublic = ref(false);
+/** 编辑弹窗公告开关 */
+const editPopup = ref(false);
 
 function openEdit(a: Alert) {
   editing.value = a;
@@ -138,6 +166,7 @@ function openEdit(a: Alert) {
   editAtts.value = [...(a.attachments ?? [])];
   editFiles.value = [];
   editPublic.value = false;
+  editPopup.value = a.isPopup;
 }
 
 async function removeEditAtt(att: AlertAttachment) {
@@ -156,7 +185,7 @@ async function saveEdit() {
   if (!editContent.value.trim()) return showToast("请输入公告内容");
   editSaving.value = true;
   try {
-    await alertApi.update(editing.value.id, { content: editContent.value.trim() });
+    await alertApi.update(editing.value.id, { content: editContent.value.trim(), isPopup: editPopup.value });
     if (editFiles.value.length) {
       try {
         await alertApi.uploadAttachments(editing.value.id, editFiles.value, editPublic.value);
@@ -197,12 +226,16 @@ function onTabChange(name: string | number) {
   else loadSystem(true);
 }
 
+/** 支持 /notices?tab=system 直达指定页签（首页系统公告横幅跳入） */
+const qTab = route.query.tab === "system" ? "system" : "org";
+tab.value = qTab;
+
 function fmt(iso: string) {
   const d = new Date(iso);
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-onMounted(() => loadPage(true));
+onMounted(() => (tab.value === "system" ? loadSystem(true) : loadPage(true)));
 </script>
 
 <template>
@@ -221,12 +254,15 @@ onMounted(() => loadPage(true));
     <van-pull-refresh v-if="tab === 'org'" v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <div v-for="a in items" :key="a.id" class="m-card notice-card" role="button" @click="openDetail(a)">
-          <div class="notice-content">{{ a.content }}</div>
+          <div class="notice-content">
+            <span v-if="auth.user && !a.readAt" class="unread-dot" />
+            <van-tag v-if="a.isPopup" plain type="primary" class="pop-tag">弹窗</van-tag>{{ a.content }}
+          </div>
           <div v-if="a.attachments?.length" class="notice-atts">
             <span v-for="att in a.attachments" :key="att.id" class="att-chip" @click.stop="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
           </div>
           <div class="notice-foot">
-            <span class="notice-time">{{ fmt(a.createdAt) }}</span>
+            <span class="notice-time">{{ fmt(a.createdAt) }}<template v-if="auth.user"> · {{ a.readAt ? "已读" : "未读" }}</template></span>
             <span v-if="canManage" class="notice-ops">
               <span class="op" @click.stop="openEdit(a)">编辑</span>
               <span class="op danger" @click.stop="removeAlert(a)">删除</span>
@@ -241,11 +277,14 @@ onMounted(() => loadPage(true));
     <van-pull-refresh v-else v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="sysLoading" :finished="sysFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadSystem()">
         <div v-for="a in sysItems" :key="a.id" class="m-card notice-card sys" role="button" @click="openDetail(a)">
-          <div class="notice-content">{{ a.content }}</div>
+          <div class="notice-content">
+            <span v-if="auth.user && !a.readAt" class="unread-dot" />
+            <van-tag v-if="a.isPopup" plain type="primary" class="pop-tag">弹窗</van-tag>{{ a.content }}
+          </div>
           <div v-if="a.attachments?.length" class="notice-atts">
             <span v-for="att in a.attachments" :key="att.id" class="att-chip" @click.stop="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
           </div>
-          <div class="notice-foot"><span class="notice-time">{{ fmt(a.createdAt) }}</span></div>
+          <div class="notice-foot"><span class="notice-time">{{ fmt(a.createdAt) }}<template v-if="auth.user"> · {{ a.readAt ? "已读" : "未读" }}</template></span></div>
         </div>
         <van-empty v-if="sysFinished && !sysItems.length" description="暂无系统公告" />
       </van-list>
@@ -256,6 +295,11 @@ onMounted(() => loadPage(true));
       <div class="popup-title">发布公告</div>
       <van-cell-group inset>
         <van-field v-model="content" type="textarea" rows="4" autosize maxlength="500" show-word-limit placeholder="公告内容（成员端「首页/公告」可见）" />
+        <van-cell title="弹窗公告" label="成员进入时自动弹出，确认后记录已读">
+          <template #right-icon>
+            <van-switch v-model="pubPopup" size="20px" />
+          </template>
+        </van-cell>
       </van-cell-group>
       <div class="form-sec">附件（选填）</div>
       <FilesUpload v-model="pubFiles" />
@@ -274,6 +318,11 @@ onMounted(() => loadPage(true));
       <div class="popup-title">编辑公告</div>
       <van-cell-group inset>
         <van-field v-model="editContent" type="textarea" rows="4" autosize maxlength="500" show-word-limit />
+        <van-cell title="弹窗公告" label="成员进入时自动弹出，确认后记录已读">
+          <template #right-icon>
+            <van-switch v-model="editPopup" size="20px" />
+          </template>
+        </van-cell>
       </van-cell-group>
       <template v-if="editAtts.length">
         <div class="form-sec">已有附件</div>
@@ -300,7 +349,12 @@ onMounted(() => loadPage(true));
     <van-popup :show="!!detail" position="bottom" round style="min-height: 40vh" @update:show="(v: boolean) => !v && (detail = null)">
       <template v-if="detail">
         <div class="popup-title">公告详情</div>
-        <div class="detail-meta">{{ fmt(detail.createdAt) }}</div>
+        <div class="detail-meta">
+          <span class="d-src" :class="detail.orgId ? 'org' : 'sys'">{{ detail.orgId ? "组织公告" : "系统公告" }}</span>
+          <span v-if="detail.isPopup" class="d-pop">弹窗</span>
+          · {{ fmt(detail.createdAt) }}
+          <template v-if="auth.user"> · {{ detail.readAt ? "已读" : "未读" }}</template>
+        </div>
         <div class="detail-content">{{ detail.content }}</div>
         <template v-if="detail.attachments?.length">
           <div class="form-sec">附件（{{ detail.attachments.length }}）</div>
@@ -333,6 +387,22 @@ onMounted(() => loadPage(true));
 .op { font-size: 12px; color: #1989fa; }
 .op.danger { color: #ee0a24; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+/* 未读红点 + 弹窗标签 */
+.unread-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ee0a24;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.pop-tag { margin-right: 6px; vertical-align: middle; transform: scale(0.9); }
+/* 详情来源徽标：系统（蓝）/ 组织（绿）明显区分 */
+.d-src { color: #fff; font-size: 11px; border-radius: 4px; padding: 2px 6px; }
+.d-src.sys { background: #1989fa; }
+.d-src.org { background: #07c160; }
+.d-pop { color: #ee9c01; font-size: 11px; border: 1px solid #ee9c01; border-radius: 4px; padding: 1px 5px; }
 /* 附件公开开关 */
 .public-row {
   display: flex; align-items: center; justify-content: space-between;

@@ -67,14 +67,32 @@ model Alert {
   orgId     String?  @map("org_id")
   content   String
   active    Boolean  @default(true)
+  /// 弹窗公告：客户端进入组织/首页时以弹窗形式展示（可选开关）
+  isPopup   Boolean  @default(false) @map("is_popup")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   org Org? @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   attachments AlertAttachment[]
+  reads       AlertRead[]
 
   @@map("alert")
+}
+
+/** 公告已读记录（弹窗公告/列表未读标记；按用户+公告唯一） */
+model AlertRead {
+  id      String   @id @default(cuid())
+  alertId String   @map("alert_id")
+  userId  String   @map("user_id")
+  readAt  DateTime @default(now()) @map("read_at")
+
+  alert Alert @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([alertId, userId])
+  @@index([userId])
+  @@map("alert_read")
 }
 
 /** 公告附件（系统/组织公告通用；存储于 uploads/{system|orgId}/） */
@@ -117,6 +135,7 @@ model User {
   orgMembers  OrgMember[]
   orgUsers    OrgUser[]
   notifyPref  NotifyPref?
+  alertReads  AlertRead[]
 
   @@map("user")
 }

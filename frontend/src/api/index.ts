@@ -237,6 +237,10 @@ export interface Alert {
   orgId: string | null;
   content: string;
   active: boolean;
+  /** 弹窗公告：进入时弹窗展示 */
+  isPopup: boolean;
+  /** 当前用户已读时间（未登录/未读为 null；仅登录后返回） */
+  readAt?: string | null;
   createdAt: string;
   updatedAt: string;
   attachments?: AlertAttachment[];
@@ -676,11 +680,17 @@ export const userApi = {
 export const alertApi = {
   list: (params?: { page?: number; pageSize?: number }) =>
     request<Paged<Alert>>({ method: "GET", url: "/alert", params }),
-  create: (content: string, active = true) =>
-    request<Alert>({ method: "POST", url: "/alert", data: { content, active } }),
-  update: (id: string, data: { content?: string; active?: boolean }) =>
+  create: (content: string, active = true, isPopup = false) =>
+    request<Alert>({ method: "POST", url: "/alert", data: { content, active, isPopup } }),
+  update: (id: string, data: { content?: string; active?: boolean; isPopup?: boolean }) =>
     request<Alert>({ method: "PATCH", url: `/alert/${id}`, data }),
   remove: (id: string) => request<null>({ method: "DELETE", url: `/alert/${id}` }),
+  /** 标记公告已读（当前用户；幂等） */
+  markRead: (ids: string[]) =>
+    request<{ marked: number }>({ method: "POST", url: "/alert/read", data: { ids } }),
+  /** 未读弹窗公告（系统 + 指定组织；登录后可用） */
+  popups: (orgId?: string) =>
+    request<{ total: number; list: Alert[] }>({ method: "GET", url: "/alert/popup", params: orgId ? { orgId } : undefined }),
   /** 附件下载/预览地址（公开附件免登录；非公开附件返回错误页） */
   attachmentUrl: (id: string, download = false) => `/api/alert/attachment/${id}${download ? "?download=1" : ""}`,
   /** 上传附件（multipart；isPublic 控制是否免登录可下载） */
@@ -808,8 +818,8 @@ export const orgApi = {
   // ---- 组织公告（GET 仅登录即可读启用中的，POST owner/superadmin） ----
   listAlerts: (orgId: string, params?: { page?: number; pageSize?: number }) =>
     request<Paged<Alert>>({ method: "GET", url: "/org/alert", params: { orgId, ...params } }),
-  createAlert: (orgId: string, content: string) =>
-    request<Alert>({ method: "POST", url: "/org/alert", data: { orgId, content } }),
+  createAlert: (orgId: string, content: string, opts?: { isPopup?: boolean }) =>
+    request<Alert>({ method: "POST", url: "/org/alert", data: { orgId, content, isPopup: opts?.isPopup ?? false } }),
 
   // ---- 组织成员 ----
   /** 成员列表筛选参数（与导出共用） */

@@ -5,8 +5,9 @@ import { showToast } from "vant";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { myApi } from "@app/api/my";
-import { alertApi, type Alert } from "@/api";
+import { alertApi, orgApi, type Alert } from "@/api";
 import { onMounted } from "vue";
+import AlertPopup from "@app/components/AlertPopup.vue";
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -30,20 +31,36 @@ async function loadSummary() {
 onMounted(async () => {
   await ctx.load().catch(() => {});
   loadSummary();
-  loadSysAlert();
+  loadBanners();
 });
 
-/* ---------- 最新系统公告（横幅，可关闭） ---------- */
+/* ---------- 最新公告横幅：组织内默认展示组织公告（置顶），系统公告次之；点击带 tab/open 参数直达对应公告 ---------- */
+const orgAlert = ref<Alert | null>(null);
+const orgAlertClosed = ref(false);
 const sysAlert = ref<Alert | null>(null);
 const alertClosed = ref(false);
-async function loadSysAlert() {
-  try {
-    const d = await alertApi.list({ page: 1, pageSize: 1 });
-    sysAlert.value = d.list[0] ?? null;
-    alertClosed.value = false;
-  } catch {
-    /* 静默 */
+async function loadBanners() {
+  const jobs: Promise<void>[] = [
+    alertApi
+      .list({ page: 1, pageSize: 1 })
+      .then((d) => {
+        sysAlert.value = d.list[0] ?? null;
+        alertClosed.value = false;
+      })
+      .catch(() => {}),
+  ];
+  if (ctx.orgId) {
+    jobs.push(
+      orgApi
+        .listAlerts(ctx.orgId, { page: 1, pageSize: 1 })
+        .then((d) => {
+          orgAlert.value = d.list[0] ?? null;
+          orgAlertClosed.value = false;
+        })
+        .catch(() => {})
+    );
   }
+  await Promise.all(jobs);
 }
 
 const greeting = computed(() => {
@@ -95,6 +112,7 @@ async function refresh() {
   try {
     await ctx.load(true).catch(() => {});
     await loadSummary();
+    loadBanners();
     navigator.vibrate?.(10);
   } finally {
     refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
@@ -120,11 +138,19 @@ async function refresh() {
         </div>
       </div>
 
-      <!-- 最新系统公告 -->
-      <div v-if="sysAlert && !alertClosed" class="m-card sys-alert" @click="router.push('/notices')">
-        <van-icon name="volume-o" color="#ee9c01" size="18" />
-        <div class="sys-alert-text">{{ sysAlert.content }}</div>
-        <span v-if="sysAlert.attachments?.length" class="sys-alert-att">📎{{ sysAlert.attachments.length }}</span>
+      <!-- 最新公告：组织公告（默认置顶）+ 系统公告，明显区分 -->
+      <div v-if="orgAlert && !orgAlertClosed" class="m-card alert-banner org" @click="router.push({ path: '/notices', query: { tab: 'org', open: orgAlert.id } })">
+        <van-icon name="shop-o" color="#07c160" size="18" />
+        <span class="ab-tag org">组织公告</span>
+        <div class="ab-text">{{ orgAlert.content }}</div>
+        <span v-if="orgAlert.attachments?.length" class="ab-att">📎{{ orgAlert.attachments.length }}</span>
+        <van-icon name="cross" color="#c8c9cc" size="14" @click.stop="orgAlertClosed = true" />
+      </div>
+      <div v-if="sysAlert && !alertClosed" class="m-card alert-banner sys" @click="router.push({ path: '/notices', query: { tab: 'system', open: sysAlert.id } })">
+        <van-icon name="volume-o" color="#1989fa" size="18" />
+        <span class="ab-tag sys">系统公告</span>
+        <div class="ab-text">{{ sysAlert.content }}</div>
+        <span v-if="sysAlert.attachments?.length" class="ab-att">📎{{ sysAlert.attachments.length }}</span>
         <van-icon name="cross" color="#c8c9cc" size="14" @click.stop="alertClosed = true" />
       </div>
 
@@ -176,6 +202,9 @@ async function refresh() {
 
       <div class="foot-hint">功能与桌面端一致 · 移动端持续完善中</div>
     </van-pull-refresh>
+
+    <!-- 未读弹窗公告（系统/组织，头部徽标明显区分） -->
+    <AlertPopup />
   </div>
 </template>
 
@@ -227,9 +256,14 @@ async function refresh() {
   color: #969799;
   padding: 14px 20px 6px;
 }
-.sys-alert { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
-.sys-alert-text { flex: 1; font-size: 13px; color: #646566; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sys-alert-att { font-size: 12px; color: #1989fa; flex: none; }
+.alert-banner { display: flex; align-items: center; gap: 7px; padding: 10px 12px; }
+.alert-banner.org { border-left: 3px solid #07c160; }
+.alert-banner.sys { border-left: 3px solid #1989fa; }
+.ab-tag { flex: none; font-size: 10px; color: #fff; border-radius: 4px; padding: 2px 5px; }
+.ab-tag.org { background: #07c160; }
+.ab-tag.sys { background: #1989fa; }
+.ab-text { flex: 1; font-size: 13px; color: #646566; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-att { font-size: 12px; color: #1989fa; flex: none; }
 .grid-text {
   font-size: 12px;
   margin-top: 6px;

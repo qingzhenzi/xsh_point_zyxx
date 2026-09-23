@@ -16,7 +16,7 @@ const pageSize = 20;
 const loading = ref(false);
 
 const createVisible = ref(false);
-const form = reactive({ content: "" });
+const form = reactive({ content: "", isPopup: false });
 const createFiles = ref<never[]>([]);
 /** 新上传的附件是否公开（免登录可下载） */
 const createPublic = ref(true);
@@ -24,7 +24,7 @@ const submitting = ref(false);
 
 const editVisible = ref(false);
 const editing = ref<Alert | null>(null);
-const editForm = reactive({ content: "" });
+const editForm = reactive({ content: "", isPopup: false });
 /** 已存在的附件（编辑时可移除） */
 const editAttachments = ref<AlertAttachment[]>([]);
 /** 新增附件 */
@@ -74,7 +74,7 @@ async function create() {
   }
   submitting.value = true;
   try {
-    const alert = await alertApi.create(form.content.trim());
+    const alert = await alertApi.create(form.content.trim(), true, form.isPopup);
     if (files.length) {
       try {
         await alertApi.uploadAttachments(alert.id, files, createPublic.value);
@@ -85,6 +85,7 @@ async function create() {
     ElMessage.success("发布成功");
     createVisible.value = false;
     form.content = "";
+    form.isPopup = false;
     createFiles.value = [];
     page.value = 1;
     load();
@@ -98,6 +99,7 @@ async function create() {
 function openEdit(a: Alert) {
   editing.value = a;
   editForm.content = a.content;
+  editForm.isPopup = a.isPopup;
   editAttachments.value = [...(a.attachments ?? [])];
   editFiles.value = [];
   editVisible.value = true;
@@ -126,7 +128,7 @@ async function saveEdit() {
   }
   saving.value = true;
   try {
-    await alertApi.update(editing.value.id, { content: editForm.content.trim() });
+    await alertApi.update(editing.value.id, { content: editForm.content.trim(), isPopup: editForm.isPopup });
     if (files.length) {
       try {
         await alertApi.uploadAttachments(editing.value.id, files, editPublic.value);
@@ -229,7 +231,7 @@ onMounted(load);
             @change="(v: boolean | string | number) => toggleSelect(a.id, !!v)"
           />
           <div class="alert-body">
-            <p class="alert-content">{{ a.content }}</p>
+            <p class="alert-content"><el-tag v-if="a.isPopup" type="warning" size="small" class="popup-tag">弹窗</el-tag>{{ a.content }}</p>
             <div v-if="a.attachments?.length" class="alert-atts">
               <a v-for="att in a.attachments" :key="att.id" :href="alertApi.attachmentUrl(att.id)" target="_blank" class="att-link">
                 {{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}<span v-if="!att.isPublic" class="att-lock">（不公开）</span><span v-if="att.fileSize" class="att-size">（{{ fmtSize(att.fileSize) }}）</span>
@@ -265,6 +267,7 @@ onMounted(load);
         maxlength="500"
         show-word-limit
       />
+      <el-checkbox v-model="form.isPopup" class="popup-check">弹窗公告（成员进入时弹窗展示，关闭后记录已读）</el-checkbox>
       <div class="form-label">附件（选填）</div>
       <el-upload v-model:file-list="createFiles" :auto-upload="false" :limit="upLimits.maxCount" multiple :on-change="(f) => onFileChange(f, createFiles)" :on-exceed="() => ElMessage.warning(`最多 ${upLimits.maxCount} 个附件`)">
         <el-button>选择附件</el-button>
@@ -282,6 +285,7 @@ onMounted(load);
     <!-- 编辑 -->
     <el-dialog v-model="editVisible" title="编辑公告" width="520px">
       <el-input v-model="editForm.content" type="textarea" :rows="5" maxlength="500" show-word-limit />
+      <el-checkbox v-model="editForm.isPopup" class="popup-check">弹窗公告（成员进入时弹窗展示，关闭后记录已读）</el-checkbox>
       <template v-if="editAttachments.length">
         <div class="form-label">已有附件</div>
         <div v-for="att in editAttachments" :key="att.id" class="edit-att-row">
