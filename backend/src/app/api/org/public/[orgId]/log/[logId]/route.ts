@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { guardPublic } from "@/lib/ratelimit";
+import { publicAccessGuard } from "@/lib/publicToken";
 import { ok, fail, handleError } from "@/lib/response";
 
 /**
@@ -13,6 +14,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     const blocked = guardPublic(req);
     if (blocked) return blocked;
     const { orgId, logId } = await params;
+    // 公示页防刷：需持有 altcha 验证后签发的访问令牌
+    const gated = publicAccessGuard(req, orgId);
+    if (gated) return gated;
     const org = await prisma.org.findUnique({ where: { id: orgId } });
     if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
 

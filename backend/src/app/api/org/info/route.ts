@@ -119,6 +119,8 @@ const updateSchema = z.object({
   /** 归档原因（active=false 时必填，≤100 字；还原时服务端自动清除） */
   archiveReason: z.string().trim().min(1, "归档原因不能为空").max(100, "归档原因不能超过 100 字").optional(),
   publicStats: z.boolean().optional(), // 是否公开完整分析页（公示）
+  /** 公示页人机验证难度（1-5；null = 跟随系统设置 altcha_difficulty） */
+  altchaStrength: z.number().int().min(1).max(5).nullable().optional(),
 });
 
 /** 更新组织（owner / superadmin） */
@@ -136,7 +138,7 @@ export async function PATCH(req: Request) {
     const body = await req.json().catch(() => null);
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { name, description, active, archiveReason, publicStats } = parsed.data;
+    const { name, description, active, archiveReason, publicStats, altchaStrength } = parsed.data;
 
     // 归档/还原语义：active=false 必填归档原因；还原自动清除
     const archiving = active === false;
@@ -150,6 +152,7 @@ export async function PATCH(req: Request) {
         ...(active !== undefined && { active }),
         ...(active !== undefined && { archiveReason: active ? null : archiveReason! }),
         ...(publicStats !== undefined && { publicStats }),
+        ...(altchaStrength !== undefined && { altchaStrength }),
       },
     });
 
@@ -167,6 +170,7 @@ export async function PATCH(req: Request) {
         ...(active !== undefined && { active }),
         archiveReason: active === true ? null : archiveReason ?? null,
         ...(publicStats !== undefined && { publicStats }),
+        ...(altchaStrength !== undefined && { altchaStrength }),
       }),
     });
 

@@ -4,6 +4,9 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { showToast } from "vant";
 import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories, type PublicPointLogItem } from "@/api";
+import { ApiError } from "@/api/http";
+import AltchaWidget from "@/components/AltchaWidget.vue";
+import { usePublicAccess } from "@/composables/publicAccess";
 import RangeChips from "@app/components/RangeChips.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import { dayKey } from "@app/utils/day";
@@ -20,9 +23,35 @@ const sortBy = ref<"rangeNet" | "balance">("balance");
 const rankOrder = ref<"desc" | "asc">("desc");
 const loading = ref(true);
 
+/* ---------- 防刷人机验证门：无有效令牌时先完成 altcha，再拉数据 ---------- */
+const { needVerify, verifying, ensure, onAltchaVerified } = usePublicAccess(orgId);
+const gateRef = ref<InstanceType<typeof AltchaWidget>>();
+const gateFailed = ref(false);
+const gateChallengeUrl = `/api/altcha/challenge?org=${encodeURIComponent(orgId)}`;
+async function onGateVerified(payload: string) {
+  gateFailed.value = false;
+  const ok = await onAltchaVerified(payload);
+  if (ok) {
+    loadAll();
+  } else {
+    gateFailed.value = true;
+    gateRef.value?.reset();
+  }
+}
+function loadAll() {
+  load();
+  loadRank(true);
+  loadCats();
+  loadRec(true);
+}
+
 /* ---------- 下拉刷新（静默重拉统计/排行/分类，不触发整页 loading） ---------- */
 const refreshing = ref(false);
 async function onRefresh() {
+  if (needVerify.value) {
+    refreshing.value = false;
+    return;
+  }
   try {
     await Promise.all([load(), loadRank(true), loadCats()]);
     navigator.vibrate?.(10);
@@ -51,7 +80,10 @@ async function load() {
   try {
     data.value = await orgApi.publicStats(orgId, rangeParams());
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败（组织可能未开启公示）");
+    // 令牌失效（401）由验证门接管，不弹“未开启公示”误导提示
+    if (!(e instanceof ApiError && e.status === 401)) {
+      showToast(e instanceof Error ? e.message : "加载失败（组织可能未开启公示）");
+    }
   } finally {
     loading.value = false;
   }
@@ -266,10 +298,8 @@ function openRecDetail(l: PublicPointLogItem) {
 }
 
 onMounted(() => {
-  load();
-  loadRank(true);
-  loadCats();
-  loadRec(true);
+  if (ensure()) loadAll();
+  else loading.value = false; // 无令牌：先展示验证门
 });
 </script>
 
@@ -284,6 +314,16 @@ onMounted(() => {
           <div class="sk-block" style="height: 12px; width: 85%" />
         </div>
       </div>
+    </div>
+
+    <!-- 防刷人机验证门 -->
+    <div v-else-if="needVerify" class="gate">
+      <div class="gate-icon">🛡️</div>
+      <div class="gate-title">访问验证</div>
+      <div class="gate-desc">本公示页已开启防刷验证，完成下方校验后即可查看内容（本次浏览 30 分钟内无需重复验证）</div>
+      <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
+      <div v-if="verifying" class="gate-tip">校验中…</div>
+      <div v-else-if="gateFailed" class="gate-tip gate-err">验证未通过，请重试</div>
     </div>
 
     <template v-else-if="data">
@@ -596,4 +636,11 @@ onMounted(() => {
 .log-point.minus { color: #ee0a24; }
 .log-note { flex: 1; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-time { font-size: 11px; color: #c8c9cc; }
+/* 防刷人机验证门 */
+.gate { min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 24px; text-align: center; }
+.gate-icon { font-size: 44px; margin-bottom: 10px; }
+.gate-title { font-size: 18px; font-weight: 700; color: #323233; margin-bottom: 8px; }
+.gate-desc { font-size: 13px; color: #969799; line-height: 1.6; max-width: 300px; margin-bottom: 20px; }
+.gate-tip { margin-top: 12px; font-size: 13px; color: #969799; }
+.gate-tip.gate-err { color: #ee0a24; }
 </style>

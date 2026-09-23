@@ -1,0 +1,45 @@
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { verifyAltcha } from "@/lib/altcha";
+import { issuePublicToken } from "@/lib/publicToken";
+import { guardPublic, clientIp, hit } from "@/lib/ratelimit";
+import { ok, fail, handleError, zodMessage } from "@/lib/response";
+
+const schema = z.object({
+  altcha: z.string().min(1, "缺少人机验证数据"),
+});
+
+/**
+ * 公示页人机验证：访客完成 altcha 工作量证明后，凭 payload 换取短时访问令牌。
+ * 令牌通过请求头 x-public-token 访问 /org/public/* 接口，30 分钟有效。
+ * 难度由 challenge 发放端决定（?org= → 组织覆盖 > 系统设置），此处只校验解。
+ */
+export async function POST(req: Request, { params }: { params: Promise<{ orgId: string }> }) {
+  try {
+    const blocked = guardPublic(req);
+    if (blocked) return blocked;
+    // 防止拿验证端点刷 verifySolution（轻量但也没必要放任）：同 IP 5 分钟 60 次
+    if (!hit(`altcha-a:${clientIp(req)}`, 60, 5 * 60_000)) {
+      return fail("请求过于频繁，请稍后再试", 429);
+    }
+
+    const { orgId } = await params;
+    const org = await prisma.org.findUnique({
+      where: { id: orgId },
+      select: { active: true, publicStats: true },
+    });
+    if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
+
+    const body = await req.json().catch(() => null);
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) return fail(zodMessage(parsed.error));
+
+    if (!(await verifyAltcha(parsed.data.altcha))) {
+      return fail("人机验证失败，请重试", 401);
+    }
+
+    return ok(issuePublicToken(orgId));
+  } catch (e) {
+    return handleError(e, "org/public/access");
+  }
+}

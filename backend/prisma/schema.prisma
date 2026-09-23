@@ -184,6 +184,8 @@ model Org {
   active      Boolean  @default(true)
   archiveReason String? @map("archive_reason")
   publicStats Boolean  @default(false) @map("public_stats")
+  // 公示页人机验证难度（1-5；null = 跟随系统设置 altcha_difficulty）
+  altchaStrength Int?   @map("altcha_strength")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 

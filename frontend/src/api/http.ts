@@ -36,6 +36,14 @@ http.interceptors.response.use(
   (err: AxiosError<ApiEnvelope<unknown>>) => {
     const status = err.response?.status;
     const message = err.response?.data?.error || err.message || "网络错误";
+    // 公示页令牌缺失/过期：清除本地令牌并广播，公示页监听后重新弹人机验证
+    if (status === 401) {
+      const orgMatch = (err.config?.url || "").match(/\/org\/public\/([^/?]+)/);
+      if (orgMatch) {
+        sessionStorage.removeItem(`public-token:${orgMatch[1]}`);
+        window.dispatchEvent(new CustomEvent("public-auth-required", { detail: { orgId: orgMatch[1] } }));
+      }
+    }
     throw new ApiError(message, status);
   }
 );
@@ -53,6 +61,12 @@ function getClientId(): string {
 
 http.interceptors.request.use((config) => {
   config.headers.set("x-client-id", getClientId());
+  // 公示页防刷令牌：/org/public/* 请求自动附带 sessionStorage 中的短时令牌（altcha 验证后签发）
+  const orgMatch = (config.url || "").match(/\/org\/public\/([^/?]+)/);
+  if (orgMatch) {
+    const token = sessionStorage.getItem(`public-token:${orgMatch[1]}`);
+    if (token) config.headers.set("x-public-token", token);
+  }
   return config;
 });
 

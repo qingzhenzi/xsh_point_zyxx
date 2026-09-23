@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount } from "vue";
 
+const props = defineProps<{
+  /** challenge 接口地址；公示页传 `/api/altcha/challenge?org=<orgId>` 以应用组织难度 */
+  challengeUrl?: string;
+}>();
+
 const emit = defineEmits<{
   (e: "verified", payload: string): void;
 }>();
@@ -32,7 +37,7 @@ defineExpose({ reset });
 <template>
   <altcha-widget
     ref="widgetRef"
-    challenge="/api/altcha/challenge"
+    :challenge="props.challengeUrl || '/api/altcha/challenge'"
     name="altcha"
   />
 </template>

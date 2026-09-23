@@ -78,6 +78,13 @@ export interface PublicMemberRankData {
   list: PublicMemberRankItem[];
 }
 
+/** 公示页访问令牌（altcha 验证后签发） */
+export interface PublicAccess {
+  token: string;
+  /** 过期时间（ISO 字符串） */
+  expiresAt: string;
+}
+
 /** 公示页筛选分类目录 */
 export interface PublicCategories {
   groups: { id: string; name: string }[];
@@ -159,6 +166,8 @@ export interface Org {
   archiveReason?: string | null;
   /** 是否公开完整分析页（公示） */
   publicStats: boolean;
+  /** 公示页人机验证难度（1-5；null = 跟随系统设置） */
+  altchaStrength: number | null;
   createdAt: string;
   updatedAt: string;
   owner?: { id: string; name: string; email: string };
@@ -756,8 +765,11 @@ export const orgApi = {
   detail: (id: string) => request<Org>({ method: "GET", url: "/org/info", params: { id } }),
   create: (name: string, description?: string) =>
     request<Org>({ method: "POST", url: "/org/info", data: { name, description } }),
-  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; archiveReason?: string; publicStats?: boolean }) =>
+  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; archiveReason?: string; publicStats?: boolean; altchaStrength?: number | null }) =>
     request<Org>({ method: "PATCH", url: "/org/info", params: { id }, data }),
+  /** 公示页：人机验证通过后凭 altcha payload 换取短时访问令牌（x-public-token） */
+  publicAccess: (orgId: string, altcha: string) =>
+    request<PublicAccess>({ method: "POST", url: `/org/public/${orgId}/access`, data: { altcha } }),
   /** 公示分析页（免登录，仅当组织开启 publicStats）；startDate/endDate 可选（不传 = 全部） */
   publicStats: (orgId: string, params?: { startDate?: string; endDate?: string }) =>
     request<PublicOrgStatsData>({ method: "GET", url: `/org/public/${orgId}`, params }),

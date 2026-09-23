@@ -4,6 +4,9 @@ import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import { Refresh, Trophy } from "@element-plus/icons-vue";
 import { orgApi, type PublicOrgStatsData, type PublicMemberLogsData, type PublicMemberRankItem, type PublicLogsData } from "@/api";
+import { ApiError } from "@/api/http";
+import AltchaWidget from "@/components/AltchaWidget.vue";
+import { usePublicAccess, isPublicAuthError } from "@/composables/publicAccess";
 import DateRangeQuick from "@/components/DateRangeQuick.vue";
 import EChart from "@/components/charts/EChart.vue";
 
@@ -16,6 +19,25 @@ const loading = ref(true);
 const denied = ref(false);
 const data = ref<Stats | null>(null);
 const granularity = ref<"day" | "month">("day");
+
+/* ---------- 防刷人机验证门：无有效令牌时先完成 altcha，再拉数据 ---------- */
+const { needVerify, verifying, ensure, onAltchaVerified } = usePublicAccess(orgId);
+const gateRef = ref<InstanceType<typeof AltchaWidget>>();
+const gateFailed = ref(false);
+const gateChallengeUrl = `/api/altcha/challenge?org=${encodeURIComponent(orgId)}`;
+function loadAll() {
+  load();
+  loadLogs(1);
+}
+async function onGateVerified(payload: string) {
+  gateFailed.value = false;
+  const ok = await onAltchaVerified(payload);
+  if (ok) loadAll();
+  else {
+    gateFailed.value = true;
+    gateRef.value?.reset();
+  }
+}
 
 /* ---------- 时间范围：默认昨天 ---------- */
 const quickMode = ref<"yesterday" | "today" | "all">("yesterday");
@@ -54,8 +76,9 @@ async function load() {
   denied.value = false;
   try {
     data.value = (await orgApi.publicStats(orgId, rangeParams.value)) as Stats;
-  } catch {
-    denied.value = true;
+  } catch (e) {
+    // 令牌失效（401）由验证门接管，不当作「未公开」
+    denied.value = !isPublicAuthError(e);
     data.value = null;
   } finally {
     loading.value = false;
@@ -328,14 +351,26 @@ function fmtPublicTime(d: string) {
 }
 
 onMounted(() => {
-  load();
-  loadLogs(1);
+  if (ensure()) loadAll();
+  else loading.value = false; // 无令牌：先展示验证门
 });
 </script>
 
 <template>
   <div class="public-page">
-    <div v-if="denied" class="denied">
+    <!-- 防刷人机验证门 -->
+    <div v-if="needVerify" class="denied">
+      <div class="denied-icon">🛡️</div>
+      <h2>访问验证</h2>
+      <p>本公示页已开启防刷验证，完成下方校验后即可查看内容（30 分钟内无需重复验证）。</p>
+      <div class="gate-widget">
+        <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
+      </div>
+      <p v-if="verifying" class="gate-tip">校验中…</p>
+      <p v-else-if="gateFailed" class="gate-tip gate-err">验证未通过，请重试</p>
+    </div>
+
+    <div v-else-if="denied" class="denied">
       <div class="denied-icon">🔒</div>
       <h2>该组织未公开分析页</h2>
       <p>组织管理者可在组织设置中开启「公示完整分析页」后分享链接。</p>
@@ -656,6 +691,10 @@ onMounted(() => {
   margin: 14px 0 6px;
   color: var(--app-text);
 }
+/* 验证门扩展 */
+.gate-widget { margin-top: 14px; }
+.gate-tip { margin-top: 12px; font-size: 13px; color: var(--app-text-muted, #969799); }
+.gate-tip.gate-err { color: #e5484d; }
 .head {
   display: flex;
   align-items: flex-start;

@@ -28,7 +28,7 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: "smtp_pass", label: "SMTP 密码/授权码", type: "password", description: "留空不修改，输入 - 清除", group: "mail", env: "SMTP_PASS" },
   { key: "mail_from", label: "发件人显示", type: "string", description: `如 "积分系统 <noreply@example.com>"`, group: "mail", env: "SMTP_FROM" },
   { key: "altcha_hmac_key", label: "人机验证密钥", type: "password", description: "altcha HMAC 密钥；未配置时人机验证会被跳过，生产必须设置。留空不修改，输入 - 清除", group: "security", env: "ALTCHA_HMAC_KEY" },
-  { key: "altcha_difficulty", label: "人机验证难度", type: "number", description: "工作量证明前缀字节数：1 = 极易（仅 E2E/调试用），2 = 快（约半秒），3 = 数秒（推荐默认，手机 1-3 秒）", group: "security" },
+  { key: "altcha_difficulty", label: "人机验证难度", type: "number", description: "工作量证明强度（1-5，每级×16）：1≈16次哈希（几乎无门槛），2≈256次，3≈4千次（约半秒到2秒，推荐默认），4≈6.5万次（约10-30秒，手机明显变慢），5≈100万次（分钟级，仅攻击期临时调高）；公示页可用组织设置单独覆盖", group: "security" },
   { key: "upload_max_size_mb", label: "附件单文件上限（MB）", type: "number", description: "发分/日程申请的每个附件大小上限（1-50，默认 5）", group: "site" },
   { key: "upload_max_count", label: "单次附件数量上限", type: "number", description: "单条流水/单次申请可附文件个数（1-20，默认 5）", group: "site" },
   { key: "upload_org_quota_mb", label: "组织附件总配额（MB）", type: "number", description: "每组织所有附件占用磁盘总量上限（10-4096，默认 200），超出后拒绝新上传", group: "site" },
@@ -53,7 +53,7 @@ const DB_KEYS = new Set(SETTING_DEFS.filter((d) => d.type !== "info").map((d) =>
 /** 数值设置项的合法范围（超出自动截断到边界） */
 const NUM_RANGES: Record<string, [number, number]> = {
   smtp_port: [1, 65535],
-  altcha_difficulty: [1, 3],
+  altcha_difficulty: [1, 5],
   upload_max_size_mb: [1, 50],
   upload_max_count: [1, 20],
   upload_org_quota_mb: [10, 4096],

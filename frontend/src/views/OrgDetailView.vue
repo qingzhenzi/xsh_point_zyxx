@@ -87,7 +87,8 @@ watch(
 /* 编辑组织 */
 const editVisible = ref(false);
 const editRef = ref<FormInstance>();
-const editForm = reactive({ name: "", description: "", active: true, publicStats: false, archiveReason: "" });
+const editForm = reactive({ name: "", description: "", active: true, publicStats: false, archiveReason: "", altchaStrength: null as number | null });
+const STRENGTH_LABELS = ["1 · 极低（≈16次哈希，几乎无门槛）", "2 · 低（≈256次，瞬时）", "3 · 中（≈4千次，约半秒到2秒）", "4 · 高（≈6.5万次，约10-30秒）", "5 · 极高（≈100万次，分钟级）"];
 
 async function load() {
   loading.value = true;
@@ -124,6 +125,7 @@ function openEdit() {
   editForm.active = org.value.active;
   editForm.archiveReason = "";
   editForm.publicStats = org.value.publicStats;
+  editForm.altchaStrength = org.value.altchaStrength ?? null;
   editVisible.value = true;
 }
 
@@ -142,6 +144,7 @@ async function saveEdit() {
       active: editForm.active,
       ...(editForm.active === false && org.value?.active ? { archiveReason: editForm.archiveReason.trim() } : {}),
       publicStats: editForm.publicStats,
+      altchaStrength: editForm.altchaStrength,
     });
     ElMessage.success("已保存");
     editVisible.value = false;
@@ -301,6 +304,15 @@ onMounted(load);
           <div class="public-switch-box">
             <el-switch v-model="editForm.publicStats" active-text="公开" inactive-text="不公开" />
             <el-text type="info" size="small">开启后，任何人可通过链接免登录查看组织积分分析（成员积分榜、趋势、分布）</el-text>
+          </div>
+        </el-form-item>
+        <el-form-item label="公示页验证强度">
+          <div class="public-switch-box">
+            <el-select v-model="editForm.altchaStrength" style="width: 220px" :disabled="!editForm.publicStats">
+              <el-option label="跟随系统设置" :value="null" />
+              <el-option v-for="n in 5" :key="n" :value="n" :label="STRENGTH_LABELS[n - 1]" />
+            </el-select>
+            <el-text type="info" size="small">公示页防刷验证的工作量强度：访客需完成一次验证后才能查看（30 分钟内免重复）</el-text>
           </div>
         </el-form-item>
       </el-form>

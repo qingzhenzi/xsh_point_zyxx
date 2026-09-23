@@ -21,11 +21,21 @@ function isUsed(fingerprint: string) {
   return usedSolutions.has(fingerprint);
 }
 
-/** PoW 难度（keyPrefix 字节数）：1 = 平均 256 次哈希（几乎无门槛），2 = 平均 6.5 万次，3 = 平均 1600 万次（真机数秒，默认） */
-async function getDifficulty(): Promise<number> {
+/**
+ * PoW 难度（keyPrefix 十六进制前缀位数）：求解端需找到哈希十六进制前缀匹配的计数器，
+ * 每加 1 难度期望哈希次数 ×16（1≈16 次，2≈256，3≈4千，4≈6.5万，5≈100万）。
+ * 浏览器实测难度 3 约 0.5s（桌面 Chrome），手机约 1-3s。
+ * 强度来源：组织覆盖（公示页）> 系统设置 > 默认 3。
+ */
+function normalizeDifficulty(n: number): number | null {
+  return Number.isFinite(n) && n >= 1 && n <= 5 ? Math.floor(n) : null;
+}
+
+async function getDifficulty(orgOverride?: number | null): Promise<number> {
+  const org = normalizeDifficulty(Number(orgOverride));
+  if (org !== null) return org; // 组织覆盖有效值优先生效（undefined/null/非法值均回退系统）
   const raw = await getSetting("altcha_difficulty");
-  const n = Number(raw);
-  return n >= 1 && n <= 3 ? Math.floor(n) : 3;
+  return normalizeDifficulty(Number(raw)) ?? 3;
 }
 
 /** 人机验证密钥：优先系统设置（数据库），回退环境变量 */
@@ -34,12 +44,15 @@ export async function getAltchaHmacKey(): Promise<string> {
   return fromDb || process.env.ALTCHA_HMAC_KEY || "";
 }
 
-/** 创建 challenge（供前端 altcha-widget 通过 challengeurl 获取）：带 10 分钟有效期 + 可配置难度 */
-export async function createAltchaChallenge() {
+/**
+ * 创建 challenge（供前端 altcha-widget 通过 challengeurl 获取）：带 10 分钟有效期 + 可配置难度。
+ * @param orgStrengthOverride 组织级难度覆盖（公示页场景传入 org.altchaStrength；null/undefined = 跟随系统设置）
+ */
+export async function createAltchaChallenge(orgStrengthOverride?: number | null) {
   const hmacKey = await getAltchaHmacKey();
   if (!hmacKey) return null;
 
-  const difficulty = await getDifficulty();
+  const difficulty = await getDifficulty(orgStrengthOverride);
   return createChallenge({
     algorithm: ALGORITHM,
     cost: 1,

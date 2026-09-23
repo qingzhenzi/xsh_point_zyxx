@@ -62,6 +62,36 @@ async function copyPublicLink() {
     showConfirmDialog({ title: "公示链接", message: url, confirmButtonText: "知道了", showCancelButton: false }).catch(() => {});
   }
 }
+
+/* 公示页验证强度（组织级覆盖系统设置；null = 跟随系统） */
+const STRENGTH_LABELS = ["1 · 极低（≈16次哈希，几乎无门槛）", "2 · 低（≈256次，瞬时）", "3 · 中（≈4千次，约半秒到2秒）", "4 · 高（≈6.5万次，约10-30秒）", "5 · 极高（≈100万次，分钟级）"];
+const STRENGTH_COLUMNS = [{ text: "跟随系统设置", value: 0 }, ...STRENGTH_LABELS.map((text, i) => ({ text, value: i + 1 }))];
+const showStrength = ref(false);
+const strengthPick = ref<number[]>([0]);
+function strengthLabel(v: number | null | undefined) {
+  if (!v) return "跟随系统设置";
+  return STRENGTH_LABELS[v - 1]?.split("（")[0] ?? "—";
+}
+function openStrength() {
+  strengthPick.value = [ctx.org?.altchaStrength ?? 0];
+  showStrength.value = true;
+}
+async function saveStrength() {
+  if (orgSaving.value) return;
+  orgSaving.value = true;
+  try {
+    const v = strengthPick.value[0] ?? 0;
+    await orgApi.update(ctx.orgId!, { altchaStrength: v });
+    if (ctx.org) ctx.org.altchaStrength = v;
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已保存" });
+    showStrength.value = false;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    orgSaving.value = false;
+  }
+}
 function openPublicPage() {
   window.open(publicUrl(), "_blank");
 }
@@ -447,6 +477,10 @@ onMounted(() => {
         </template>
       </van-cell>
       <template v-if="ctx.org.publicStats">
+        <van-cell title="公示页验证强度" is-link @click="openStrength">
+          <template #label>防刷验证工作量，访客完成一次后 30 分钟内免重复</template>
+          <template #value>{{ strengthLabel(ctx.org.altchaStrength) }}</template>
+        </van-cell>
         <van-cell title="复制公示链接" :label="publicUrl()" is-link @click="copyPublicLink" />
         <van-cell title="打开公示页" is-link @click="openPublicPage" />
       </template>
@@ -575,6 +609,18 @@ onMounted(() => {
         <van-button block round @click="showOrgEdit = false">取消</van-button>
         <van-button block round type="primary" :loading="orgSaving" @click="saveOrg">保存</van-button>
       </div>
+    </van-popup>
+
+    <!-- 公示页验证强度 -->
+    <van-popup v-model:show="showStrength" position="bottom" round>
+      <van-picker
+        v-model="strengthPick"
+        title="公示页验证强度"
+        :columns="STRENGTH_COLUMNS"
+        :visible-item-count="6"
+        @confirm="saveStrength"
+        @cancel="showStrength = false"
+      />
     </van-popup>
 
     <!-- 导出本组织数据 -->
