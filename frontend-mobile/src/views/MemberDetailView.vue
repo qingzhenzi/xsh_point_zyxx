@@ -224,7 +224,10 @@ function toggleLogs() {
   }
 }
 
+let logSeq = 0;
 async function loadLogs(reset = false) {
+  const seq = ++logSeq;
+  const curPage = reset ? 1 : logPage.value;
   if (reset) {
     logPage.value = 1;
     logFinished.value = false;
@@ -232,7 +235,7 @@ async function loadLogs(reset = false) {
   logLoading.value = true;
   try {
     const d = await orgApi.listPointLogs(ctx.orgId!, {
-      page: logPage.value,
+      page: curPage,
       pageSize: 20,
       orgMemberId: memberId,
       // 后端 buildPointLogWhere 只认 type（active=计入中 / archive=已归档）；传 active 参数会被忽略导致归档流水混入默认列表
@@ -240,13 +243,15 @@ async function loadLogs(reset = false) {
       ...(logFrom.value && { startDate: logFrom.value }),
       ...(logTo.value && { endDate: logTo.value }),
     });
-    logs.value = reset ? d.list : [...logs.value, ...d.list];
+    if (seq !== logSeq) return; // 过期响应：期间已切换页签/筛选，丢弃，避免旧数据追加导致重复
+    logs.value = curPage === 1 ? d.list : [...logs.value, ...d.list];
     if (logs.value.length >= d.total || d.list.length < 20) logFinished.value = true;
-    else logPage.value += 1;
+    else logPage.value = curPage + 1;
   } catch {
+    if (seq !== logSeq) return;
     logFinished.value = true;
   } finally {
-    logLoading.value = false;
+    if (seq === logSeq) logLoading.value = false;
   }
 }
 

@@ -17,7 +17,8 @@ const ctx = useOrgCtx();
 const list = ref<PointLog[]>([]);
 const page = ref(1);
 const total = ref(0);
-const loading = ref(false);
+/** 初始即 loading：阻止 van-list 在入参应用/组织就绪前抢跑自动加载 */
+const loading = ref(true);
 const finished = ref(false);
 const refreshing = ref(false);
 
@@ -119,6 +120,9 @@ function applyRouteQuery() {
   if (typeof q.end === "string" && q.end) dateTo.value = q.end;
 }
 
+// setup 阶段同步应用（早于任何子组件触发的自动加载），保证带参进入时首次请求就带筛选
+applyRouteQuery();
+
 // 组件被复用（同路由仅 query 变化）时重置筛选并重新应用，保证任意页面跳转都能生效
 watch(
   () => route.fullPath,
@@ -147,25 +151,41 @@ function query() {
   };
 }
 
+/* ---------- 列表加载（带请求代数守卫） ----------
+   筛选切换/下拉刷新/带参重入都会 reload()；若旧筛选的在途分页响应晚于新请求返回，
+   会把旧数据追加/覆盖到新列表（表现为「选了成员还看到别人」+ 重复行）。
+   reqSeq 使所有旧响应作废：非当前代数的响应一律丢弃。 */
+let reqSeq = 0;
 async function loadPage() {
-  if (!ctx.orgId) return;
+  const seq = ++reqSeq;
+  if (!ctx.orgId) {
+    if (seq === reqSeq) {
+      loading.value = false;
+      finished.value = true;
+    }
+    return;
+  }
+  const curPage = page.value;
   loading.value = true;
   try {
-    const d = await orgApi.listPointLogs(ctx.orgId!, { ...query(), page: page.value, pageSize: 20 });
-    list.value = page.value === 1 ? d.list : [...list.value, ...d.list];
+    const d = await orgApi.listPointLogs(ctx.orgId!, { ...query(), page: curPage, pageSize: 20 });
+    if (seq !== reqSeq) return; // 过期响应：期间已发生筛选切换/刷新，丢弃
+    list.value = curPage === 1 ? d.list : [...list.value, ...d.list];
     total.value = d.total;
-    if (page.value === 1) soloDayActive(); // 重置后：仅一天有记录时默认展开
+    if (curPage === 1) soloDayActive(); // 重置后：仅一天有记录时默认展开
     if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
-    else page.value += 1;
+    else page.value = curPage + 1;
   } catch (e) {
+    if (seq !== reqSeq) return;
     showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
-    loading.value = false;
+    if (seq === reqSeq) loading.value = false;
   }
 }
 
 function reload() {
+  reqSeq++; // 使所有在途请求过期
   page.value = 1;
   finished.value = false;
   list.value = [];
@@ -270,7 +290,6 @@ function goMember(l: PointLog) {
 
 onMounted(async () => {
   await ctx.load().catch(() => {});
-  applyRouteQuery();
   loadOpts();
   reload();
 });
