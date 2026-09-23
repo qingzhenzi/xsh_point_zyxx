@@ -19,10 +19,13 @@ server {
   }
 
   # 后端地址：运行时环境变量 BACKEND_UPSTREAM（默认 http://backend:3000）
-  # 变量形式的 proxy_pass 需要显式 resolver（127.0.0.11 = Docker 内嵌 DNS）
+  # 注意：envsubst 会把 ${BACKEND_UPSTREAM} 填成字面量，直接 proxy_pass 它会变成静态主机名，
+  # 启动时解析不到就 emerg。先 set 进变量再 proxy_pass，保持运行时经 resolver 解析
+  # （backend 未就绪时 502，而非网关启动失败；容器重建换 IP 也能在 valid 期内自愈）
   resolver 127.0.0.11 ipv6=off valid=30s;
   location /api/ {
-    proxy_pass ${BACKEND_UPSTREAM};
+    set $api_upstream "${BACKEND_UPSTREAM}";
+    proxy_pass $api_upstream;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

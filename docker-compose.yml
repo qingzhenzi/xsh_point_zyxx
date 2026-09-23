@@ -42,7 +42,30 @@ services:
     ports:
       - "3000:3000"
 
-  # 桌面端（可单独部署）；与移动端可同时跑，分占 80/8080，也可只留其一
+  # ===== API 网关：统一入口 80/443（etcd 存路由配置） =====
+  etcd:
+    image: bitnami/etcd:3.5
+    environment:
+      ALLOW_NONE_AUTHENTICATION: "yes"
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd:2379
+    volumes:
+      - etcd_data:/bitnami/etcd
+    restart: unless-stopped
+
+  apisix:
+    image: apache/apisix:3.11.0-debian
+    depends_on:
+      - etcd
+    volumes:
+      - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    ports:
+      - "80:80"
+      - "443:443"
+      # Admin API 仅回环访问（本机 curl 配置用），绝不映射公网
+      - "127.0.0.1:9180:9180"
+    restart: unless-stopped
+
+  # 桌面端（可单独部署）；与移动端可同时跑，也可只留其一
   frontend:
     # 上下文为仓库根目录：CI 同构；后端地址见 BACKEND_UPSTREAM / VITE_API_BASE 说明
     build:
@@ -81,3 +104,4 @@ services:
 volumes:
   pgdata:
   uploads:
+  etcd_data:
