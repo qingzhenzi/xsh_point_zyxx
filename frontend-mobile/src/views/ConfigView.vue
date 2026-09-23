@@ -6,6 +6,7 @@ import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type GroupPreset, type PointTemplate, type TimeSlot, type WorkTemplate, type OrgMember } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import RangeChips from "@app/components/RangeChips.vue";
+import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -27,6 +28,21 @@ async function guard<T>(fn: () => Promise<T>, okMsg?: string): Promise<T | null>
   } finally {
     loading.value = false;
   }
+}
+
+/* ---------- 归档原因（时段/模板/工作/分组共用；归档必须填写原因） ---------- */
+const showArchReason = ref(false);
+const archMsg = ref("");
+const pendingArchive = ref<((reason: string) => void) | null>(null);
+function askArchiveReason(msg: string, run: (reason: string) => void) {
+  archMsg.value = msg;
+  pendingArchive.value = run;
+  showArchReason.value = true;
+}
+function confirmArchiveReason(reason: string) {
+  const run = pendingArchive.value;
+  pendingArchive.value = null;
+  run?.(reason);
 }
 
 function switchActive(v: boolean) {
@@ -281,7 +297,13 @@ async function saveSlot() {
   }
 }
 async function archiveSlot(s: TimeSlot) {
-  await guard(() => orgApi.updateTimeSlot(s.id, { orgId: ctx.orgId!, active: !s.active, archiveReason: s.active ? "手动归档" : undefined }), s.active ? "已归档" : "已恢复");
+  if (s.active) {
+    askArchiveReason(`归档「${s.name}」？归档后不可选用。`, (reason) =>
+      void guard(() => orgApi.updateTimeSlot(s.id, { orgId: ctx.orgId!, active: false, archiveReason: reason }), "已归档").then(loadSlots)
+    );
+    return;
+  }
+  await guard(() => orgApi.updateTimeSlot(s.id, { orgId: ctx.orgId!, active: true }), "已恢复");
   loadSlots();
 }
 
@@ -338,7 +360,13 @@ async function saveTpl() {
   }
 }
 async function archiveTpl(t: PointTemplate) {
-  await guard(() => orgApi.updateTemplate(t.id, { orgId: ctx.orgId!, active: !t.active, archiveReason: t.active ? "手动归档" : undefined }), t.active ? "已归档" : "已恢复");
+  if (t.active) {
+    askArchiveReason(`归档「${t.name}」？归档后不可选用。`, (reason) =>
+      void guard(() => orgApi.updateTemplate(t.id, { orgId: ctx.orgId!, active: false, archiveReason: reason }), "已归档").then(loadTpls)
+    );
+    return;
+  }
+  await guard(() => orgApi.updateTemplate(t.id, { orgId: ctx.orgId!, active: true }), "已恢复");
   loadTpls();
 }
 
@@ -368,7 +396,13 @@ async function saveWork() {
   }
 }
 async function archiveWork(w: WorkTemplate) {
-  await guard(() => orgApi.updateWork(w.id, { orgId: ctx.orgId!, active: !w.active, archiveReason: w.active ? "手动归档" : undefined }), w.active ? "已归档" : "已恢复");
+  if (w.active) {
+    askArchiveReason(`归档「${w.name}」？归档后不可选用。`, (reason) =>
+      void guard(() => orgApi.updateWork(w.id, { orgId: ctx.orgId!, active: false, archiveReason: reason }), "已归档").then(loadWorks)
+    );
+    return;
+  }
+  await guard(() => orgApi.updateWork(w.id, { orgId: ctx.orgId!, active: true }), "已恢复");
   loadWorks();
 }
 
@@ -398,7 +432,13 @@ async function saveGroup() {
   }
 }
 async function archiveGroup(g: GroupPreset) {
-  await guard(() => orgApi.updateGroup(g.id, { orgId: ctx.orgId!, active: !g.active, archiveReason: g.active ? "手动归档" : undefined }), g.active ? "已归档" : "已恢复");
+  if (g.active) {
+    askArchiveReason(`归档「${g.name}」？归档后不可选用。`, (reason) =>
+      void guard(() => orgApi.updateGroup(g.id, { orgId: ctx.orgId!, active: false, archiveReason: reason }), "已归档").then(loadGroups)
+    );
+    return;
+  }
+  await guard(() => orgApi.updateGroup(g.id, { orgId: ctx.orgId!, active: true }), "已恢复");
   loadGroups();
 }
 
@@ -740,6 +780,9 @@ onMounted(() => {
         </div>
       </div>
     </van-popup>
+
+    <!-- 归档原因（时段/模板/工作/分组共用） -->
+    <ArchiveReasonDialog v-model:show="showArchReason" title="归档" :message="archMsg" @confirm="confirmArchiveReason" />
   </div>
 </template>
 

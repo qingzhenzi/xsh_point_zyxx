@@ -1,13 +1,17 @@
 <script setup lang="ts">
-/** 组织积分流水（全组织）：多维度筛选 + 快照详情 + 附件预览下载 + 归档/恢复 + CSV 导出（权限 org.point.log，对齐桌面 OrgPointLogs） */
-import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
+/** 组织积分流水（全组织）：多维度筛选 + 按天折叠 + 快照详情 + 附件预览下载 + 归档（填原因）/恢复 + CSV 导出（权限 org.point.log，对齐桌面 OrgPointLogs） */
+import { computed, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type PointLog, type PointTemplate, type TimeSlot, type OrgMember } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import PointAttaches from "@app/components/PointAttaches.vue";
+import DayGroups from "@app/components/DayGroups.vue";
+import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import { dayKey } from "@app/utils/day";
 
 const router = useRouter();
+const route = useRoute();
 const ctx = useOrgCtx();
 
 const list = ref<PointLog[]>([]);
@@ -101,6 +105,36 @@ function clearMember() {
   reload();
 }
 
+/* ---------- 快捷跳转入参（成员管理页「流水」按钮带参进入） ----------
+   /org-logs?member=<id>&memberName=<名>&type=archive|active&direction=plus|minus&start=&end= */
+function applyRouteQuery() {
+  const q = route.query;
+  if (typeof q.member === "string" && q.member) {
+    qMemberId.value = q.member;
+    qMemberName.value = typeof q.memberName === "string" && q.memberName ? q.memberName : "指定成员";
+  }
+  if (q.type === "archive" || q.type === "active") qType.value = q.type;
+  if (q.direction === "plus" || q.direction === "minus") qDirection.value = q.direction;
+  if (typeof q.start === "string" && q.start) dateFrom.value = q.start;
+  if (typeof q.end === "string" && q.end) dateTo.value = q.end;
+}
+
+// 组件被复用（同路由仅 query 变化）时重置筛选并重新应用，保证任意页面跳转都能生效
+watch(
+  () => route.fullPath,
+  () => {
+    if (route.name !== "orgLogs") return;
+    qMemberId.value = "";
+    qMemberName.value = "";
+    qType.value = "";
+    qDirection.value = "";
+    dateFrom.value = "";
+    dateTo.value = "";
+    applyRouteQuery();
+    reload();
+  }
+);
+
 function query() {
   return {
     ...(qMemberId.value && { orgMemberId: qMemberId.value }),
@@ -120,6 +154,7 @@ async function loadPage() {
     const d = await orgApi.listPointLogs(ctx.orgId!, { ...query(), page: page.value, pageSize: 20 });
     list.value = page.value === 1 ? d.list : [...list.value, ...d.list];
     total.value = d.total;
+    if (page.value === 1) soloDayActive(); // 重置后：仅一天有记录时默认展开
     if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
     else page.value += 1;
   } catch (e) {
@@ -141,6 +176,13 @@ function onRefresh() {
   refreshing.value = true;
   reload();
   refreshing.value = false;
+}
+
+/* ---------- 按天折叠（同公示页：天卡片，仅一天有记录时默认展开） ---------- */
+const logGroupsActive = ref<string[]>([]);
+function soloDayActive() {
+  const days = new Set(list.value.map((l) => dayKey(l.createdAt)));
+  logGroupsActive.value = days.size === 1 ? [[...days][0]] : [];
 }
 
 /* ---------- 详情 ---------- */
@@ -174,25 +216,47 @@ function exportCsv() {
   navigator.vibrate?.(10);
 }
 
-/* ---------- 归档/恢复 ---------- */
-async function toggleArchive(l: PointLog) {
-  const archiving = l.active;
-  let reason = "";
-  if (archiving) {
-    try {
-      const res = await showConfirmDialog({
-        title: "归档流水",
-        message: `归档「${l.orgMember?.name ?? ""}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？归档后不计入余额。`,
-      });
-      reason = String(res ?? "").trim() || "手动归档";
-    } catch {
-      return;
-    }
+/* ---------- 归档/恢复（归档必须填写原因，与后端/桌面端一致） ---------- */
+const archTarget = ref<PointLog | null>(null);
+const showArchReason = ref(false);
+function archMsg(l: PointLog) {
+  return `归档「${l.orgMember?.name ?? ""}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？归档后不计入余额。`;
+}
+function toggleArchive(l: PointLog) {
+  if (!l.active) {
+    doRestore(l);
+    return;
+  }
+  archTarget.value = l;
+  showArchReason.value = true;
+}
+async function doRestore(l: PointLog) {
+  try {
+    await showConfirmDialog({
+      title: "恢复流水",
+      message: `恢复「${l.orgMember?.name ?? ""}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？恢复后重新计入余额。`,
+    });
+  } catch {
+    return;
   }
   try {
-    await orgApi.archivePointLog(l.id, !l.active, archiving ? reason : undefined);
-    showToast({ type: "success", message: archiving ? "已归档" : "已恢复" });
-    if (detail.value?.id === l.id) detail.value = { ...detail.value, active: !l.active, archiveReason: archiving ? reason : null };
+    await orgApi.archivePointLog(l.id, true); // 恢复无需原因，后端自动清空
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已恢复" });
+    if (detail.value?.id === l.id) detail.value = { ...detail.value, active: true, archiveReason: null };
+    reload();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+async function confirmArchive(reason: string) {
+  const l = archTarget.value;
+  if (!l) return;
+  try {
+    await orgApi.archivePointLog(l.id, false, reason);
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已归档" });
+    if (detail.value?.id === l.id) detail.value = { ...detail.value, active: false, archiveReason: reason };
     reload();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
@@ -206,6 +270,7 @@ function goMember(l: PointLog) {
 
 onMounted(async () => {
   await ctx.load().catch(() => {});
+  applyRouteQuery();
   loadOpts();
   reload();
 });
@@ -239,28 +304,32 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- 列表 -->
+    <!-- 列表（按天折叠，同公示页） -->
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadPage()">
-        <van-swipe-cell v-for="l in list" :key="l.id">
-          <div class="m-card log-row" @click="openDetail(l)">
-            <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
-            <div class="log-mid">
-              <div class="log-name">
-                {{ l.orgMember?.name ?? l.snapshot?.memberName ?? "未知成员" }}
-                <van-tag v-if="!l.active" plain type="warning" class="arch-tag">已归档</van-tag>
+        <DayGroups v-model:active="logGroupsActive" :logs="list">
+          <template #row="{ log }">
+            <van-swipe-cell :key="log.id" class="dg-swipe">
+              <div class="log-row" @click="openDetail(log)">
+                <span class="log-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
+                <div class="log-mid">
+                  <div class="log-name">
+                    {{ log.orgMember?.name ?? log.snapshot?.memberName ?? "未知成员" }}
+                    <van-tag v-if="!log.active" plain type="warning" class="arch-tag">已归档</van-tag>
+                  </div>
+                  <div class="log-sub">
+                    {{ log.note || log.snapshot?.templateName || log.pointTemplate?.name || "积分变动" }}
+                    <span v-if="log.attachments?.length" class="att-count">📎{{ log.attachments.length }}</span>
+                  </div>
+                </div>
+                <span class="log-time">{{ new Date(log.createdAt).toLocaleTimeString() }}</span>
               </div>
-              <div class="log-sub">
-                {{ l.note || l.snapshot?.templateName || l.pointTemplate?.name || "积分变动" }}
-                <span v-if="l.attachments?.length" class="att-count">📎{{ l.attachments.length }}</span>
-              </div>
-            </div>
-            <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
-          </div>
-          <template #right>
-            <van-button square :type="l.active ? 'danger' : 'success'" :text="l.active ? '归档' : '恢复'" class="sq" @click="toggleArchive(l)" />
+              <template #right>
+                <van-button square :type="log.active ? 'danger' : 'success'" :text="log.active ? '归档' : '恢复'" class="sq" @click="toggleArchive(log)" />
+              </template>
+            </van-swipe-cell>
           </template>
-        </van-swipe-cell>
+        </DayGroups>
         <van-empty v-if="finished && !list.length" description="没有符合条件的流水" :image-size="70" />
       </van-list>
     </van-pull-refresh>
@@ -290,6 +359,9 @@ onMounted(async () => {
       @confirm="onCalConfirm"
       @update:show="(v: boolean) => (showDate = v)"
     />
+
+    <!-- 归档原因 -->
+    <ArchiveReasonDialog v-model:show="showArchReason" title="归档流水" :message="archTarget ? archMsg(archTarget) : ''" @confirm="confirmArchive" />
 
     <!-- 详情 -->
     <van-popup :show="showDetail" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showDetail = false)">
@@ -334,7 +406,8 @@ onMounted(async () => {
 .f-row .dim { color: #c8c9cc; }
 .f-row .clr { color: #c8c9cc; }
 .f-row .f-clear { color: #c8c9cc; margin-left: auto; }
-.log-row { display: flex; align-items: center; gap: 12px; }
+.log-row { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 12px; padding: 13px 14px; margin-bottom: 8px; }
+.dg-swipe { border-radius: 12px; overflow: hidden; }
 .log-point { font-size: 17px; font-weight: 700; color: #07c160; min-width: 46px; }
 .log-point.minus { color: #ee0a24; }
 .log-mid { flex: 1; min-width: 0; }

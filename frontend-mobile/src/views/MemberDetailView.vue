@@ -8,6 +8,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import TrendBars from "@app/components/TrendBars.vue";
+import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -105,6 +106,11 @@ async function doIssue() {
   }
 }
 
+/** 快捷跳转：积分流水页（带成员过滤，支持完整筛选/归档/导出） */
+function goAllLogs() {
+  router.push({ path: "/org-logs", query: { member: memberId, memberName: member.value?.name ?? "" } });
+}
+
 /* ---------- 编辑 / 归档 ---------- */
 const showEdit = ref(false);
 const editForm = ref({ name: "", description: "", phone: "", email: "" });
@@ -135,17 +141,47 @@ async function saveEdit() {
   }
 }
 
+/* ---------- 归档（成员/流水共用原因弹窗） ---------- */
+type ArchKind = "log" | "member";
+const showArch = ref(false);
+const archKind = ref<ArchKind>("log");
+const archLog = ref<PointLog | null>(null);
+const archMsg = computed(() => {
+  if (archKind.value === "member") {
+    return member.value ? `归档「${member.value.name}」？归档后不参与统计与列表，积分与历史流水保留。` : "";
+  }
+  const l = archLog.value;
+  if (!l) return "";
+  const name = l.orgMember?.name ?? member.value?.name ?? "";
+  return `归档「${name}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？归档后不计入余额。`;
+});
+
 async function toggleArchive() {
   if (!member.value) return;
-  const toActive = !member.value.active;
-  try {
-    await showConfirmDialog({ title: toActive ? "恢复成员" : "归档成员", message: toActive ? `恢复「${member.value.name}」？` : `归档「${member.value.name}」？` });
-  } catch {
+  if (!member.value.active) {
+    try {
+      await showConfirmDialog({ title: "恢复成员", message: `恢复「${member.value.name}」？` });
+    } catch {
+      return;
+    }
+    try {
+      await orgApi.updateUser(memberId, { orgId: ctx.orgId!, active: true });
+      showToast({ type: "success", message: "已恢复" });
+      load();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "操作失败");
+    }
     return;
   }
+  archKind.value = "member";
+  showArch.value = true;
+}
+
+async function confirmMemberArchive(reason: string) {
   try {
-    await orgApi.updateUser(memberId, { orgId: ctx.orgId!, active: toActive, archiveReason: toActive ? undefined : "手动归档" });
-    showToast({ type: "success", message: toActive ? "已恢复" : "已归档" });
+    await orgApi.updateUser(memberId, { orgId: ctx.orgId!, active: false, archiveReason: reason });
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已归档" });
     load();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
@@ -214,20 +250,50 @@ async function loadLogs(reset = false) {
   }
 }
 
-async function archiveLog(id: string, cur: boolean) {
+/* ---------- 流水归档/恢复（归档必须填写原因） ---------- */
+function archiveLog(l: PointLog) {
+  if (!l.active) {
+    doRestoreLog(l);
+    return;
+  }
+  archKind.value = "log";
+  archLog.value = l;
+  showArch.value = true;
+}
+async function doRestoreLog(l: PointLog) {
   try {
-    await showConfirmDialog({ title: cur ? "归档流水" : "恢复流水", message: cur ? "归档后默认列表不显示" : "恢复到默认列表" });
+    await showConfirmDialog({ title: "恢复流水", message: "恢复到默认列表并重新计入余额" });
   } catch {
     return;
   }
   try {
-    await orgApi.archivePointLog(id, !cur, cur ? "手动归档" : undefined);
-    showToast({ type: "success", message: cur ? "已归档" : "已恢复" });
+    await orgApi.archivePointLog(l.id, true); // 恢复无需原因，后端自动清空
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已恢复" });
+    if (logDetail.value?.id === l.id) logDetail.value = { ...logDetail.value, active: true, archiveReason: null };
     loadLogs(true);
     load();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
   }
+}
+async function confirmArchiveLog(reason: string) {
+  const l = archLog.value;
+  if (!l) return;
+  try {
+    await orgApi.archivePointLog(l.id, false, reason);
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已归档" });
+    if (logDetail.value?.id === l.id) logDetail.value = { ...logDetail.value, active: false, archiveReason: reason };
+    loadLogs(true);
+    load();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  }
+}
+function confirmArchive(reason: string) {
+  if (archKind.value === "member") return confirmMemberArchive(reason);
+  return confirmArchiveLog(reason);
 }
 
 /* ---------- 流水详情（含附件） ---------- */
@@ -318,7 +384,8 @@ onMounted(() => {
       <!-- 操作 -->
       <div class="actions-row">
         <van-button round type="primary" icon="plus" :disabled="!member.active" @click="openIssue">发分</van-button>
-        <van-button round :type="member.active ? 'danger' : 'success'" plain @click="toggleArchive">{{ member.active ? "归档成员" : "恢复成员" }}</van-button>
+        <van-button round plain type="primary" icon="bars" @click="goAllLogs">全部流水</van-button>
+        <van-button round :type="member.active ? 'danger' : 'success'" plain @click="toggleArchive">{{ member.active ? "归档" : "恢复" }}</van-button>
       </div>
 
       <!-- 流水（默认折叠，展开查看全部） -->
@@ -347,7 +414,7 @@ onMounted(() => {
             <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
           </div>
           <template #right>
-            <van-button square :type="l.active ? 'danger' : 'success'" :text="l.active ? '归档' : '恢复'" class="sq" @click="archiveLog(l.id, l.active)" />
+            <van-button square :type="l.active ? 'danger' : 'success'" :text="l.active ? '归档' : '恢复'" class="sq" @click="archiveLog(l)" />
           </template>
         </van-swipe-cell>
         <van-empty v-if="logFinished && !logs.length" description="暂无流水" :image-size="60" />
@@ -425,7 +492,7 @@ onMounted(() => {
           </van-cell-group>
         </template>
         <div class="popup-foot safe-bottom">
-          <van-button block round :type="logDetail.active ? 'danger' : 'success'" @click="archiveLog(logDetail.id, logDetail.active); showLogDetail = false">
+          <van-button block round :type="logDetail.active ? 'danger' : 'success'" @click="archiveLog(logDetail)">
             {{ logDetail.active ? "归档此流水" : "恢复此流水" }}
           </van-button>
         </div>
@@ -444,6 +511,9 @@ onMounted(() => {
       @confirm="onLogCalConfirm"
       @update:show="(v: boolean) => (showLogDate = v)"
     />
+
+    <!-- 归档原因（流水/成员共用；归档需填写原因） -->
+    <ArchiveReasonDialog v-model:show="showArch" :title="archKind === 'member' ? '归档成员' : '归档流水'" :message="archMsg" @confirm="confirmArchive" />
   </div>
 </template>
 

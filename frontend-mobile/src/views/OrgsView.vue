@@ -6,6 +6,7 @@ import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type Org } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
+import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -96,28 +97,59 @@ async function saveForm() {
   }
 }
 
-/* ---------- 归档/还原 ---------- */
+/* ---------- 归档/还原（归档必须填写原因，与桌面端一致） ---------- */
+const showArchReason = ref(false);
+const archOrgSingle = ref<Org | null>(null); // 单个归档目标；null = 批量归档模式
+const archOrgMsg = computed(() => {
+  if (archOrgSingle.value) return `归档「${archOrgSingle.value.name}」后组织数据只读，可随时还原。`;
+  return `对选中的 ${selected.value.length} 个组织执行归档？归档后组织数据只读，可随时还原。`;
+});
+
 async function archiveOrg(o: Org) {
-  const toActive = !o.active;
-  let reason: string | undefined;
-  if (!toActive) {
-    try {
-      await showConfirmDialog({ title: "归档组织", message: `归档「${o.name}」后组织数据只读，可随时还原。` });
-    } catch {
-      return;
-    }
-    reason = "手动归档";
-  } else {
+  if (!o.active) {
     try {
       await showConfirmDialog({ title: "还原组织", message: `还原「${o.name}」？` });
     } catch {
       return;
     }
+    try {
+      await orgApi.update(o.id, { active: true });
+      navigator.vibrate?.(20);
+      showToast({ type: "success", message: "已还原" });
+      load();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "操作失败");
+    }
+    return;
   }
+  archOrgSingle.value = o;
+  showArchReason.value = true;
+}
+
+async function confirmOrgArchive(reason: string) {
+  // 批量归档（超管）
+  if (!archOrgSingle.value) {
+    batchRunning.value = true;
+    try {
+      const r = await orgApi.batchOrgs({ ids: [...selected.value], action: "archive", archiveReason: reason });
+      const failMsg = r.failed.length ? `，${r.failed.length} 个失败` : "";
+      showToast({ type: r.failed.length ? "warning" : "success", message: `成功 ${r.succeeded}/${r.total}${failMsg}` });
+      selected.value = [];
+      batchMode.value = false;
+      load();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      batchRunning.value = false;
+    }
+    return;
+  }
+  const o = archOrgSingle.value;
+  archOrgSingle.value = null;
   try {
-    await orgApi.update(o.id, { active: toActive, archiveReason: reason });
+    await orgApi.update(o.id, { active: false, archiveReason: reason });
     navigator.vibrate?.(20);
-    showToast({ type: "success", message: toActive ? "已还原" : "已归档" });
+    showToast({ type: "success", message: "已归档" });
     load();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
@@ -152,18 +184,23 @@ function selectAll() {
 const batchRunning = ref(false);
 async function runBatch(action: "archive" | "restore") {
   if (!selected.value.length) return showToast("请先选择组织");
-  const n = selected.value.length;
+  // 归档：先填写原因（archOrgSingle 为 null → confirmOrgArchive 走批量分支）
+  if (action === "archive") {
+    archOrgSingle.value = null;
+    showArchReason.value = true;
+    return;
+  }
   try {
     await showConfirmDialog({
-      title: action === "archive" ? "批量归档" : "批量还原",
-      message: `对选中的 ${n} 个组织执行${action === "archive" ? "归档（数据只读，可还原）" : "还原"}？`,
+      title: "批量还原",
+      message: `对选中的 ${selected.value.length} 个组织执行还原？`,
     });
   } catch {
     return;
   }
   batchRunning.value = true;
   try {
-    const r = await orgApi.batchOrgs({ ids: [...selected.value], action, archiveReason: action === "archive" ? "批量归档" : undefined });
+    const r = await orgApi.batchOrgs({ ids: [...selected.value], action: "restore" });
     const failMsg = r.failed.length ? `，${r.failed.length} 个失败` : "";
     showToast({ type: r.failed.length ? "warning" : "success", message: `成功 ${r.succeeded}/${r.total}${failMsg}` });
     selected.value = [];
@@ -264,6 +301,9 @@ onMounted(load);
         <van-button block round type="primary" :loading="saving" @click="saveForm">保存</van-button>
       </div>
     </van-popup>
+
+    <!-- 归档原因（单个/批量归档共用） -->
+    <ArchiveReasonDialog v-model:show="showArchReason" title="归档组织" :message="archOrgMsg" @confirm="confirmOrgArchive" />
   </div>
 </template>
 

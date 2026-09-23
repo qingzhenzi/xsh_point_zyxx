@@ -6,6 +6,7 @@ import { showConfirmDialog, showToast, type ActionSheetAction } from "vant";
 import { orgApi, type GroupPreset, type OrgMember, type PointTemplate, type TimeSlot, type WorkTemplate } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
+import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -253,28 +254,56 @@ async function doUnbind() {
   }
 }
 
-/* ---------- 归档/恢复 ---------- */
+/* ---------- 归档/恢复（归档需填写原因，与流水归档一致） ---------- */
+const showArchReason = ref(false);
+const archSingle = ref<OrgMember | null>(null); // 单个归档目标；null = 批量归档模式
+
+/** 快捷跳转：查看该成员的积分流水（org-logs 页支持 member/memberName 入参直查） */
+function goLogs(m: OrgMember) {
+  if (!ctx.perm("org.point.log")) return showToast("无积分流水查看权限");
+  router.push({ path: "/org-logs", query: { member: m.id, memberName: m.name } });
+}
+
 async function archiveMember(m: OrgMember) {
-  try {
-    await showConfirmDialog({
-      title: m.active ? "归档成员" : "恢复成员",
-      message: m.active ? `归档「${m.name}」？归档后不参与统计与列表` : `恢复「${m.name}」为在用成员？`,
-    });
-  } catch {
+  if (!m.active) {
+    try {
+      await showConfirmDialog({ title: "恢复成员", message: `恢复「${m.name}」为在用成员？` });
+    } catch {
+      return;
+    }
+    await setMembersActive([m.id], true);
     return;
   }
-  try {
-    await orgApi.updateUser(m.id, {
-      orgId: ctx.orgId!,
-      active: !m.active,
-      archiveReason: m.active ? "手动归档" : undefined,
-    });
-    navigator.vibrate?.(15);
-    showToast({ type: "success", message: m.active ? "已归档" : "已恢复" });
-    loadPage(true);
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "操作失败");
+  archSingle.value = m;
+  showArchReason.value = true;
+}
+
+/** 统一执行启/停：ids 批量、toActive 方向、reason 归档原因（恢复时不传） */
+async function setMembersActive(ids: string[], toActive: boolean, reason?: string) {
+  const results = await Promise.allSettled(
+    ids.map((id) => orgApi.updateUser(id, { orgId: ctx.orgId!, active: toActive, ...(toActive ? {} : { archiveReason: reason }) }))
+  );
+  const okCount = results.filter((r) => r.status === "fulfilled").length;
+  navigator.vibrate?.(20);
+  showToast({ type: "success", message: `${toActive ? "已恢复" : "已归档"} ${okCount}/${ids.length}` });
+  if (toActive) {
+    batchMode.value = false;
+    selectedIds.value = [];
   }
+  loadPage(true);
+}
+
+async function confirmArchiveReason(reason: string) {
+  if (archSingle.value) {
+    const m = archSingle.value;
+    archSingle.value = null;
+    await setMembersActive([m.id], false, reason);
+    return;
+  }
+  const ids = [...selectedIds.value];
+  batchMode.value = false;
+  selectedIds.value = [];
+  await setMembersActive(ids, false, reason);
 }
 
 /* ---------- FAB ---------- */
@@ -460,33 +489,24 @@ async function submitBatchGroup() {
 }
 
 /* ---------- 批量归档/恢复（当前页签的反向操作） ---------- */
-const batchArchiving = ref(false);
 async function batchSetActive() {
   if (!selectedIds.value.length) return showToast("请先选择成员");
   const toActive = !active.value;
-  try {
-    await showConfirmDialog({
-      title: toActive ? "批量恢复成员" : "批量归档成员",
-      message: toActive
-        ? `恢复选中的 ${selectedIds.value.length} 名成员为在用？`
-        : `归档选中的 ${selectedIds.value.length} 名成员？积分与历史流水保留，可在「归档数据」页恢复。`,
-    });
-  } catch {
+  if (toActive) {
+    try {
+      await showConfirmDialog({
+        title: "批量恢复成员",
+        message: `恢复选中的 ${selectedIds.value.length} 名成员为在用？`,
+      });
+    } catch {
+      return;
+    }
+    await setMembersActive([...selectedIds.value], true);
     return;
   }
-  batchArchiving.value = true;
-  const results = await Promise.allSettled(
-    selectedIds.value.map((id) =>
-      orgApi.updateUser(id, { orgId: ctx.orgId!, active: toActive, archiveReason: toActive ? undefined : "手动归档" })
-    )
-  );
-  batchArchiving.value = false;
-  const okCount = results.filter((r) => r.status === "fulfilled").length;
-  navigator.vibrate?.(20);
-  showToast({ type: "success", message: `成功 ${okCount}/${selectedIds.value.length}` });
-  batchMode.value = false;
-  selectedIds.value = [];
-  loadPage(true);
+  // 归档：先填写原因（archSingle 为 null → confirmArchiveReason 走批量分支）
+  archSingle.value = null;
+  showArchReason.value = true;
 }
 
 onMounted(() => loadPage(true));
@@ -547,7 +567,8 @@ onMounted(() => loadPage(true));
             <van-icon name="arrow" color="#c8c9cc" />
           </div>
           <template #right>
-            <van-button square type="primary" text="编辑" class="sq" @click="openForm(m)" />
+            <van-button v-if="ctx.perm('org.point.log')" square type="primary" text="流水" class="sq" @click="goLogs(m)" />
+            <van-button square plain type="primary" text="编辑" class="sq" @click="openForm(m)" />
             <van-button square type="warning" text="绑定" class="sq" @click="openBind(m)" />
             <van-button square :type="m.active ? 'danger' : 'success'" :text="m.active ? '归档' : '恢复'" class="sq" @click="archiveMember(m)" />
           </template>
@@ -605,15 +626,7 @@ onMounted(() => loadPage(true));
       </div>
       <van-button size="small" round type="primary" :disabled="!selectedIds.length" @click="openIssue">发分</van-button>
       <van-button size="small" round plain type="primary" :disabled="!selectedIds.length" @click="openBatchGroup">加组</van-button>
-      <van-button
-        size="small"
-        round
-        plain
-        :type="active ? 'danger' : 'success'"
-        :loading="batchArchiving"
-        :disabled="!selectedIds.length"
-        @click="batchSetActive"
-      >
+      <van-button size="small" round plain :type="active ? 'danger' : 'success'" :disabled="!selectedIds.length" @click="batchSetActive">
         {{ active ? "归档" : "恢复" }}
       </van-button>
     </div>
@@ -753,6 +766,14 @@ onMounted(() => loadPage(true));
         <van-empty v-if="!bindOptions.length" :description="bindSearch ? '没有匹配的用户' : '没有可绑定的用户'" :image-size="50" />
       </div>
     </van-popup>
+
+    <!-- 归档原因（单个/批量共用；归档成员需填写原因） -->
+    <ArchiveReasonDialog
+      v-model:show="showArchReason"
+      title="归档成员"
+      :message="archSingle ? `归档「${archSingle.name}」？归档后不参与统计与列表，积分与历史流水保留。` : `归档选中的 ${selectedIds.length} 名成员？积分与历史流水保留，可在「归档数据」页恢复。`"
+      @confirm="confirmArchiveReason"
+    />
   </div>
 </template>
 
