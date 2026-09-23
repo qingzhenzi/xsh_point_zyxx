@@ -147,7 +147,7 @@ function fmtDate(iso: string) {
         <span class="chip" :class="{ on: rangeKey === 'custom' }" @click="pickRange('custom')">自定义</span>
       </div>
 
-      <div v-if="loading && !list.length" class="sk-skeleton" aria-hidden="true">
+      <div v-if="loading && !logs.length" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
         <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
         <div style="flex: 1">
@@ -156,7 +156,7 @@ function fmtDate(iso: string) {
         </div>
       </div>
     </div>
-    <van-list v-show="!loading || list.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
+    <van-list v-show="!loading || logs.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <DayGroups v-model:active="logGroupsActive" :logs="logs">
           <template #row="{ log }">
             <div class="log-line">

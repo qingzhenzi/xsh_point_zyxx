@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 组织积分流水（全组织）：多维度筛选 + 快照详情 + 附件预览下载 + 归档/恢复 + CSV 导出（权限 org.point.log，对齐桌面 OrgPointLogs） */
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type PointLog, type PointTemplate, type TimeSlot, type OrgMember } from "@/api";
@@ -49,6 +49,28 @@ function clearDate() {
 }
 const slots = ref<TimeSlot[]>([]);
 const tpls = ref<PointTemplate[]>([]);
+
+/* 下拉选项必须引用稳定：DropdownMenu 渲染标题时会读子项 props.options，
+   若每次渲染产生新数组（内联字面量/.map()）会与菜单渲染互相触发 → 无限递归（生产无保护→卡死）。
+   静态项用常量，动态项用 computed 缓存。 */
+const directionOptions = [
+  { text: "全部变动", value: "" },
+  { text: "仅加分", value: "plus" },
+  { text: "仅扣分", value: "minus" },
+];
+const typeOptions = [
+  { text: "全部状态", value: "" },
+  { text: "计入中", value: "active" },
+  { text: "已归档", value: "archive" },
+];
+const slotOptions = computed(() => [
+  { text: "全部时段", value: "" },
+  ...slots.value.map((s) => ({ text: s.name, value: s.id })),
+]);
+const tplOptions = computed(() => [
+  { text: "全部模板", value: "" },
+  ...tpls.value.map((t) => ({ text: t.name, value: t.id })),
+]);
 
 async function loadOpts() {
   const [s, t] = await Promise.all([
@@ -205,10 +227,10 @@ onMounted(async () => {
         <van-icon v-if="qMemberName" name="clear" class="clr" @click.stop="clearMember" />
       </div>
       <van-dropdown-menu>
-        <van-dropdown-item v-model="qDirection" :options="[{ text: '全部变动', value: '' }, { text: '仅加分', value: 'plus' }, { text: '仅扣分', value: 'minus' }]" @change="reload" />
-        <van-dropdown-item v-model="qType" :options="[{ text: '全部状态', value: '' }, { text: '计入中', value: 'active' }, { text: '已归档', value: 'archive' }]" @change="reload" />
-        <van-dropdown-item v-model="qSlotId" :options="[{ text: '全部时段', value: '' }, ...slots.map((s) => ({ text: s.name, value: s.id }))]" @change="reload" />
-        <van-dropdown-item v-model="qTplId" :options="[{ text: '全部模板', value: '' }, ...tpls.map((t) => ({ text: t.name, value: t.id }))]" @change="reload" />
+        <van-dropdown-item v-model="qDirection" :options="directionOptions" @change="reload" />
+        <van-dropdown-item v-model="qType" :options="typeOptions" @change="reload" />
+        <van-dropdown-item v-model="qSlotId" :options="slotOptions" @change="reload" />
+        <van-dropdown-item v-model="qTplId" :options="tplOptions" @change="reload" />
       </van-dropdown-menu>
       <div class="f-row" @click="showDate = true">
         <van-icon name="calendar-o" />

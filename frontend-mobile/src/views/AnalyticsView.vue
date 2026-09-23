@@ -17,6 +17,17 @@ const loading = ref(false);
 const dateFrom = ref("");
 const dateTo = ref("");
 // 默认只统计计入中流水（归档不计入余额，排行/汇总对齐余额口径）；可在筛选里切换看归档
+/* 下拉选项必须引用稳定（内联字面量每次渲染产生新数组，会触发 DropdownMenu 无限递归） */
+const typeOptions = [
+  { text: "全部状态", value: "" },
+  { text: "计入中", value: "active" },
+  { text: "已归档", value: "archive" },
+];
+const directionOptions = [
+  { text: "全部变动", value: "" },
+  { text: "仅加分", value: "plus" },
+  { text: "仅扣分", value: "minus" },
+];
 const qType = ref<"" | "active" | "archive">("active");
 const qDirection = ref<"" | "plus" | "minus">("");
 
@@ -169,8 +180,8 @@ onMounted(async () => {
       @change="load"
     />
     <van-dropdown-menu>
-      <van-dropdown-item v-model="qType" :options="[{ text: '全部状态', value: '' }, { text: '计入中', value: 'active' }, { text: '已归档', value: 'archive' }]" @change="load" />
-      <van-dropdown-item v-model="qDirection" :options="[{ text: '全部变动', value: '' }, { text: '仅加分', value: 'plus' }, { text: '仅扣分', value: 'minus' }]" @change="load" />
+      <van-dropdown-item v-model="qType" :options="typeOptions" @change="load" />
+      <van-dropdown-item v-model="qDirection" :options="directionOptions" @change="load" />
     </van-dropdown-menu>
 
 <div v-if="loading" class="sk-skeleton" aria-hidden="true">
