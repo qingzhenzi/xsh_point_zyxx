@@ -75,6 +75,38 @@ docker compose up -d                       # 全部（两个前端同跑，80 + 
 | 反代目标 | `BACKEND_UPSTREAM` | **运行时**（.env） | nginx `/api/` 转发到哪；默认 `http://backend:3000`（compose 内部服务名）。改完 `docker compose up -d frontend` 即生效，无需重新构建 |
 | API 基地址 | `VITE_API_BASE` | **构建时**（build-arg/.env） | 烙进前端 JS 的 axios baseURL；默认 `/api`（同源相对，走本容器反代，零跨域）。指向绝对地址（如 `https://api.xxx.cn`）即前端直连独立后端域名，**需后端开启 CORS**（当前未配置 CORS 中间件）|
 
+### APISIX 统一入口（单域名方案，如 edu.sgrkvp.top）
+
+用 APISIX 做边缘网关，一个域名同时承载桌面端、移动端和 API：
+
+| 域名路径 | 上游 | 说明 |
+|---|---|---|
+| `/api/*` | `backend:3000` | API 直达后端，无需改写 |
+| `/m` | — | 301 → `/m/` |
+| `/m/*` | `frontend-mobile:80` | `proxy-rewrite` 正则去掉 `/m` 前缀 |
+| `/*` | `frontend:80` | 桌面端兑底 |
+
+准备：`.env` 设 `MOBILE_BASE=/m/` 后重新构建移动端镜像（资源引用、manifest、PWA scope 都按 /m/ 生成）；两个前端容器的宿主端口仅作回环调试，APISIX 通过 docker 网络直连服务名（APISIX 与 compose 同网络时），或用 `127.0.0.1:8081/8082/3000`（APISIX 装在宿主机时）。
+
+Admin API 配置示例（`$KEY` 为 Admin API key，`9180` 为 Admin 端口）：
+
+```bash
+# 上游（APISIX 在同一 docker 网络内用服务名；装在宿主机则换 127.0.0.1:端口）
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/backend -d '{"type":"roundrobin","nodes":{"backend:3000":1}}'
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/web     -d '{"type":"roundrobin","nodes":{"frontend:80":1}}'
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/mobile -d '{"type":"roundrobin","nodes":{"frontend-mobile:80":1}}'
+
+# API → 后端
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/api -d '{"uri":"/api/*","upstream_id":"backend"}'
+# 移动端 /m/（剥前缀）+ /m 跳转
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/m -d '{"uri":"/m/*","upstream_id":"mobile","plugins":{"proxy-rewrite":{"regex_uri":["^/m/(.*)$","/$1"]}}}'
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/mroot -d '{"uri":"/m","plugins":{"redirect":{"uri":"/m/","ret":301}}}'
+# 桌面端兑底
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/web -d '{"uri":"/*","upstream_id":"web"}'
+```
+
+HTTPS：在 APISIX 的 ssl 资源上传 `edu.sgrkvp.top` 证书（或配 ACME 自动签发）。全站 HTTPS 后手机 PWA 可正常安装。所有流量同域，登录 cookie 共享，`VITE_API_BASE` 保持默认 `/api` 即可（零跨域）；`BACKEND_UPSTREAM` 也不再生效（API 由 APISIX 直达后端），无需改。
+
 ### 日常发布
 
 ```bash

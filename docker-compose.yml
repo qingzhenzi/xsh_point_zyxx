@@ -53,11 +53,13 @@ services:
     image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-web:${IMAGE_TAG:-latest}
     environment:
       # 运行时改后端地址（无需重新构建）：改 .env 后 docker compose up -d frontend
+      # 注：APISIX 统一入口接管 /api 时，本反代不再被用到，保留不影响
       BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-http://backend:3000}
     depends_on:
       - backend
     ports:
-      - "80:80"
+      # 回环调试口；对外流量走 APISIX。直连部署（无网关）时改成 "80:80"
+      - "127.0.0.1:8081:80"
 
   # 移动端（可单独部署；手机访问 http://主机:8080/）
   frontend-mobile:
@@ -66,13 +68,15 @@ services:
       dockerfile: frontend-mobile/Dockerfile
       args:
         VITE_API_BASE: ${VITE_API_BASE:-/api}
+        # APISIX 统一入口子路径方案：.env 设 MOBILE_BASE=/m/（构建时烙进产物）
+        MOBILE_BASE: ${MOBILE_BASE:-/}
     image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-mobile:${IMAGE_TAG:-latest}
     environment:
       BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-http://backend:3000}
     depends_on:
       - backend
     ports:
-      - "8080:80"
+      - "127.0.0.1:8082:80"
 
 volumes:
   pgdata:

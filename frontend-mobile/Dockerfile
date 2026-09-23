@@ -21,7 +21,10 @@ COPY frontend-mobile/ .
 ARG VITE_API_BASE=/api
 ENV VITE_API_BASE=$VITE_API_BASE
 
-# 独立镜像在根路径部署（不设 MOBILE_BASE 即 "/"）；如需子路径，构建时注入如 MOBILE_BASE=/m/
+# 部署基路径：独立部署默认 "/"（根路径）；放在 APISIX/nginx 统一入口的 /m/ 子路径下时，
+# 构建时注入 MOBILE_BASE=/m/（HTML/资源/manifest/PWA scope 全部按 /m/ 生成）
+ARG MOBILE_BASE=/
+ENV MOBILE_BASE=$MOBILE_BASE
 RUN npm run build
 
 # ===== 运行阶段（nginx 托管静态 + 反代 API） =====
