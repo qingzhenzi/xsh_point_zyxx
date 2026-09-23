@@ -17,7 +17,7 @@ const router = createRouter({
         { path: "schedule/:id", name: "scheduleDetail", component: () => import("@app/views/ScheduleDetailView.vue") },
         { path: "review", name: "review", component: () => import("@app/views/ReviewView.vue") },
         { path: "quick-points", name: "quickPoints", component: () => import("@app/views/QuickPointsView.vue") },
-        { path: "org-logs", name: "orgLogs", component: () => import("@app/views/OrgLogsView.vue") },
+        { path: "org-logs", name: "orgLogs", component: () => import("@app/views/OrgLogsView2.vue") },
         { path: "analytics", name: "analytics", component: () => import("@app/views/AnalyticsView.vue") },
         { path: "tasks", name: "tasks", component: () => import("@app/views/TasksView.vue") },
         { path: "members", name: "members", component: () => import("@app/views/MembersView.vue") },
@@ -34,6 +34,7 @@ const router = createRouter({
         { path: "orgusers", name: "orgusers", component: () => import("@app/views/OrgUsersView.vue") },
         { path: "orgs", name: "orgs", component: () => import("@app/views/OrgsView.vue") },
         { path: "system", name: "system", component: () => import("@app/views/SystemView.vue") },
+        { path: "dbg-repro", name: "dbgRepro", component: () => import("@app/views/DbgReproView.vue") },
       ],
     },
     // ---- 免登录页 ----
