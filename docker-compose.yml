@@ -61,7 +61,7 @@ services:
       # 回环调试口；对外流量走 APISIX。直连部署（无网关）时改成 "80:80"
       - "127.0.0.1:8081:80"
 
-  # 移动端（可单独部署；手机访问 http://主机:8080/）
+  # 移动端（可单独部署；APISIX 统一入口时按根路径构建，不需要 MOBILE_BASE）
   frontend-mobile:
     build:
       context: .

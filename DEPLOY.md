@@ -77,32 +77,42 @@ docker compose up -d                       # 全部（两个前端同跑，80 + 
 
 ### APISIX 统一入口（单域名方案，如 edu.sgrkvp.top）
 
-用 APISIX 做边缘网关，一个域名同时承载桌面端、移动端和 API：
+**当前采用：仅移动端暴露公网**（桌面端不部署、不暴露，需要时再上线）。用 APISIX 做边缘网关：
 
 | 域名路径 | 上游 | 说明 |
 |---|---|---|
 | `/api/*` | `backend:3000` | API 直达后端，无需改写 |
-| `/m` | — | 301 → `/m/` |
-| `/m/*` | `frontend-mobile:80` | `proxy-rewrite` 正则去掉 `/m` 前缀 |
-| `/*` | `frontend:80` | 桌面端兑底 |
+| `/*`（兜底） | `frontend-mobile:80` | 移动端按根路径构建（MOBILE_BASE 默认 `/`，无需重建） |
 
-准备：`.env` 设 `MOBILE_BASE=/m/` 后重新构建移动端镜像（资源引用、manifest、PWA scope 都按 /m/ 生成）；两个前端容器的宿主端口仅作回环调试，APISIX 通过 docker 网络直连服务名（APISIX 与 compose 同网络时），或用 `127.0.0.1:8081/8082/3000`（APISIX 装在宿主机时）。
+部署：`docker compose up -d backend frontend-mobile`（**不起 frontend**；其定义保留且仅回环调试口，不暴露公网）。
+
+Admin API 配置示例（`$KEY` 为 Admin API key，`9180` 为 Admin 端口；APISIX 与 compose 同 docker 网络用服务名，装在宿主机则换成 `127.0.0.1:8082:3000`）：
+
+```bash
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/backend -d '{"type":"roundrobin","nodes":{"backend:3000":1}}'
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/mobile -d '{"type":"roundrobin","nodes":{"frontend-mobile:80":1}}'
+
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/api -d '{"uri":"/api/*","upstream_id":"backend"}'
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/web -d '{"uri":"/*","upstream_id":"mobile"}'
+```
+
+后续若要加桌面端（可选）：`.env` 设 `MOBILE_BASE=/m/` 重建移动端镜像，`/m/*` 路由（剥前缀 → frontend-mobile）+ `/*` 改指 frontend，两行 Admin API 即可，详见下方扩展说明。
+
+### 扩展：以后同时暴露两个端
+
+若将来两个端都要公网，同域子路径方案：
 
 Admin API 配置示例（`$KEY` 为 Admin API key，`9180` 为 Admin 端口）：
 
 ```bash
 # 上游（APISIX 在同一 docker 网络内用服务名；装在宿主机则换 127.0.0.1:端口）
-curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/backend -d '{"type":"roundrobin","nodes":{"backend:3000":1}}'
-curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/web     -d '{"type":"roundrobin","nodes":{"frontend:80":1}}'
-curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/mobile -d '{"type":"roundrobin","nodes":{"frontend-mobile:80":1}}'
-
-# API → 后端
-curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/api -d '{"uri":"/api/*","upstream_id":"backend"}'
-# 移动端 /m/（剥前缀）+ /m 跳转
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/web -d '{"type":"roundrobin","nodes":{"frontend:80":1}}'
+# /m/ 路由（剥前缀）+ /m 跳转
 curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/m -d '{"uri":"/m/*","upstream_id":"mobile","plugins":{"proxy-rewrite":{"regex_uri":["^/m/(.*)$","/$1"]}}}'
 curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/mroot -d '{"uri":"/m","plugins":{"redirect":{"uri":"/m/","ret":301}}}'
-# 桌面端兑底
+# 桌面端接手兑底（原 web 路由改指 frontend）
 curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/web -d '{"uri":"/*","upstream_id":"web"}'
+# 且 .env 设 MOBILE_BASE=/m/ 后重建移动端镜像
 ```
 
 HTTPS：在 APISIX 的 ssl 资源上传 `edu.sgrkvp.top` 证书（或配 ACME 自动签发）。全站 HTTPS 后手机 PWA 可正常安装。所有流量同域，登录 cookie 共享，`VITE_API_BASE` 保持默认 `/api` 即可（零跨域）；`BACKEND_UPSTREAM` 也不再生效（API 由 APISIX 直达后端），无需改。
