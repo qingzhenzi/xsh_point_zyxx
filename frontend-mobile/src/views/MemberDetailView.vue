@@ -225,6 +225,11 @@ function toggleLogs() {
 }
 
 let logSeq = 0;
+/** 卡片上的时段名：优先关联关系，回退快照（历史流水） */
+function logSlotName(l: PointLog) {
+  return l.timeSlot?.name ?? l.snapshot?.timeSlotName ?? "";
+}
+
 async function loadLogs(reset = false) {
   const seq = ++logSeq;
   const curPage = reset ? 1 : logPage.value;
@@ -414,7 +419,7 @@ onMounted(() => {
         <van-swipe-cell v-for="l in logs" :key="l.id">
           <div class="log-row" @click="openLogDetail(l)">
             <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
-            <span class="log-note">{{ l.note || l.pointTemplate?.name || "积分变动" }}</span>
+            <span class="log-note"><span v-if="logSlotName(l)" class="slot-tag">{{ logSlotName(l) }}</span>{{ l.note || l.pointTemplate?.name || "积分变动" }}</span>
             <van-icon v-if="l.attachments?.length" name="paperclip" color="#1989fa" size="14" />
             <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
           </div>
@@ -558,6 +563,17 @@ onMounted(() => {
 .log-point { font-weight: 700; font-size: 16px; color: #07c160; min-width: 44px; }
 .log-point.minus { color: #ee0a24; }
 .log-note { flex: 1; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slot-tag {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 16px;
+  color: #1989fa;
+  background: #e8f3ff;
+  border-radius: 4px;
+  padding: 0 5px;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
 .log-time { font-size: 11px; color: #c8c9cc; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }

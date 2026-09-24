@@ -54,6 +54,35 @@ async function loadBase() {
 }
 
 const TRIGGER_TEXT: Record<string, string> = { once: "单次", daily: "每天", weekly: "每周", monthly: "每月", yearly: "每年", member_created: "新成员加入时" };
+/** 备份任务不支持 member_created 条件触发（后端校验），选择器中隐藏 */
+const triggerOptions = computed(() =>
+  Object.entries(TRIGGER_TEXT).filter(([k]) => form.value.actionType !== "backup" || k !== "member_created")
+);
+/** 组织级 CSV 数据集（与桌面组织备份一致，不含用户/公共表） */
+const ORG_CSV_DATASETS: { value: string; label: string }[] = [
+  { value: "org_info", label: "组织信息" },
+  { value: "members", label: "成员" },
+  { value: "org_users", label: "组织用户" },
+  { value: "time_slots", label: "时段" },
+  { value: "point_templates", label: "积分模板" },
+  { value: "work_templates", label: "工作模板" },
+  { value: "groups", label: "分组" },
+  { value: "group_members", label: "组成员" },
+  { value: "point_logs", label: "积分流水" },
+  { value: "schedules", label: "日程" },
+  { value: "schedule_events", label: "日程事件" },
+  { value: "change_requests", label: "日程申请" },
+  { value: "notices", label: "公告" },
+];
+const BACKUP_SCOPE_TEXT: Record<string, string> = { org: "本组织", archive: "存档数据", public: "公共统计" };
+const BACKUP_FMT_TEXT: Record<string, string> = { xlsx: "XLSX", json: "JSON", csv: "CSV" };
+const dsLabel = (v: string) => ORG_CSV_DATASETS.find((d) => d.value === v)?.label ?? v;
+const showDs = ref(false);
+function onActionType(t: "schedule" | "point" | "backup") {
+  form.value.actionType = t;
+  // 备份任务不支持条件触发；切换到备份时回落到每天
+  if (t === "backup" && form.value.triggerType === "member_created") form.value.triggerType = "daily";
+}
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 function triggerDesc(t: ScheduledTask) {
@@ -74,6 +103,7 @@ function runDetailText(r: ScheduledTaskRun) {
   const d = r.detail;
   if (!d) return "—";
   const prefix = d.trigger === "member_created" && d.memberName ? `新成员「${d.memberName}」` : "";
+  if (d.action === "backup") return `备份已入队 ${d.recipients ?? 0} 个邮箱 · ${(d.filename as string) ?? ""}`;
   if (d.action === "schedule") return `${prefix}创建日程 ${d.created ?? 0} 条`;
   if (d.action === "point") return `${prefix}发放积分 ${d.issued ?? 0}/${d.total ?? 0} 人`;
   if (d.trigger === "member_created") return `新成员「${d.memberName ?? ""}」自动加入目标`;
@@ -104,7 +134,12 @@ const form = ref({
   dayOfMonth: 1,
   month: 1,
   onceAt: "",
-  actionType: "schedule" as "schedule" | "point",
+  actionType: "schedule" as "schedule" | "point" | "backup",
+  // 邮件备份（actionType=backup）：组织级仅本组织/存档/公共，无目标池/日程/积分字段
+  backupScope: "org" as "org" | "archive" | "public",
+  backupFormat: "xlsx" as "xlsx" | "json" | "csv",
+  backupDataset: "point_logs",
+  backupTargetScope: "org" as "org" | "both" | "system",
   pool: [] as PoolItem[],
   title: "",
   content: "",
@@ -117,7 +152,7 @@ const form = ref({
 
 function openCreate() {
   editingTask.value = null;
-  form.value = { name: "", triggerType: "daily", runTime: "08:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "", actionType: "schedule", pool: [], title: "", content: "", slotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined };
+  form.value = { name: "", triggerType: "daily", runTime: "08:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "", actionType: "schedule", backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org", pool: [], title: "", content: "", slotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined };
   showForm.value = true;
 }
 
@@ -132,6 +167,10 @@ function openEdit(t: ScheduledTask) {
     month: t.month ?? 1,
     onceAt: t.onceAt ? t.onceAt.slice(0, 16) : "",
     actionType: t.actionType,
+    backupScope: (t.backupScope as "org" | "archive" | "public") ?? "org",
+    backupFormat: (t.backupFormat as "xlsx" | "json" | "csv") ?? "xlsx",
+    backupDataset: t.backupDataset ?? "point_logs",
+    backupTargetScope: (t.backupTargetScope as "org" | "both" | "system") ?? "org",
     pool: (t.targets ?? []).map<TargetPoolItem>((x) =>
       x.kind === "member"
         ? { key: `member:${x.orgMemberId}`, kind: "member", orgMemberId: x.orgMemberId, name: x.orgMember?.name ?? "成员", overrides: { workTemplateId: x.workTemplateId ?? "", pointTemplateId: x.pointTemplateId ?? "", failPointTemplateId: x.failPointTemplateId ?? "" } }
@@ -169,6 +208,24 @@ function setTemplate(id: string) {
 
 function buildPayload() {
   const f = form.value;
+  // 邮件备份任务：无目标池/日程/积分字段；组织级只能备本组织
+  if (f.actionType === "backup") {
+    return {
+      name: f.name.trim(),
+      triggerType: f.triggerType,
+      runTime: f.triggerType !== "once" ? f.runTime : null,
+      weekday: f.triggerType === "weekly" ? f.weekday : null,
+      dayOfMonth: ["monthly", "yearly"].includes(f.triggerType) ? f.dayOfMonth : null,
+      month: f.triggerType === "yearly" ? f.month : null,
+      onceAt: f.triggerType === "once" && f.onceAt ? new Date(f.onceAt).toISOString() : null,
+      actionType: "backup" as const,
+      backupScope: f.backupScope,
+      backupOrgId: f.backupScope === "org" ? ctx.orgId : null,
+      backupFormat: f.backupFormat,
+      backupDataset: f.backupFormat === "csv" ? f.backupDataset : null,
+      backupTargetScope: f.backupTargetScope,
+    };
+  }
   const targets: TaskTargetInput[] = f.pool.map((p) => ({
     kind: p.kind,
     orgMemberId: p.orgMemberId ?? undefined,
@@ -206,9 +263,13 @@ async function saveForm() {
   const f = form.value;
   if (!f.name.trim()) return showToast("请输入任务名称");
   if (f.triggerType === "once" && !f.onceAt) return showToast("请设置执行时间");
-  if (f.actionType === "schedule") {
-    if (!f.slotIds.length) return showToast("日程任务需至少选择一个时段");
-    if (!f.pool.length) return showToast("请选择目标");
+  if (f.actionType === "backup") {
+    if (f.backupFormat === "csv" && !f.backupDataset) return showToast("CSV 格式请选择数据集");
+  } else {
+    if (f.actionType === "schedule") {
+      if (!f.slotIds.length) return showToast("日程任务需至少选择一个时段");
+      if (!f.pool.length) return showToast("请选择目标");
+    }
   }
   saving.value = true;
   try {
@@ -374,13 +435,14 @@ onMounted(async () => {
           <div class="m-card task-row" @click="openRuns(t)">
             <div class="t-top">
               <span class="t-name">{{ t.name }}</span>
-              <van-tag plain :type="t.actionType === 'schedule' ? 'primary' : 'success'">{{ t.actionType === "schedule" ? "生成日程" : "发积分" }}</van-tag>
+              <van-tag plain :type="t.actionType === 'schedule' ? 'primary' : t.actionType === 'backup' ? 'warning' : 'success'">{{ t.actionType === "schedule" ? "生成日程" : t.actionType === "backup" ? "邮件备份" : "发积分" }}</van-tag>
               <van-tag v-if="!t.active" type="default">已归档</van-tag>
             </div>
             <div class="t-meta">
               <span>{{ triggerName(t) }} · {{ triggerDesc(t) }}</span>
             </div>
-            <div class="t-meta">目标：{{ targetDesc(t) }}</div>
+            <div v-if="t.actionType === 'backup'" class="t-meta">备份：{{ BACKUP_SCOPE_TEXT[t.backupScope ?? "org"] }} → {{ BACKUP_FMT_TEXT[t.backupFormat ?? "xlsx"] }} · 收件：{{ t.backupTargetScope === "both" ? "系统+组织" : t.backupTargetScope === "system" ? "系统" : "组织" }}</div>
+            <div v-else class="t-meta">目标：{{ targetDesc(t) }}</div>
             <div v-if="t.nextRunAt && t.active" class="t-next">下次执行：{{ new Date(t.nextRunAt).toLocaleString() }}</div>
           </div>
           <template #right>
@@ -405,7 +467,7 @@ onMounted(async () => {
 
         <div class="form-sec">触发规则</div>
         <div class="chips">
-          <span v-for="(label, key) in TRIGGER_TEXT" :key="key" class="chip" :class="{ on: form.triggerType === key }" @click="form.triggerType = key">{{ label }}</span>
+          <span v-for="[key, label] in triggerOptions" :key="key" class="chip" :class="{ on: form.triggerType === key }" @click="form.triggerType = key">{{ label }}</span>
         </div>
         <van-cell-group inset>
           <van-field v-if="form.triggerType === 'once'" v-model="form.onceAt" label="执行时间" type="datetime-local" />
@@ -423,14 +485,40 @@ onMounted(async () => {
 
         <div class="form-sec">动作</div>
         <div class="chips">
-          <span class="chip" :class="{ on: form.actionType === 'schedule' }" @click="form.actionType = 'schedule'">生成日程</span>
-          <span class="chip" :class="{ on: form.actionType === 'point' }" @click="form.actionType = 'point'">发放积分</span>
+          <span class="chip" :class="{ on: form.actionType === 'schedule' }" @click="onActionType('schedule')">生成日程</span>
+          <span class="chip" :class="{ on: form.actionType === 'point' }" @click="onActionType('point')">发放积分</span>
+          <span class="chip" :class="{ on: form.actionType === 'backup' }" @click="onActionType('backup')">邮件备份</span>
         </div>
 
-        <div class="form-sec">目标（成员固定 / 分组动态展开）</div>
-        <div class="pad-h">
-          <TargetPicker v-model="form.pool" :org-id="ctx.orgId!" mode="task" :works="works" :templates="templates" />
-        </div>
+        <template v-if="form.actionType === 'backup'">
+          <div class="form-sec">备份内容</div>
+          <div class="chips">
+            <span v-for="(label, s) in BACKUP_SCOPE_TEXT" :key="s" class="chip" :class="{ on: form.backupScope === s }" @click="form.backupScope = s">{{ label }}</span>
+          </div>
+          <div class="chip-hint">组织任务不可备份全站数据；全站备份请由超管在系统设置 → 系统任务中配置</div>
+          <div class="chips">
+            <span class="chip" :class="{ on: form.backupFormat === 'xlsx' }" @click="form.backupFormat = 'xlsx'">XLSX（多表）</span>
+            <span class="chip" :class="{ on: form.backupFormat === 'json' }" @click="form.backupFormat = 'json'">JSON（全量）</span>
+            <span class="chip" :class="{ on: form.backupFormat === 'csv' }" @click="form.backupFormat = 'csv'">CSV（单表）</span>
+          </div>
+          <van-cell-group inset>
+            <van-cell v-if="form.backupFormat === 'csv'" title="数据集" :value="dsLabel(form.backupDataset)" is-link @click="showDs = true" />
+            <van-cell title="收件邮箱" :value="form.backupTargetScope === 'both' ? '系统+组织邮箱' : form.backupTargetScope === 'system' ? '系统邮箱' : '组织邮箱'" />
+          </van-cell-group>
+          <div class="chip-hint">收件为「邮件投递」中订阅了备份的邮箱；组织邮箱仅备份范围为本组织时收到</div>
+          <div class="chips">
+            <span class="chip" :class="{ on: form.backupTargetScope === 'org' }" @click="form.backupTargetScope = 'org'">组织邮箱</span>
+            <span class="chip" :class="{ on: form.backupTargetScope === 'both' }" @click="form.backupTargetScope = 'both'">系统+组织</span>
+            <span class="chip" :class="{ on: form.backupTargetScope === 'system' }" @click="form.backupTargetScope = 'system'">系统邮箱</span>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="form-sec">目标（成员固定 / 分组动态展开）</div>
+          <div class="pad-h">
+            <TargetPicker v-model="form.pool" :org-id="ctx.orgId!" mode="task" :works="works" :templates="templates" />
+          </div>
+        </template>
 
         <template v-if="form.actionType === 'schedule'">
           <div class="form-sec">日程内容</div>
@@ -448,12 +536,14 @@ onMounted(async () => {
           </van-cell-group>
         </template>
 
-        <div class="form-sec">模板</div>
-        <van-cell-group inset>
-          <van-cell title="工作模板" :value="workName(form.workTemplateId) || '不指定'" is-link @click="pickField = 'workTemplateId'" />
-          <van-cell title="奖励模板" :value="tplName(form.pointTemplateId) || '不指定'" is-link @click="pickField = 'pointTemplateId'" />
-          <van-cell title="失败模板" :value="tplName(form.failPointTemplateId) || '不指定'" is-link @click="pickField = 'failPointTemplateId'" />
-        </van-cell-group>
+        <template v-if="form.actionType !== 'backup'">
+          <div class="form-sec">模板</div>
+          <van-cell-group inset>
+            <van-cell title="工作模板" :value="workName(form.workTemplateId) || '不指定'" is-link @click="pickField = 'workTemplateId'" />
+            <van-cell title="奖励模板" :value="tplName(form.pointTemplateId) || '不指定'" is-link @click="pickField = 'pointTemplateId'" />
+            <van-cell title="失败模板" :value="tplName(form.failPointTemplateId) || '不指定'" is-link @click="pickField = 'failPointTemplateId'" />
+          </van-cell-group>
+        </template>
         <div style="height: 20px" />
       </div>
       <div class="popup-foot safe-bottom">
@@ -512,6 +602,14 @@ onMounted(async () => {
       </div>
     </van-popup>
 
+    <!-- CSV 数据集选择 -->
+    <van-popup :show="showDs" position="bottom" round @update:show="(v: boolean) => !v && (showDs = false)">
+      <div class="popup-title">选择 CSV 数据集</div>
+      <div class="chips" style="padding-bottom: calc(16px + var(--safe-bottom))">
+        <span v-for="d in ORG_CSV_DATASETS" :key="d.value" class="chip" @click="form.backupDataset = d.value; showDs = false">{{ d.label }}</span>
+      </div>
+    </van-popup>
+
     <!-- 模板选择 -->
     <van-popup :show="!!pickField" position="bottom" round @update:show="(v: boolean) => !v && (pickField = '')">
       <div class="popup-title">选择模板</div>
@@ -540,6 +638,7 @@ onMounted(async () => {
 .chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }
 .chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
 .chip-empty { font-size: 12px; color: #c8c9cc; }
+.chip-hint { font-size: 12px; color: #969799; padding: 0 16px 8px; }
 .popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
 .runs-scroll { overflow-y: auto; max-height: calc(70vh - 60px); padding-bottom: 20px; }
 .run-row { display: flex; flex-direction: column; gap: 5px; }

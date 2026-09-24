@@ -8,6 +8,7 @@ import { useAuthStore } from "@/stores/auth";
 import { fmtDateTime } from "@app/utils/datetime";
 import PermEditor from "@app/components/PermEditor.vue";
 import RangeChips from "@app/components/RangeChips.vue";
+import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -652,24 +653,39 @@ async function runSt(row: ScheduledTask) {
   }
 }
 async function archiveSt(row: ScheduledTask) {
-  const toArchive = row.active;
-  let archiveReason: string | undefined;
-  if (toArchive) {
-    try {
-      const { value } = await showConfirmDialog({ title: "归档任务", message: "归档后停止执行，可随时恢复。是否继续？", showCancelButton: true });
-      if (!value) return;
-      archiveReason = "移动端归档";
-    } catch {
-      return;
-    }
+  // 归档：必须填写归档原因（与桌面/组织任务一致）；恢复：直接确认
+  if (row.active) {
+    stArchTarget.value = row;
+    showStArch.value = true;
+    return;
   }
   try {
-    await systemApi.taskArchive(row.id, !toArchive, archiveReason);
-    showToast({ type: "success", message: toArchive ? "已归档" : "已恢复" });
+    await showConfirmDialog({ title: "恢复任务", message: `恢复「${row.name}」自动执行？` });
+  } catch {
+    return;
+  }
+  try {
+    await systemApi.taskArchive(row.id, true);
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已恢复" });
     loadSysTasks();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
   }
+}
+/** 归档原因弹层（showConfirmDialog 无法输入原因，且其确认回调 resolve undefined，不能解构 { value }） */
+const showStArch = ref(false);
+const stArchTarget = ref<ScheduledTask | null>(null);
+function confirmStArchive(reason: string) {
+  const row = stArchTarget.value;
+  if (!row) return;
+  systemApi.taskArchive(row.id, false, reason)
+    .then(() => {
+      navigator.vibrate?.(15);
+      showToast({ type: "success", message: "已归档" });
+      loadSysTasks();
+    })
+    .catch((e) => showToast(e instanceof Error ? e.message : "操作失败"));
 }
 /* 执行记录 */
 const showRuns = ref(false);
@@ -1287,6 +1303,14 @@ onMounted(() => {
         <van-button block round type="primary" :loading="stSaving" @click="saveSt">保存</van-button>
       </div>
     </van-popup>
+
+    <!-- 系统任务归档原因 -->
+    <ArchiveReasonDialog
+      v-model:show="showStArch"
+      title="归档系统任务"
+      :message="stArchTarget ? `归档「${stArchTarget.name}」后将停止自动执行，可随时恢复` : ''"
+      @confirm="confirmStArchive"
+    />
 
     <!-- 备份组织选择 -->
     <van-popup :show="showStOrgPicker" position="bottom" round :style="{ height: '60vh' }" @update:show="(v: boolean) => !v && (showStOrgPicker = false)">

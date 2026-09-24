@@ -36,6 +36,11 @@ const dateFrom = ref("");
 const dateTo = ref("");
 const showDate = ref(false);
 
+/** 卡片上的时段名：优先关联关系，回退快照（历史流水） */
+function logSlotName(l: PointLog) {
+  return l.timeSlot?.name ?? l.snapshot?.timeSlotName ?? "";
+}
+
 function fmtDay(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -337,6 +342,7 @@ onMounted(async () => {
                     <van-tag v-if="!log.active" plain type="warning" class="arch-tag">已归档</van-tag>
                   </div>
                   <div class="log-sub">
+                    <span v-if="logSlotName(log)" class="slot-tag">{{ logSlotName(log) }}</span>
                     {{ log.note || log.snapshot?.templateName || log.pointTemplate?.name || "积分变动" }}
                     <span v-if="log.attachments?.length" class="att-count">📎{{ log.attachments.length }}</span>
                   </div>
@@ -434,6 +440,17 @@ onMounted(async () => {
 .arch-tag { transform: scale(0.85); }
 .log-sub { font-size: 12px; color: #969799; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-sub .att-count { color: #1989fa; }
+.slot-tag {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 16px;
+  color: #1989fa;
+  background: #e8f3ff;
+  border-radius: 4px;
+  padding: 0 5px;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
 .log-time { font-size: 11px; color: #c8c9cc; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }

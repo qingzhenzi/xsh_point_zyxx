@@ -356,6 +356,12 @@ function toggleSelect(id: string) {
 function toggleSelectAll() {
   selectedIds.value = allSelected.value ? [] : members.value.map((m) => m.id);
 }
+/** 批量模式下勾选的成员置顶展示（稳定排序，选中/未选中各自保持原顺序；退出批量或清空勾选即恢复） */
+const memberDisplay = computed(() => {
+  if (!batchMode.value || !selectedIds.value.length) return members.value;
+  const sel = new Set(selectedIds.value);
+  return [...members.value].sort((a, b) => Number(sel.has(b.id)) - Number(sel.has(a.id)));
+});
 function onMemberTap(m: OrgMember) {
   if (batchMode.value) toggleSelect(m.id);
   else router.push(`/members/${m.id}`);
@@ -545,7 +551,7 @@ onMounted(() => loadPage(true));
       </div>
     </div>
     <van-list v-show="!loading || members.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
-        <van-swipe-cell v-for="m in members" :key="m.id">
+        <van-swipe-cell v-for="m in memberDisplay" :key="m.id">
           <div class="m-card member-row" @click="onMemberTap(m)">
             <van-icon
               v-if="batchMode"
