@@ -3,7 +3,7 @@ import { onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showToast } from "vant";
 import AltchaWidget from "@/components/AltchaWidget.vue";
-import { authApi, alertApi, ApiError, type Alert } from "@/api";
+import { authApi, alertApi, systemApi, ApiError, type Alert, type PublicOrgItem } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
@@ -12,13 +12,23 @@ const auth = useAuthStore();
 
 /* 系统公告（免登录接口，orgId 为空即公开） */
 const notices = ref<Alert[]>([]);
+/* 首页公开组织（系统设置 public_org_ids，按配置顺序；免登录接口） */
+const pubOrgs = ref<PublicOrgItem[]>([]);
 onMounted(async () => {
   try {
     notices.value = (await alertApi.list({ page: 1, pageSize: 5 })).list;
   } catch {
     /* 静默：无公告或网络失败时不展示 */
   }
+  try {
+    pubOrgs.value = (await systemApi.publicOrgs()).list;
+  } catch {
+    /* 静默：未配置或拉取失败时不展示 */
+  }
 });
+function gotoOrgStats(o: PublicOrgItem) {
+  if (o.publicStats) router.push(`/public/org/${o.id}`);
+}
 
 /** 打开公告附件（新窗口；图片 inline 预览，其他自动下载） */
 function openAtt(id: string) {
@@ -114,6 +124,25 @@ async function submit() {
       </van-form>
     </div>
 
+    <!-- 首页公开组织（系统设置→站点/存储→首页公开组织） -->
+    <div v-if="pubOrgs.length" class="notices">
+      <div class="notices-title">公开组织</div>
+      <div
+        v-for="o in pubOrgs"
+        :key="o.id"
+        class="pub-org-card"
+        :class="{ clickable: o.publicStats }"
+        role="button"
+        @click="gotoOrgStats(o)"
+      >
+        <div class="pub-org-main">
+          <span class="pub-org-name">{{ o.name }}</span>
+          <span class="pub-org-count">{{ o.memberCount }} 名成员</span>
+        </div>
+        <div v-if="o.publicStats" class="pub-org-link">查看积分公示 →</div>
+      </div>
+    </div>
+
     <!-- 系统公告（可公开查看） -->
     <div v-if="notices.length" class="notices">
       <div class="notices-title">系统公告</div>
@@ -191,6 +220,36 @@ async function submit() {
   font-weight: 600;
   color: #646566;
   margin-bottom: 10px;
+}
+.pub-org-card {
+  background: #fff;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+}
+.pub-org-card.clickable:active {
+  background: #f2f3f5;
+}
+.pub-org-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.pub-org-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #323233;
+}
+.pub-org-count {
+  font-size: 12px;
+  color: #969799;
+  flex-shrink: 0;
+}
+.pub-org-link {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #1989fa;
 }
 .notice-card {
   position: relative;

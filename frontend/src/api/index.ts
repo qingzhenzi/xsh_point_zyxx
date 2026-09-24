@@ -246,6 +246,22 @@ export interface Alert {
   attachments?: AlertAttachment[];
 }
 
+/** 公告已读统计（完整记录：应读/已读/未读名单） */
+export interface AlertReadItem {
+  userId: string;
+  name: string;
+  email: string;
+  /** 已读时间（未读名单无此字段） */
+  readAt?: string;
+}
+export interface AlertReadStats {
+  total: number;
+  readCount: number;
+  unreadCount: number;
+  read: AlertReadItem[];
+  unread: AlertReadItem[];
+}
+
 /** 工作模板（描述人员做什么工作） */
 export interface WorkTemplate {
   id: string;
@@ -644,6 +660,12 @@ export const userApi = {
   /** 登录用户修改自己的密码（个人设置；校验旧密码） */
   changePassword: (oldPassword: string, newPassword: string) =>
     request<{ changed: boolean }>({ method: "POST", url: "/user/change-password", data: { oldPassword, newPassword } }),
+  /** 发送修改邮箱验证码（发到新邮箱验证所有权；altcha 防刷；每日次数由系统设置 email_change_daily_limit 控制） */
+  sendEmailChangeCode: (email: string, altcha: string) =>
+    request<null>({ method: "POST", url: "/user/info/email/code", data: { email, altcha } }),
+  /** 确认修改邮箱（校验新邮箱收到的 6 位验证码） */
+  updateMyEmail: (email: string, code: string) =>
+    request<{ email: string }>({ method: "POST", url: "/user/info/email", data: { email, code } }),
   list: (params: { page?: number; pageSize?: number; q?: string }) =>
     request<Paged<User>>({ method: "GET", url: "/user/manage", params }),
   create: (data: {
@@ -655,11 +677,12 @@ export const userApi = {
     prems?: "superadmin" | "admin" | "user";
     active?: boolean;
   }) => request<User>({ method: "POST", url: "/user/manage", data }),
-  /** 注意：后端不支持修改 email */
+  /** 注意：email 修改会同步登录身份，需唯一；自助修改请用 updateMyEmail */
   update: (
     id: string,
     data: {
       name?: string;
+      email?: string;
       phone?: string | null;
       description?: string | null;
       password?: string;
@@ -691,6 +714,8 @@ export const alertApi = {
   /** 未读弹窗公告（系统 + 指定组织；登录后可用） */
   popups: (orgId?: string) =>
     request<{ total: number; list: Alert[] }>({ method: "GET", url: "/alert/popup", params: orgId ? { orgId } : undefined }),
+  /** 已读统计（完整记录：应读/已读/未读名单；系统公告 admin+，组织公告 owner/superadmin） */
+  reads: (id: string) => request<AlertReadStats>({ method: "GET", url: `/alert/${id}/reads` }),
   /** 附件下载/预览地址（公开附件免登录；非公开附件返回错误页） */
   attachmentUrl: (id: string, download = false) => `/api/alert/attachment/${id}${download ? "?download=1" : ""}`,
   /** 上传附件（multipart；isPublic 控制是否免登录可下载） */

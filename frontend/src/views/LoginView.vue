@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { Message, Lock } from "@element-plus/icons-vue";
 import AltchaWidget from "@/components/AltchaWidget.vue";
-import { authApi, alertApi, ApiError, type Alert } from "@/api";
+import { authApi, alertApi, systemApi, ApiError, type Alert, type PublicOrgItem } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
@@ -13,13 +13,23 @@ const auth = useAuthStore();
 
 /* 系统公告（公开接口，无需登录，取最近 5 条） */
 const notices = ref<Alert[]>([]);
+/* 首页公开组织（系统设置 public_org_ids，按配置顺序） */
+const pubOrgs = ref<PublicOrgItem[]>([]);
 onMounted(async () => {
   try {
     notices.value = (await alertApi.list({ page: 1, pageSize: 5 })).list;
   } catch {
     /* 静默：拉取失败时不展示 */
   }
+  try {
+    pubOrgs.value = (await systemApi.publicOrgs()).list;
+  } catch {
+    /* 静默：未配置或拉取失败时不展示 */
+  }
 });
+function gotoOrgStats(o: PublicOrgItem) {
+  if (o.publicStats) router.push(`/public/org/${o.id}`);
+}
 
 /* 公告附件：行内 📎N 指示，点击展开/收起附件列表 */
 const expandedAtts = ref<string[]>([]);
@@ -115,6 +125,24 @@ async function submit() {
         </div>
       </el-card>
 
+      <!-- 首页公开组织（系统设置→站点/存储→首页公开组织） -->
+      <div v-if="pubOrgs.length" class="sys-notices">
+        <div class="sys-notices-title">公开组织</div>
+        <div
+          v-for="o in pubOrgs"
+          :key="o.id"
+          class="pub-org-card"
+          :class="{ clickable: o.publicStats }"
+          @click="gotoOrgStats(o)"
+        >
+          <div class="pub-org-main">
+            <span class="pub-org-name">{{ o.name }}</span>
+            <span class="pub-org-count">{{ o.memberCount }} 名成员</span>
+          </div>
+          <div v-if="o.publicStats" class="pub-org-link">查看积分公示 →</div>
+        </div>
+      </div>
+
       <!-- 系统公告（公开接口，无公告时不占位） -->
       <div v-if="notices.length" class="sys-notices">
         <div class="sys-notices-title">系统公告</div>
@@ -172,6 +200,42 @@ async function submit() {
 .sys-notices {
   width: 400px;
   margin-top: 16px;
+}
+.pub-org-card {
+  background: #fff;
+  border: 1px solid #e4e7ed;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.pub-org-card.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.pub-org-card.clickable:hover {
+  border-color: #409eff;
+  box-shadow: 0 2px 8px rgba(64, 158, 255, 0.12);
+}
+.pub-org-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.pub-org-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+}
+.pub-org-count {
+  font-size: 12px;
+  color: #909399;
+  flex-shrink: 0;
+}
+.pub-org-link {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #409eff;
 }
 .sys-notices-title {
   font-size: 13px;

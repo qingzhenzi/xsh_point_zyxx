@@ -4,6 +4,8 @@ import { ElMessage } from "element-plus";
 import { User as UserIcon } from "@element-plus/icons-vue";
 import { userApi, type NotifyPref } from "@/api";
 import { useAuthStore, ROLE_TEXT, type Role } from "@/stores/auth";
+import AltchaWidget from "@/components/AltchaWidget.vue";
+import { EditPen } from "@element-plus/icons-vue";
 
 const auth = useAuthStore();
 const loading = ref(false);
@@ -22,6 +24,83 @@ const form = reactive({
 /** 开关绑定：NotifyPref 用 "0"/"1" 字符串存储 */
 function sw(v: string) {
   return v === "1";
+}
+
+/** 邮箱自助修改：altcha 防刷 → 新邮箱收验证码 → 输码确认（每日次数由系统设置限制） */
+const emailVisible = ref(false);
+const emailSaving = ref(false);
+const emailForm = reactive({ email: "", code: "" });
+const altchaPayload = ref("");
+const altchaRef = ref<InstanceType<typeof AltchaWidget>>();
+const codeSending = ref(false);
+const codeCooldown = ref(0);
+let codeTimer: ReturnType<typeof setInterval> | undefined;
+function onAltchaVerified(payload: string) {
+  altchaPayload.value = payload;
+}
+function openEmailDialog() {
+  emailForm.email = "";
+  emailForm.code = "";
+  altchaPayload.value = "";
+  codeCooldown.value = 0;
+  emailVisible.value = true;
+}
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+async function sendCode() {
+  const v = emailForm.email.trim();
+  if (!EMAIL_RE.test(v)) {
+    ElMessage.error("请输入正确的新邮箱");
+    return;
+  }
+  if (!altchaPayload.value) {
+    ElMessage.error("请先完成人机验证");
+    return;
+  }
+  codeSending.value = true;
+  try {
+    await userApi.sendEmailChangeCode(v, altchaPayload.value);
+    ElMessage.success("验证码已发送，请查收新邮箱（注意垃圾箱）");
+    codeCooldown.value = 60;
+    codeTimer = setInterval(() => {
+      codeCooldown.value -= 1;
+      if (codeCooldown.value <= 0 && codeTimer) {
+        clearInterval(codeTimer);
+        codeTimer = undefined;
+      }
+    }, 1000);
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "发送失败");
+    altchaRef.value?.reset();
+    altchaPayload.value = "";
+  } finally {
+    codeSending.value = false;
+  }
+}
+async function saveEmail() {
+  const v = emailForm.email.trim();
+  if (!EMAIL_RE.test(v)) {
+    ElMessage.error("请输入正确的新邮箱");
+    return;
+  }
+  if (!/^\d{6}$/.test(emailForm.code.trim())) {
+    ElMessage.error("请输入 6 位验证码");
+    return;
+  }
+  emailSaving.value = true;
+  try {
+    await userApi.updateMyEmail(v, emailForm.code.trim());
+    ElMessage.success("邮箱已更新，下次请使用新邮箱登录");
+    emailVisible.value = false;
+    if (codeTimer) {
+      clearInterval(codeTimer);
+      codeTimer = undefined;
+    }
+    await auth.fetchInfo();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "修改失败");
+  } finally {
+    emailSaving.value = false;
+  }
 }
 
 async function load() {
@@ -95,9 +174,40 @@ onMounted(load);
         <el-descriptions-item label="邮箱">{{ auth.user?.email }}</el-descriptions-item>
         <el-descriptions-item label="角色">{{ ROLE_TEXT[auth.user?.prems as Role] ?? auth.user?.prems }}</el-descriptions-item>
       </el-descriptions>
+      <div style="margin-top: 12px">
+        <el-button :icon="EditPen" @click="openEmailDialog">修改邮箱</el-button>
+      </div>
       <el-alert type="info" :closable="false" show-icon style="margin-top: 12px"
-        title="通知邮件发送到上方邮箱；如需修改密码，可在登录页使用「忘记密码」通过邮箱验证码重置。" />
+        title="通知邮件发送到上方邮箱；修改邮箱需通过新邮箱验证码确认所有权，每日次数由系统设置限制。如需修改密码，可在登录页使用「忘记密码」通过邮箱验证码重置。" />
     </div>
+
+    <!-- 修改邮箱（两步：altcha 防刷发验证码 → 输码确认） -->
+    <el-dialog v-model="emailVisible" title="修改邮箱" width="420px">
+      <el-form label-width="80px" @submit.prevent="saveEmail">
+        <el-form-item label="当前邮箱">
+          <el-input :model-value="auth.user?.email" disabled />
+        </el-form-item>
+        <el-form-item label="新邮箱">
+          <div class="email-code-row">
+            <el-input v-model="emailForm.email" placeholder="请输入新邮箱" clearable />
+            <el-button :loading="codeSending" :disabled="codeCooldown > 0" @click="sendCode">
+              {{ codeCooldown > 0 ? `${codeCooldown}s 后重发` : "发送验证码" }}
+            </el-button>
+          </div>
+        </el-form-item>
+        <el-form-item label="人机验证">
+          <AltchaWidget ref="altchaRef" @verified="onAltchaVerified" />
+        </el-form-item>
+        <el-form-item label="验证码">
+          <el-input v-model="emailForm.code" placeholder="新邮箱收到的 6 位验证码" maxlength="6" @keyup.enter="saveEmail" />
+        </el-form-item>
+      </el-form>
+      <div class="email-tip">验证码 5 分钟内有效；每天请求次数由系统设置限制，管理员可代改</div>
+      <template #footer>
+        <el-button @click="emailVisible = false">取消</el-button>
+        <el-button type="primary" :loading="emailSaving" @click="saveEmail">确认修改</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 通知订阅 -->
     <div class="page-card" style="margin-top: 16px" v-loading="loading">
@@ -204,5 +314,18 @@ onMounted(load);
 .quiet-tip {
   font-size: 12px;
   color: #909399;
+}
+.email-code-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.email-code-row .el-input {
+  flex: 1;
+}
+.email-tip {
+  font-size: 12px;
+  color: #909399;
+  padding: 0 4px;
 }
 </style>

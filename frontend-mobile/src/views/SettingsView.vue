@@ -2,11 +2,78 @@
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showToast } from "vant";
+import AltchaWidget from "@/components/AltchaWidget.vue";
 import { userApi } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
 const auth = useAuthStore();
+
+/* ---------- 修改邮箱（altcha 防刷 → 新邮箱收验证码 → 输码确认） ---------- */
+const showEmail = ref(false);
+const emailForm = ref({ email: "", code: "" });
+const emailSaving = ref(false);
+const altchaPayload = ref("");
+const altchaRef = ref<InstanceType<typeof AltchaWidget>>();
+const codeSending = ref(false);
+const codeCooldown = ref(0);
+let codeTimer: ReturnType<typeof setInterval> | undefined;
+function onAltchaVerified(payload: string) {
+  altchaPayload.value = payload;
+}
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+function openEmail() {
+  emailForm.value = { email: "", code: "" };
+  altchaPayload.value = "";
+  codeCooldown.value = 0;
+  showEmail.value = true;
+}
+async function sendEmailCode() {
+  const v = emailForm.value.email.trim();
+  if (!EMAIL_RE.test(v)) return showToast("请输入正确的新邮箱");
+  if (!altchaPayload.value) return showToast("请先完成人机验证");
+  codeSending.value = true;
+  try {
+    await userApi.sendEmailChangeCode(v, altchaPayload.value);
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "验证码已发送，请查收新邮箱" });
+    codeCooldown.value = 60;
+    codeTimer = setInterval(() => {
+      codeCooldown.value -= 1;
+      if (codeCooldown.value <= 0 && codeTimer) {
+        clearInterval(codeTimer);
+        codeTimer = undefined;
+      }
+    }, 1000);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "发送失败");
+    altchaRef.value?.reset();
+    altchaPayload.value = "";
+  } finally {
+    codeSending.value = false;
+  }
+}
+async function saveEmail() {
+  const v = emailForm.value.email.trim();
+  if (!EMAIL_RE.test(v)) return showToast("请输入正确的新邮箱");
+  if (!/^\d{6}$/.test(emailForm.value.code.trim())) return showToast("请输入 6 位验证码");
+  emailSaving.value = true;
+  try {
+    await userApi.updateMyEmail(v, emailForm.value.code.trim());
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "邮箱已更新，下次请用新邮箱登录" });
+    showEmail.value = false;
+    if (codeTimer) {
+      clearInterval(codeTimer);
+      codeTimer = undefined;
+    }
+    await auth.fetchInfo();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "修改失败");
+  } finally {
+    emailSaving.value = false;
+  }
+}
 
 /* ---------- 修改密码 ---------- */
 const pwdForm = ref({ oldPassword: "", newPassword: "", confirm: "" });
@@ -142,6 +209,12 @@ function clearQuiet() {
         </div>
       </div>
 
+      <!-- 账号安全 -->
+      <div class="section-title">账号安全</div>
+      <van-cell-group inset>
+        <van-cell title="修改邮箱" icon="envelop-o" is-link :label="auth.user?.email" @click="openEmail" />
+      </van-cell-group>
+
       <!-- 修改密码 -->
       <div class="section-title">修改密码</div>
       <van-cell-group inset>
@@ -187,6 +260,31 @@ function clearQuiet() {
         <van-cell title="数据同步" value="与桌面端实时同步" />
       </van-cell-group>
     </div>
+
+    <!-- 修改邮箱（两步：altcha 防刷发验证码 → 输码确认） -->
+    <van-popup v-model:show="showEmail" position="bottom" round :style="{ maxHeight: '85vh' }">
+      <div class="picker-title">修改邮箱</div>
+      <van-cell-group inset>
+        <van-field :model-value="auth.user?.email" label="当前邮箱" readonly />
+        <van-field v-model="emailForm.email" label="新邮箱" placeholder="请输入新邮箱" clearable />
+      </van-cell-group>
+      <div class="altcha-wrap">
+        <AltchaWidget ref="altchaRef" @verified="onAltchaVerified" />
+      </div>
+      <div class="btn-bar email-btn-bar">
+        <van-button block round :loading="codeSending" :disabled="codeCooldown > 0" @click="sendEmailCode">
+          {{ codeCooldown > 0 ? `${codeCooldown}s 后可重发验证码` : "发送验证码到新邮箱" }}
+        </van-button>
+      </div>
+      <van-cell-group inset>
+        <van-field v-model="emailForm.code" label="验证码" type="digit" maxlength="6" placeholder="新邮箱收到的 6 位验证码" />
+      </van-cell-group>
+      <div class="email-tip">验证码 5 分钟内有效；每天请求次数由系统设置限制，管理员可代改</div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showEmail = false">取消</van-button>
+        <van-button block round type="primary" :loading="emailSaving" @click="saveEmail">确认修改</van-button>
+      </div>
+    </van-popup>
 
     <!-- 邮件通知订阅弹层 -->
     <van-popup v-model:show="showNotify" position="bottom" round :style="{ maxHeight: '80vh' }">
@@ -239,6 +337,14 @@ function clearQuiet() {
 .btn-bar { padding: 14px 18px 0; }
 .notify-tip { font-size: 12px; color: #969799; padding: 8px 18px; }
 .picker-title { font-weight: 600; text-align: center; padding: 14px 0 8px; }
+.altcha-wrap {
+  margin: 14px auto 0;
+  max-width: 340px;
+  display: flex;
+  justify-content: center;
+}
+.email-btn-bar { padding: 14px 18px 14px; }
+.email-tip { font-size: 12px; color: #969799; padding: 10px 18px; }
 .popup-foot { display: flex; gap: 10px; padding: 12px 18px; }
 .quiet-bar {
   display: flex;

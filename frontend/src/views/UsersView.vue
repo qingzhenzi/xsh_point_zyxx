@@ -116,6 +116,7 @@ async function save() {
     } else {
       const payload: Record<string, unknown> = {
         name: form.name.trim(),
+        email: form.email.trim(),
         phone: form.phone.trim() || null,
         description: form.description.trim() || null,
         prems: form.prems,
@@ -275,7 +276,7 @@ onMounted(load);
           <el-input v-model="form.name" maxlength="30" />
         </el-form-item>
         <el-form-item label="邮箱" prop="email">
-          <el-input v-model="form.email" :disabled="dialogMode === 'edit'" placeholder="登录用邮箱" />
+          <el-input v-model="form.email" placeholder="登录用邮箱（修改后需用新邮箱登录）" />
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input

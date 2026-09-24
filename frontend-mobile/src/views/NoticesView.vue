@@ -3,7 +3,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, alertApi, type Alert, type AlertAttachment } from "@/api";
+import { orgApi, alertApi, type Alert, type AlertAttachment, type AlertReadStats } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
@@ -17,6 +17,8 @@ const tab = ref<"org" | "system">("org");
 const canManage = computed(
   () => auth.user?.prems === "superadmin" || auth.user?.prems === "admin" || (ctx.org && auth.user && ctx.org.ownerUserId === auth.user.id)
 );
+/** 系统公告管理（admin+） */
+const isSysAdmin = computed(() => auth.user?.prems === "superadmin" || auth.user?.prems === "admin");
 
 /* ---------- 组织公告列表 ---------- */
 const items = ref<Alert[]>([]);
@@ -234,6 +236,31 @@ function fmt(iso: string) {
   const d = new Date(iso);
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
+function fmtDateTime(iso: string) {
+  const d = new Date(iso);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${fmt(iso)} ${hh}:${mm}`;
+}
+
+/* ---------- 已读统计（管理员：完整记录应读/已读/未读名单） ---------- */
+const showReads = ref(false);
+const readStats = ref<AlertReadStats | null>(null);
+const readStatsLoading = ref(false);
+const canSeeStats = computed(() => (detail.value ? (detail.value.orgId ? canManage.value : isSysAdmin.value) : false));
+async function openReads() {
+  if (!detail.value) return;
+  showReads.value = true;
+  readStatsLoading.value = true;
+  try {
+    readStats.value = await alertApi.reads(detail.value.id);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "获取已读统计失败");
+    showReads.value = false;
+  } finally {
+    readStatsLoading.value = false;
+  }
+}
 
 onMounted(() => (tab.value === "system" ? loadSystem(true) : loadPage(true)));
 </script>
@@ -362,9 +389,48 @@ onMounted(() => (tab.value === "system" ? loadSystem(true) : loadPage(true)));
             <span v-for="att in detail.attachments" :key="att.id" class="att-chip" @click="openAtt(att.id)">{{ att.isPublic ? '📎' : '🔒' }} {{ att.fileName }}</span>
           </div>
         </template>
+        <div v-if="canSeeStats" class="read-entry" @click="openReads">
+          <van-icon name="eye-o" color="#1989fa" />
+          <span>已读统计（应读/已读/未读名单）</span>
+          <van-icon name="arrow" color="#c8c9cc" />
+        </div>
       </template>
       <div class="popup-foot safe-bottom">
         <van-button block round @click="detail = null">关闭</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 已读统计名单（管理员） -->
+    <van-popup :show="showReads" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showReads = false)">
+      <div class="popup-title">已读统计</div>
+      <div v-if="readStatsLoading" class="reads-loading"><van-loading size="24" /></div>
+      <template v-else-if="readStats">
+        <div class="reads-summary">
+          <div class="rs-item"><b>{{ readStats.total }}</b><span>应读</span></div>
+          <div class="rs-item ok"><b>{{ readStats.readCount }}</b><span>已读</span></div>
+          <div class="rs-item warn"><b>{{ readStats.unreadCount }}</b><span>未读</span></div>
+        </div>
+        <div class="form-sec">已读名单（{{ readStats.read.length }}）</div>
+        <div class="reads-list">
+          <div v-for="u in readStats.read" :key="u.userId" class="read-row">
+            <span class="r-dot ok">✓</span>
+            <span class="r-name">{{ u.name }}</span>
+            <span class="r-time">{{ u.readAt ? fmtDateTime(u.readAt) : "" }}</span>
+          </div>
+          <div v-if="!readStats.read.length" class="reads-empty">还没有人已读</div>
+        </div>
+        <div class="form-sec">未读名单（{{ readStats.unread.length }}）</div>
+        <div class="reads-list">
+          <div v-for="u in readStats.unread" :key="u.userId" class="read-row">
+            <span class="r-dot warn">!</span>
+            <span class="r-name">{{ u.name }}</span>
+            <span class="r-mail">{{ u.email }}</span>
+          </div>
+          <div v-if="!readStats.unread.length" class="reads-empty">全部已读 🎉</div>
+        </div>
+      </template>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showReads = false">关闭</van-button>
       </div>
     </van-popup>
   </div>
@@ -403,6 +469,30 @@ onMounted(() => (tab.value === "system" ? loadSystem(true) : loadPage(true)));
 .d-src.sys { background: #1989fa; }
 .d-src.org { background: #07c160; }
 .d-pop { color: #ee9c01; font-size: 11px; border: 1px solid #ee9c01; border-radius: 4px; padding: 1px 5px; }
+/* 已读统计 */
+.read-entry {
+  display: flex; align-items: center; gap: 8px;
+  margin: 14px 16px 0; padding: 11px 12px;
+  background: #f7f8fa; border-radius: 8px;
+  font-size: 13px; color: #323233;
+}
+.read-entry span { flex: 1; }
+.reads-loading { display: flex; justify-content: center; padding: 40px 0; }
+.reads-summary { display: flex; justify-content: space-around; padding: 6px 16px 2px; }
+.rs-item { text-align: center; }
+.rs-item b { display: block; font-size: 22px; color: #323233; }
+.rs-item span { font-size: 11px; color: #969799; }
+.rs-item.ok b { color: #07c160; }
+.rs-item.warn b { color: #ee9c01; }
+.reads-list { max-height: 30vh; overflow-y: auto; padding: 0 16px; }
+.read-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #f2f3f5; }
+.r-dot { flex: none; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; color: #fff; display: flex; align-items: center; justify-content: center; }
+.r-dot.ok { background: #07c160; }
+.r-dot.warn { background: #ee9c01; }
+.r-name { font-size: 14px; color: #323233; }
+.r-time { margin-left: auto; font-size: 12px; color: #969799; }
+.r-mail { margin-left: auto; font-size: 12px; color: #c8c9cc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reads-empty { text-align: center; font-size: 12px; color: #c8c9cc; padding: 16px 0; }
 /* 附件公开开关 */
 .public-row {
   display: flex; align-items: center; justify-content: space-between;

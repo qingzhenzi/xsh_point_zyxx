@@ -9,6 +9,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
+  email: z.string().trim().toLowerCase().email("邮箱格式不正确").optional(),
   phone: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
   password: z.string().min(8, "密码至少 8 位").optional(),
@@ -46,12 +47,18 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (data.permissions !== undefined && !hasRole(auth.user.prems, ROLES.superadmin)) {
       return fail("仅超级管理员可编辑系统权限", 403);
     }
+    // 邮箱唯一性（忽略大小写，排除本人）
+    if (data.email !== undefined && data.email !== target.email.toLowerCase()) {
+      const dup = await prisma.user.findFirst({ where: { email: { equals: data.email, mode: "insensitive" }, id: { not: id } }, select: { id: true } });
+      if (dup) return fail("该邮箱已被其他账号使用", 409);
+    }
     const permissionsJson = data.permissions !== undefined ? JSON.stringify(sanitizePerms(data.permissions, SYSTEM_PERM_KEYS)) : undefined;
 
     const user = await prisma.user.update({
       where: { id },
       data: {
         ...(data.name !== undefined && { name: data.name }),
+        ...(data.email !== undefined && { email: data.email }),
         ...(data.phone !== undefined && { phone: data.phone }),
         ...(data.description !== undefined && { description: data.description }),
         ...(data.prems !== undefined && { prems: data.prems }),

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Plus, Edit, Delete } from "@element-plus/icons-vue";
-import { orgApi, alertApi, type Alert } from "@/api";
+import { Plus, Edit, Delete, View } from "@element-plus/icons-vue";
+import { orgApi, alertApi, type Alert, type AlertReadStats } from "@/api";
 
 /**
  * 组织公告
@@ -136,6 +136,24 @@ function fmtTime(d: string) {
   return new Date(d).toLocaleString("zh-CN", { hour12: false });
 }
 
+/* ---------- 已读统计（完整记录：应读/已读/未读名单） ---------- */
+const readsVisible = ref(false);
+const readsLoading = ref(false);
+const readsData = ref<AlertReadStats | null>(null);
+async function openReads(a: Alert) {
+  readsVisible.value = true;
+  readsLoading.value = true;
+  readsData.value = null;
+  try {
+    readsData.value = await alertApi.reads(a.id);
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "获取已读统计失败");
+    readsVisible.value = false;
+  } finally {
+    readsLoading.value = false;
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -171,6 +189,7 @@ onMounted(load);
           <p class="alert-time">{{ fmtTime(a.createdAt) }} 发布</p>
         </div>
         <div v-if="editable" class="alert-actions">
+          <el-button size="small" :icon="View" @click="openReads(a)">已读</el-button>
           <el-button size="small" :icon="Edit" @click="openEdit(a)">编辑</el-button>
           <el-button size="small" type="danger" plain :icon="Delete" @click="remove(a)">删除</el-button>
         </div>
@@ -211,6 +230,35 @@ onMounted(load);
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
         <el-button type="primary" @click="saveEdit">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 已读统计 -->
+    <el-dialog v-model="readsVisible" title="已读统计" width="600px">
+      <div v-loading="readsLoading" style="min-height: 120px">
+        <template v-if="readsData">
+          <div class="reads-summary">
+            <span>应读 <b>{{ readsData.total }}</b></span>
+            <span class="ok">已读 <b>{{ readsData.readCount }}</b></span>
+            <span class="warn">未读 <b>{{ readsData.unreadCount }}</b></span>
+          </div>
+          <div class="form-label">已读名单（{{ readsData.read.length }}）</div>
+          <el-table :data="readsData.read" size="small" max-height="220">
+            <el-table-column prop="name" label="姓名" width="130" show-overflow-tooltip />
+            <el-table-column prop="email" label="邮箱" show-overflow-tooltip />
+            <el-table-column label="已读时间" width="170">
+              <template #default="{ row }">{{ fmtTime(row.readAt) }}</template>
+            </el-table-column>
+          </el-table>
+          <div class="form-label">未读名单（{{ readsData.unread.length }}）</div>
+          <el-table :data="readsData.unread" size="small" max-height="220">
+            <el-table-column prop="name" label="姓名" width="130" show-overflow-tooltip />
+            <el-table-column prop="email" label="邮箱" show-overflow-tooltip />
+          </el-table>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="readsVisible = false">关闭</el-button>
       </template>
     </el-dialog>
   </div>
@@ -264,5 +312,25 @@ onMounted(load);
   flex-shrink: 0;
   display: flex;
   gap: 0;
+}
+.reads-summary {
+  display: flex;
+  gap: 18px;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.reads-summary b {
+  font-size: 16px;
+}
+.reads-summary .ok b {
+  color: #67c23a;
+}
+.reads-summary .warn b {
+  color: #e6a23c;
+}
+.form-label {
+  font-size: 13px;
+  color: #909399;
+  margin: 10px 0 6px;
 }
 </style>
