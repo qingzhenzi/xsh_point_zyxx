@@ -28,6 +28,46 @@ const gateChallengeUrl = `/api/altcha/challenge?org=${encodeURIComponent(orgId)}
 function loadAll() {
   load();
   loadLogs(1);
+  loadExportMeta();
+}
+
+/* ---------- 公示表格导出（服务器定期缓存整表，不支持自选时间范围，减轻服务器压力） ---------- */
+const exportMeta = ref<{ generatedAt: string | null; sizeBytes: number | null; ttlHours: number } | null>(null);
+const exporting = ref(false);
+async function loadExportMeta() {
+  try {
+    exportMeta.value = await orgApi.publicExportMeta(orgId);
+  } catch {
+    /* 元信息失败不影响主功能 */
+  }
+}
+function fmtCacheTime(iso: string) {
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+async function downloadExport() {
+  if (exporting.value) return;
+  exporting.value = true;
+  try {
+    const blob = await orgApi.publicExportDownload(orgId);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `公示表格_${data.value?.org?.name ?? ""}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    ElMessage.success("已开始下载");
+    loadExportMeta();
+  } catch (e) {
+    // 401 由验证门接管，这里不重复提示
+    if (!(e instanceof ApiError && e.status === 401)) {
+      ElMessage.error(e instanceof ApiError ? e.message : "导出失败，请稍后再试");
+    }
+  } finally {
+    exporting.value = false;
+  }
 }
 async function onGateVerified(payload: string) {
   gateFailed.value = false;
@@ -442,7 +482,15 @@ onMounted(() => {
 
       <!-- 积分记录（主页直览，点行看完整备注） -->
       <section class="panel">
-        <div class="panel-head"><h2>积分记录（{{ rangeLabel }}）<span class="hint">点击任意一行查看完整备注</span></h2></div>
+        <div class="panel-head">
+          <h2>积分记录（{{ rangeLabel }}）<span class="hint">点击任意一行查看完整备注</span></h2>
+          <div class="export-side">
+            <span v-if="exportMeta?.generatedAt" class="muted" style="font-size: 12px">
+              表格缓存：{{ fmtCacheTime(exportMeta.generatedAt) }}（约每 {{ exportMeta.ttlHours }} 小时更新）
+            </span>
+            <el-button size="small" :loading="exporting" @click="downloadExport">导出 XLSX</el-button>
+          </div>
+        </div>
         <div v-loading="mainLogsLoading">
           <el-table
             v-if="mainLogs?.list.length"
@@ -468,6 +516,12 @@ onMounted(() => {
             <el-table-column label="模板" min-width="110">
               <template #default="{ row }">
                 <span :class="{ muted: !row.templateName }">{{ row.templateName || "-" }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="时段" min-width="100">
+              <template #default="{ row }">
+                <span v-if="row.slotName">{{ row.slotName }} <span class="muted">({{ row.slotTime }})</span></span>
+                <span v-else class="muted">-</span>
               </template>
             </el-table-column>
             <el-table-column label="原因备注" min-width="200">
@@ -782,6 +836,11 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 10px;
+}
+.export-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .panel-head h2 {
   margin: 0;

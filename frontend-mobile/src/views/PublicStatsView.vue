@@ -3,10 +3,12 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { showToast } from "vant";
-import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories, type PublicPointLogItem } from "@/api";
+import { orgApi, type Alert, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories, type PublicPointLogItem } from "@/api";
 import { ApiError } from "@/api/http";
 import AltchaWidget from "@/components/AltchaWidget.vue";
 import { usePublicAccess } from "@/composables/publicAccess";
+import AlertPopup from "@app/components/AlertPopup.vue";
+import { getPubReads, addPubRead } from "@/utils/alertReads";
 import RangeChips from "@app/components/RangeChips.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import { dayKey } from "@app/utils/day";
@@ -43,6 +45,71 @@ function loadAll() {
   loadRank(true);
   loadCats();
   loadRec(true);
+  loadAlerts();
+  loadExportMeta();
+  // 令牌验证通过后再拉一次未读弹窗公告（组件挂载时可能还未过验证门）
+  apRef.value?.reload();
+}
+
+/* ---------- 组织公告（公示页公开可见；访客未登录，已读存客户端 localStorage） ---------- */
+const alerts = ref<Alert[]>([]);
+const pubReads = ref(new Set<string>());
+const apRef = ref<InstanceType<typeof AlertPopup>>();
+const unreadCount = computed(() => alerts.value.filter((a) => !pubReads.value.has(a.id)).length);
+async function loadAlerts() {
+  try {
+    alerts.value = (await orgApi.publicAlerts(orgId)).list ?? [];
+    pubReads.value = getPubReads(orgId);
+  } catch {
+    /* 公告加载失败不影响公示主体 */
+  }
+}
+function openAlert(a: Alert) {
+  if (!pubReads.value.has(a.id)) {
+    addPubRead(orgId, a.id);
+    pubReads.value = getPubReads(orgId);
+  }
+  apRef.value?.show([a]);
+}
+
+/* ---------- 数据导出（服务器定期缓存的 XLSX 整表；不支持自选时间范围，减轻服务器压力） ---------- */
+const exportMeta = ref<{ generatedAt: string | null; sizeBytes: number | null; ttlHours: number } | null>(null);
+const exporting = ref(false);
+async function loadExportMeta() {
+  try {
+    exportMeta.value = await orgApi.publicExportMeta(orgId);
+  } catch {
+    /* 元信息失败不影响主功能 */
+  }
+}
+function fmtCacheTime(iso: string) {
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+async function downloadExport() {
+  if (exporting.value) return;
+  exporting.value = true;
+  try {
+    const blob = await orgApi.publicExportDownload(orgId);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `公示表格_${data.value?.org?.name ?? ""}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    navigator.vibrate?.(10);
+    showToast("已开始下载");
+    loadExportMeta();
+  } catch (e) {
+    // 401 由全局拦截器广播进入人机验证流程，这里不再提示
+    if (!(e instanceof ApiError && e.status === 401)) {
+      showToast(e instanceof ApiError ? e.message : "导出失败，请稍后再试");
+    }
+  } finally {
+    exporting.value = false;
+  }
 }
 
 /* ---------- 下拉刷新（静默重拉统计/排行/分类，不触发整页 loading） ---------- */
@@ -53,7 +120,7 @@ async function onRefresh() {
     return;
   }
   try {
-    await Promise.all([load(), loadRank(true), loadCats()]);
+    await Promise.all([load(), loadRank(true), loadCats(), loadAlerts()]);
     navigator.vibrate?.(10);
   } finally {
     refreshing.value = false; // 收尾，避免一直显示“刷新中”
@@ -69,31 +136,49 @@ const rangeParams = () => ({
   ...(endDate.value && { endDate: endDate.value }),
 });
 /** 选定范围后：排行默认切到「按时期净分」（排行=所选时期）；清除范围时保持用户手选的排序 */
+let rangeTimer: ReturnType<typeof setTimeout> | null = null;
 function onRangeChange({ start, end }: { start: string; end: string }) {
   if ((start || end) && sortBy.value === "balance") sortBy.value = "rangeNet";
-  load();
-  loadRank(true);
-  loadRec(true); // 积分记录跟随主页时间范围
+  // 防抖：快速连点快捷范围时合并为一次加载，避免刷接口与旧响应覆盖新数据
+  if (rangeTimer) clearTimeout(rangeTimer);
+  rangeTimer = setTimeout(() => {
+    rangeTimer = null;
+    load();
+    loadRank(true);
+    loadRec(true); // 积分记录跟随主页时间范围
+  }, 300);
 }
 
+let loadSeq = 0;
 async function load() {
+  const mySeq = ++loadSeq; // 竞态守卫：仅采纳最新一次请求的响应
   try {
-    data.value = await orgApi.publicStats(orgId, rangeParams());
+    const d = await orgApi.publicStats(orgId, rangeParams());
+    if (mySeq !== loadSeq) return;
+    data.value = d;
   } catch (e) {
+    if (mySeq !== loadSeq) return;
     // 令牌失效（401）由验证门接管，不弹“未开启公示”误导提示
     if (!(e instanceof ApiError && e.status === 401)) {
       showToast(e instanceof Error ? e.message : "加载失败（组织可能未开启公示）");
     }
   } finally {
-    loading.value = false;
+    if (mySeq === loadSeq) loading.value = false;
   }
 }
 
+const rankErr = ref(false); // 首屏失败（错误空态 + 重试）
+const rankListError = ref(false); // 加载更多失败（van-list error 行，点击重试）
+let rankSeq = 0;
 async function loadRank(reset = false) {
   if (reset) {
     rankPage.value = 1;
     rankFinished.value = false;
+    rankErr.value = false;
+    rankListError.value = false;
+    rankSeq++;
   }
+  const mySeq = rankSeq;
   rankLoading.value = true;
   try {
     const d = await orgApi.publicMemberRank(orgId, {
@@ -109,10 +194,18 @@ async function loadRank(reset = false) {
     if (rank.value.length >= d.total || d.list.length < 20) rankFinished.value = true;
     else rankPage.value += 1;
   } catch {
-    rankFinished.value = true;
+    if (mySeq !== rankSeq) return;
+    // 失败不再伪装成「没有更多」：首屏失败给错误空态，加载更多失败走 van-list error 行
+    if (reset || !rank.value.length) rankErr.value = true;
+    else rankListError.value = true;
   } finally {
-    rankLoading.value = false;
+    if (mySeq === rankSeq) rankLoading.value = false;
   }
+}
+
+function retryRank() {
+  rankErr.value = false;
+  loadRank(true);
 }
 
 function switchSort(v: "rangeNet" | "balance") {
@@ -189,15 +282,24 @@ const logsTemplate = ref("");
 const logsSlot = ref("");
 const logsActive = ref<string[]>([]);
 
+let logsFilterTimer: ReturnType<typeof setTimeout> | null = null;
+/** 筛选/日期切换防抖：连点筛选 chips 或快速改日期时合并为一次加载 */
+function debouncedResetLoadLogs() {
+  if (logsFilterTimer) clearTimeout(logsFilterTimer);
+  logsFilterTimer = setTimeout(() => {
+    logsFilterTimer = null;
+    loadLogs(true);
+  }, 300);
+}
 function onLogsRange({ start, end }: { start: string; end: string }) {
   logsStart.value = start;
   logsEnd.value = end;
-  loadLogs(true);
+  debouncedResetLoadLogs();
 }
 function setLogsFilter(k: "template" | "slot", v: string) {
   if (k === "template") logsTemplate.value = v;
   else logsSlot.value = v;
-  loadLogs(true);
+  debouncedResetLoadLogs();
 }
 
 async function openLogs(m: PublicMemberRankItem) {
@@ -213,12 +315,19 @@ async function openLogs(m: PublicMemberRankItem) {
   loadLogs(true);
 }
 
+const logsErr = ref(false); // 首屏失败（弹层内错误空态 + 重试）
+const logsListError = ref(false); // 加载更多失败（van-list error 行，点击重试）
+let logsSeq = 0;
 async function loadLogs(reset = false) {
   if (!logsMember.value) return;
   if (reset) {
     logsPage.value = 1;
     logsFinished.value = false;
+    logsErr.value = false;
+    logsListError.value = false;
+    logsSeq++;
   }
+  const mySeq = logsSeq;
   logsLoading.value = true;
   try {
     const d = await orgApi.publicMemberLogs(orgId, logsMember.value.id, {
@@ -235,10 +344,18 @@ async function loadLogs(reset = false) {
     else logsPage.value += 1;
     if (reset) logsActive.value = soloDayActive(logs.value);
   } catch {
-    logsFinished.value = true;
+    if (mySeq !== logsSeq) return;
+    // 失败不再伪装成「没有更多」
+    if (reset || !logs.value.length) logsErr.value = true;
+    else logsListError.value = true;
   } finally {
-    logsLoading.value = false;
+    if (mySeq === logsSeq) logsLoading.value = false;
   }
+}
+
+function retryLogs() {
+  logsErr.value = false;
+  loadLogs(true);
 }
 
 /* ---------- 单条流水详情弹层（完整备注/原因） ---------- */
@@ -264,23 +381,39 @@ function soloDayActive(list: { createdAt: string }[]) {
   return days.size === 1 ? [[...days][0]] : [];
 }
 
+const recErr = ref(false); // 首屏失败（错误空态 + 重试）
+const recListError = ref(false); // 加载更多失败（van-list error 行，点击重试）
+let recSeq = 0;
 async function loadRec(reset = false) {
   if (reset) {
     recPage.value = 1;
     recFinished.value = false;
+    recErr.value = false;
+    recListError.value = false;
+    recSeq++;
   }
+  const mySeq = recSeq;
   recLoading.value = true;
   try {
     const d = await orgApi.publicLogs(orgId, { page: recPage.value, pageSize: REC_PAGE, ...rangeParams() });
+    if (mySeq !== recSeq) return; // 过期响应丢弃
     recLogs.value = reset ? d.list : [...recLogs.value, ...d.list];
     if (recLogs.value.length >= d.total || d.list.length < REC_PAGE) recFinished.value = true;
     else recPage.value += 1;
     if (reset) recActive.value = soloDayActive(recLogs.value);
   } catch {
-    recFinished.value = true;
+    if (mySeq !== recSeq) return;
+    // 失败不再伪装成「没有更多」
+    if (reset || !recLogs.value.length) recErr.value = true;
+    else recListError.value = true;
   } finally {
-    recLoading.value = false;
+    if (mySeq === recSeq) recLoading.value = false;
   }
+}
+
+function retryRec() {
+  recErr.value = false;
+  loadRec(true);
 }
 
 function clearRecRange() {
@@ -345,6 +478,43 @@ onMounted(() => {
         本月：+{{ data.stats.monthEarned }} / -{{ data.stats.monthSpent }}
       </div>
 
+      <!-- 组织公告（公开可见；弹窗公告进入自动弹出，点击列表项看全文；已读存本机） -->
+      <div v-if="alerts.length" class="panel">
+        <div class="panel-head">
+          <span class="panel-title">组织公告</span>
+          <span v-if="unreadCount" class="panel-tag alert-unread-tag">{{ unreadCount }} 条未读</span>
+        </div>
+        <div v-for="a in alerts" :key="a.id" class="alert-row" @click="openAlert(a)">
+          <span class="alert-title">
+            <i v-if="!pubReads.has(a.id)" class="alert-dot" />
+            {{ a.content.length > 50 ? a.content.slice(0, 50) + "…" : a.content }}
+          </span>
+          <span class="alert-meta">
+            <van-icon v-if="a.attachments?.length" name="paperclip" style="margin-right: 4px" />
+            {{ new Date(a.createdAt).toLocaleDateString() }}
+          </span>
+        </div>
+        <div class="alert-hint">公告内容仅供参考，数据以公示统计为准</div>
+      </div>
+
+      <!-- 数据导出（服务器定期缓存整表，不支持自选时间范围） -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">数据导出</span>
+          <span v-if="exportMeta?.generatedAt" class="panel-tag">缓存 {{ fmtCacheTime(exportMeta.generatedAt) }}</span>
+        </div>
+        <div class="export-row" @click="downloadExport">
+          <span class="export-icon">📥</span>
+          <span class="export-main">
+            <b>导出公示表格（XLSX）</b>
+            <i>成员、积分流水、模板、时段等公开数据</i>
+          </span>
+          <van-loading v-if="exporting" size="16" />
+          <van-icon v-else name="arrow" class="export-arrow" />
+        </div>
+        <div class="alert-hint">服务器定期生成的缓存版本（约每 {{ exportMeta?.ttlHours ?? 24 }} 小时更新一次），不支持自选时间范围</div>
+      </div>
+
       <!-- 快捷时间范围（模板/时段榜与排行跟随；趋势始终全期累计） -->
       <RangeChips v-model:start="startDate" v-model:end="endDate" title="选择统计范围" @change="onRangeChange" />
       <div v-if="data.range.hasFilter" class="range-sum">
@@ -399,7 +569,7 @@ onMounted(() => {
           <span class="panel-title">积分记录<span v-if="hasRange" class="panel-tag" style="margin-left: 6px">{{ startDate }} ~ {{ endDate }}</span></span>
           <span v-if="hasRange" class="panel-link" @click="clearRecRange">查看全部</span>
         </div>
-        <van-list v-model:loading="recLoading" :finished="recFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRec()">
+        <van-list v-model:loading="recLoading" v-model:error="recListError" error-text="加载失败，点击重试" :finished="recFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRec()">
           <DayGroups v-model:active="recActive" :logs="recLogs">
             <template #row="{ log }">
               <div class="rec-row" @click="openRecDetail(log)">
@@ -409,7 +579,11 @@ onMounted(() => {
               </div>
             </template>
           </DayGroups>
-          <van-empty v-if="recFinished && !recLogs.length" description="当前范围暂无积分记录" :image-size="50" />
+          <div v-if="recErr && !recLogs.length" class="load-fail">
+            <van-empty image="error" description="流水加载失败" :image-size="50" />
+            <van-button size="small" round plain type="primary" @click="retryRec">重新加载</van-button>
+          </div>
+          <van-empty v-if="recFinished && !recLogs.length && !recErr" description="当前范围暂无积分记录" :image-size="50" />
         </van-list>
       </div>
 
@@ -435,7 +609,7 @@ onMounted(() => {
           <span class="chip" :class="{ on: rankOrder === 'asc' }" @click="switchOrder('asc')">升序</span>
         </div>
       </div>
-      <van-list v-model:loading="rankLoading" :finished="rankFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRank()">
+      <van-list v-model:loading="rankLoading" v-model:error="rankListError" error-text="加载失败，点击重试" :finished="rankFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRank()">
         <div v-for="(m, i) in rank" :key="m.id" class="m-card rank-row" @click="openLogs(m)">
           <span class="rank-no" :class="{ top: (m.rank ?? i + 1) <= 3 }">{{ m.rank ?? i + 1 }}</span>
           <div class="rank-info">
@@ -452,13 +626,20 @@ onMounted(() => {
             </template>
           </div>
         </div>
-        <van-empty v-if="rankFinished && !rank.length" description="暂无成员数据" :image-size="70" />
+        <div v-if="rankErr && !rank.length" class="load-fail">
+          <van-empty image="error" description="排行加载失败" :image-size="50" />
+          <van-button size="small" round plain type="primary" @click="retryRank">重新加载</van-button>
+        </div>
+        <van-empty v-if="rankFinished && !rank.length && !rankErr" description="暂无成员数据" :image-size="70" />
       </van-list>
     </template>
 
     <van-empty v-else description="组织不存在或未开启公示" />
   </div>
   </van-pull-refresh>
+
+    <!-- 公告弹窗（公开模式：同款弹窗，已读存客户端） -->
+    <AlertPopup ref="apRef" :public-org-id="orgId" />
 
     <!-- 成员流水（高级查询：时间段 + 模板/时段） -->
     <van-popup :show="showLogs" position="bottom" round :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
@@ -483,7 +664,7 @@ onMounted(() => {
           </div>
         </template>
       </div>
-      <van-list v-model:loading="logsLoading" :finished="logsFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
+      <van-list v-model:loading="logsLoading" v-model:error="logsListError" error-text="加载失败，点击重试" :finished="logsFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
         <DayGroups v-model:active="logsActive" :logs="logs">
           <template #row="{ log }">
             <div class="log-row" @click="openLogDetail(log)">
@@ -493,7 +674,11 @@ onMounted(() => {
             </div>
           </template>
         </DayGroups>
-        <van-empty v-if="logsFinished && !logs.length" description="暂无流水" :image-size="50" />
+        <div v-if="logsErr && !logs.length" class="load-fail">
+          <van-empty image="error" description="流水加载失败" :image-size="50" />
+          <van-button size="small" round plain type="primary" @click="retryLogs">重新加载</van-button>
+        </div>
+        <van-empty v-if="logsFinished && !logs.length && !logsErr" description="暂无流水" :image-size="50" />
       </van-list>
       <div class="log-tip">点击流水可查看完整备注</div>
     </van-popup>
@@ -603,6 +788,51 @@ onMounted(() => {
 .balance { font-size: 17px; font-weight: 700; color: #1989fa; }
 .net { display: block; font-size: 11px; color: #969799; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; font-size: 14px; }
+.alert-unread-tag { color: #ee0a24; background: #fff1f1; }
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #f5f6f7;
+  cursor: pointer;
+}
+.alert-row:active { background: #f7f8fa; }
+.alert-row:last-of-type { border-bottom: none; }
+.alert-title {
+  flex: 1;
+  font-size: 13px;
+  color: #323233;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.alert-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ee0a24;
+}
+.alert-meta { flex-shrink: 0; font-size: 11px; color: #969799; display: inline-flex; align-items: center; }
+.alert-hint { font-size: 11px; color: #c8c9cc; padding: 8px 14px 12px; }
+.export-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+.export-row:active { background: #f7f8fa; }
+.export-icon { font-size: 20px; }
+.export-main { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.export-main b { font-size: 13px; color: #323233; }
+.export-main i { font-style: normal; font-size: 11px; color: #969799; }
+.export-arrow { color: #c8c9cc; }
+.load-fail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0 16px; }
+.load-fail .van-empty { padding: 16px 0 4px; }
+.load-fail .van-empty__description { margin-top: 8px; }
 .adv-bar { padding: 0 12px; }
 .adv-search { padding: 6px 0; background: transparent; }
 .adv-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 10px; }

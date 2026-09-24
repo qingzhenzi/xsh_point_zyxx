@@ -77,7 +77,7 @@ export async function request<T = unknown>(config: Parameters<typeof http.reques
 }
 
 /** 下载文件（blob 响应，CSV 导出等用） */
-export async function download(url: string, params: Record<string, unknown> = {}): Promise<Blob> {
-  const res = await http.request<Blob>({ method: "GET", url, params, responseType: "blob", timeout: 60000 });
+export async function download(url: string, params: Record<string, unknown> = {}, timeout = 60000): Promise<Blob> {
+  const res = await http.request<Blob>({ method: "GET", url, params, responseType: "blob", timeout });
   return res.data;
 }

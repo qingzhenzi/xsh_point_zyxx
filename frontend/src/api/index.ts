@@ -1,4 +1,4 @@
-import { request } from "./http";
+import { request, download } from "./http";
 export { ApiError } from "./http";
 
 // ===== 类型定义（与后端 prisma schema / 路由返回严格对应） =====
@@ -839,6 +839,17 @@ export const orgApi = {
   /** 公示页：全组织积分记录流（免登录，分页，仅 active 流水） */
   publicLogs: (orgId: string, params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }) =>
     request<PublicLogsData>({ method: "GET", url: `/org/public/${orgId}/logs`, params }),
+  /** 公示页：组织公告（免登录，需 public token；已读由客户端 localStorage 按公告 id 记录） */
+  publicAlerts: (orgId: string) => request<{ list: Alert[] }>({ method: "GET", url: `/org/public/${orgId}/alerts` }),
+  /** 公示页：XLSX 导出元信息（服务器缓存表格的生成时间；不触发生成） */
+  publicExportMeta: (orgId: string) =>
+    request<{ generatedAt: string | null; sizeBytes: number | null; ttlHours: number }>({
+      method: "GET",
+      url: `/org/public/${orgId}/export`,
+      params: { meta: 1 },
+    }),
+  /** 公示页：下载 XLSX 公示表格（服务器定期缓存的整表，不支持自选时间范围） */
+  publicExportDownload: (orgId: string) => download(`/org/public/${orgId}/export`, {}, 120_000),
 
   // ---- 组织公告（GET 仅登录即可读启用中的，POST owner/superadmin） ----
   listAlerts: (orgId: string, params?: { page?: number; pageSize?: number }) =>

@@ -79,6 +79,8 @@ export const HEADER_MAP: Record<string, string> = {
   ownerName: "所有者",
   memberCount: "成员数",
   balance: "余额",
+  earned: "累计获得",
+  spent: "累计扣除",
   userName: "绑定用户",
   userEmail: "用户邮箱",
   permissions: "权限",

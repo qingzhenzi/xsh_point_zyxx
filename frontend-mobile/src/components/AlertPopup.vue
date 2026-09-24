@@ -1,10 +1,17 @@
 <script setup lang="ts">
-/** 弹窗公告队列：进入首页后逐条弹出未读弹窗公告；头部徽标明显区分「系统公告/组织公告」；点击「知道了」记录已读 */
+/** 弹窗公告队列：进入首页后逐条弹出未读弹窗公告；头部徽标明显区分「系统公告/组织公告」；点击「知道了」记录已读。
+ *  公开模式（传入 publicOrgId）：在组织公示页弹出未读组织公告；访客未登录，已读存 localStorage（按公告 id）。 */
 import { computed, onMounted, ref, watch } from "vue";
 import { showToast } from "vant";
-import { alertApi, type Alert, type AlertAttachment } from "@/api";
+import { alertApi, orgApi, type Alert, type AlertAttachment } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { getPubReads, addPubRead } from "@/utils/alertReads";
+
+const props = defineProps<{
+  /** 公开模式：组织公示页 orgId（传入后走免登录接口 + 客户端已读） */
+  publicOrgId?: string;
+}>();
 
 const auth = useAuthStore();
 const ctx = useOrgCtx();
@@ -17,6 +24,17 @@ const closing = ref(false);
 const readSet = ref(new Set<string>());
 
 async function load() {
+  // 公开模式：不依赖登录，拉组织公告后过滤客户端已读
+  if (props.publicOrgId) {
+    try {
+      const d = await orgApi.publicAlerts(props.publicOrgId);
+      const reads = getPubReads(props.publicOrgId);
+      queue.value = (d.list ?? []).filter((a) => a.isPopup && !reads.has(a.id));
+    } catch {
+      /* 静默（令牌过期等由页面级人机验证流程处理） */
+    }
+    return;
+  }
   if (!auth.user) return;
   try {
     const d = await alertApi.popups(ctx.orgId ?? undefined);
@@ -29,7 +47,7 @@ async function load() {
 onMounted(load);
 watch(
   () => ctx.orgId,
-  () => load()
+  () => !props.publicOrgId && load()
 );
 
 /** 确认已读并弹出下一条 */
@@ -38,7 +56,9 @@ async function ack() {
   if (!a || closing.value) return;
   closing.value = true;
   try {
-    if (!readSet.value.has(a.id)) {
+    if (props.publicOrgId) {
+      addPubRead(props.publicOrgId, a.id);
+    } else if (!readSet.value.has(a.id)) {
       await alertApi.markRead([a.id]);
       readSet.value.add(a.id);
     }
@@ -63,6 +83,15 @@ function fmt(iso: string) {
   const d = new Date(iso);
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
+
+/** 外部触发展示（公示页公告列表点击）：把指定公告插入队列顶部，弹同款弹窗 */
+defineExpose({
+  show(alerts: Alert[]) {
+    if (props.publicOrgId && alerts.length) queue.value = [...alerts, ...queue.value];
+  },
+  /** 公示页人机验证通过后重新加载未读弹窗公告 */
+  reload: load,
+});
 </script>
 
 <template>
