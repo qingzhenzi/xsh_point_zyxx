@@ -6,7 +6,7 @@ import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { notifyReviewRequest } from "@/lib/notify";
 import { getMyOrgMember } from "../../route";
-import { assertOrgActive } from "@/lib/org";
+import { assertOrgActive, canWriteOrg } from "@/lib/org";
 
 const submitSchema = z.object({
   /** 申请人主张：done 完成 / failed 失败 */
@@ -65,10 +65,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!schedule) return fail("日程不存在", 404);
     await assertOrgActive(schedule.orgId); // 组织已归档 → 不可操作
     const mine = await getMyOrgMember(schedule.orgId, auth.user.id);
-    if (!mine || schedule.orgMemberId !== mine.id) return fail("无权操作该日程", 403);
+    const isSelf = !!mine && schedule.orgMemberId === mine.id;
+    if (!isSelf) {
+      // 代提交（代打卡）：日程管理员/审核员可代替目标成员提交申请；事件记 submitterName 留痕
+      const wr = await canWriteOrg(auth.user, schedule.orgId, ["org.schedule.manage", "org.schedule.review"]);
+      if (!wr.ok) return fail("无权操作该日程", 403);
+    }
     if (!schedule.active) return fail("该日程已归档", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
-    if (!mine.active) return fail("成员已归档，无法提交申请", 400);
+    if (isSelf && !mine!.active) return fail("成员已归档，无法提交申请", 400);
 
     // 附件预检（在申请事务之前）：multipart 附件数量/大小/空文件/组织配额全部通过才执行事务，
     // 避免“申请已落库但响应 400”留下半成品待审核申请

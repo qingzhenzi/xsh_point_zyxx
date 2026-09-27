@@ -1,10 +1,9 @@
 <script setup lang="ts">
-/** 日程管理：创建（多时段+多选池+覆盖模板）/组日程（批次聚合卡片+成员列表+批量结评+动态增删成员）/批量编辑/归档(填原因)/搜索/过期筛选 + 只读详情 */
+/** 日程管理列表：创建（多时段+多选池+覆盖模板）/组日程（批次聚合卡片+成员列表+批量结评+动态增删成员）/批量编辑/归档(填原因)/搜索/过期筛选；详情/审核/代提交在独立详情页 schedule-manage/:id */
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { showConfirmDialog, showToast, showImagePreview } from "vant";
-import { orgApi, type Schedule, type ScheduleEvent, type TimeSlot, type PointTemplate, type WorkTemplate, type ScheduleAttachment } from "@/api";
-import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
+import { showConfirmDialog, showToast } from "vant";
+import { orgApi, type Schedule, type ScheduleEvent, type TimeSlot, type PointTemplate, type WorkTemplate } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
@@ -597,52 +596,13 @@ async function confirmAdd() {
   }
 }
 
-/* ---------- 只读详情（时段/事件/变更申请/附件） ---------- */
-const detail = ref<Schedule | null>(null);
-const detailLoading = ref(false);
+/* 日程详情已拆分至独立页面 ScheduleManageDetailView（schedule-manage/:id） */
 const EVT_TEXT: Record<string, string> = { create: "创建", edit: "编辑", status: "状态变更", task: "定时触发" };
 const EV_STATUS_TEXT: Record<string, string> = { done: "已完成", failed: "未完成", error: "异常", pending: "进行中" };
-/** 事件倒序（最新在上，对齐 PC） */
-const detailEventsDesc = computed(() => [...(detail.value?.events ?? [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
-function prevEventOf(list: ScheduleEvent[], idx: number): ScheduleEvent | undefined {
-  for (let i = idx - 1; i >= 0; i--) if (list[i].type === "create" || list[i].type === "edit" || list[i].type === "task") return list[i];
-  return undefined;
-}
-function operatorLabel(ev: ScheduleEvent): string {
-  return `${ev.operatorName ?? "系统"}${ev.operatorUserId ? " #" + ev.operatorUserId.slice(-4) : ""}`;
-}
-async function openDetail(s: Schedule) {
-  detail.value = s;
-  detailLoading.value = true;
-  try {
-    const d = await orgApi.schedule.detail(s.id);
-    if (detail.value?.id === s.id) detail.value = d;
-  } catch {
-    /* 保留列表数据展示 */
-  } finally {
-    detailLoading.value = false;
-  }
-}
 
-/* 详情弹层直接操作：结评 / 编辑 / 归档（复用共用弹层，先关详情避免叠层） */
-function actReviewFromDetail() {
-  if (!detail.value || detail.value.status !== "pending" || !detail.value.active) return;
-  const s = detail.value;
-  detail.value = null;
-  openReviewSingle(s);
-}
-function actEditFromDetail() {
-  if (!detail.value || detail.value.status !== "pending" || !detail.value.active) return;
-  const s = detail.value;
-  detail.value = null;
-  openEditSingle(s);
-}
-function actArchiveFromDetail() {
-  const s = detail.value;
-  if (!s) return;
-  detail.value = null;
-  if (s.active) archiveSchedule(s);
-  else doArchive([s], true, undefined);
+/** 日程详情改为独立路由页（取代原叠层弹窗：弹窗套弹窗导致“无法退出”且操作混乱） */
+function goDetail(s: Schedule) {
+  router.push(`/schedule-manage/${s.id}`);
 }
 
 /* 组日程完整事件时间线：并行拉取全部成员详情后合并（分批并发，避免请求数过大） */
@@ -696,26 +656,6 @@ async function openAllEvents() {
     allEventsLoading.value = false;
   }
 }
-const detailSlots = computed(() => {
-  const s = detail.value;
-  if (!s) return [];
-  return s.slots?.length ? s.slots.map((x) => x.timeSlot).filter(Boolean) : s.timeSlot ? [s.timeSlot] : [];
-});
-function fmtAttSize(n: number) {
-  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}MB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(0)}KB`;
-  return `${n}B`;
-}
-function previewAtt(att: ScheduleAttachment) {
-  const url = orgApi.scheduleAttachmentUrl(att.id);
-  if (att.mimeType.startsWith("image/")) showImagePreview([url]);
-  else window.open(url, "_blank");
-}
-function downloadAtt(att: ScheduleAttachment) {
-  const a = document.createElement("a");
-  a.href = orgApi.scheduleAttachmentUrl(att.id, true);
-  a.click();
-}
 
 onMounted(async () => {
   await loadBase();
@@ -749,10 +689,12 @@ onMounted(async () => {
         <template v-for="g in groups" :key="g.key">
           <!-- 单条日程（无批次） -->
           <van-swipe-cell v-if="!isBatch(g)">
-            <div class="m-card sch-row" @click="openBatch(g)">
+            <div class="m-card sch-row" @click="goDetail(g.rows[0])">
               <div class="sch-top">
                 <span class="sch-title">{{ g.title }}</span>
                 <van-tag :type="g.rows[0].status === 'done' ? 'success' : g.rows[0].status === 'failed' ? 'danger' : g.rows[0].status === 'error' ? 'warning' : 'primary'">{{ STATUS_TEXT[g.rows[0].status] ?? g.rows[0].status }}</van-tag>
+                <van-tag v-if="g.rows[0].openAwaiting" type="warning">待审核</van-tag>
+                <van-tag v-else-if="g.rows[0].openRejected" type="danger">被驳回</van-tag>
               </div>
               <div class="sch-meta">
                 <span>{{ g.rows[0].orgMember?.name ?? "—" }}</span>
@@ -860,7 +802,7 @@ onMounted(async () => {
           </div>
 
           <div class="member-list">
-            <div v-for="r in batch.rows" :key="r.id" class="member-row" :class="{ picked: selIds.includes(r.id), dim: !r.active }" @click="openDetail(r)">
+            <div v-for="r in batch.rows" :key="r.id" class="member-row" :class="{ picked: selIds.includes(r.id), dim: !r.active }" @click="goDetail(r)">
               <van-icon
                 :name="selIds.includes(r.id) ? 'checked' : 'circle'"
                 :color="selIds.includes(r.id) ? '#1989fa' : '#c8c9cc'"
@@ -903,104 +845,6 @@ onMounted(async () => {
       <div class="popup-foot safe-bottom">
         <van-button block round @click="addBatch = null">取消</van-button>
         <van-button block round type="primary" :loading="saving" @click="confirmAdd">确认添加</van-button>
-      </div>
-    </van-popup>
-
-    <!-- 只读详情 -->
-    <van-popup :show="!!detail" position="bottom" round :style="{ height: '88vh' }" @update:show="(v: boolean) => !v && (detail = null)">
-      <div class="popup-title">日程详情</div>
-      <div class="form-scroll">
-        <van-loading v-if="detailLoading && !detail?.events" class="pg-pad" vertical>加载中…</van-loading>
-        <template v-if="detail">
-          <van-cell-group inset>
-            <van-cell title="标题" :value="detail.title" />
-            <van-cell title="成员" :value="detail.orgMember?.name ?? '—'" />
-            <van-cell title="状态" :value="STATUS_TEXT[detail.status] ?? detail.status" />
-            <van-cell v-if="detail.content" title="说明" :label="detail.content" />
-            <van-cell v-if="detail.expireTime" title="截止" :value="fmtDateTime(detail.expireTime)" />
-            <van-cell v-if="!detail.active" title="归档原因" :value="detail.archiveReason || '—'" />
-          </van-cell-group>
-          <div class="form-sec">时段</div>
-          <div class="chips">
-            <span v-for="sl in detailSlots" :key="sl!.id" class="chip">{{ sl!.name }}<template v-if="sl!.startTime"> {{ sl!.startTime }}~{{ sl!.endTime ?? '' }}</template></span>
-            <span v-if="!detailSlots.length" class="chip-empty">无时段</span>
-          </div>
-          <div class="form-sec">事件记录（{{ detailEventsDesc.length }}）</div>
-          <van-cell-group inset>
-            <van-cell v-for="(ev, idx) in detailEventsDesc" :key="ev.id">
-              <template #title>
-                <div class="ev-title">
-                  <van-tag plain type="primary">{{ EVT_TEXT[ev.type] ?? ev.type }}</van-tag>
-                  <van-tag v-if="ev.type === 'status'" plain :type="ev.status === 'done' ? 'success' : ev.status === 'failed' ? 'danger' : ev.status === 'error' ? 'warning' : 'default'">{{ EV_STATUS_TEXT[ev.status] ?? ev.status }}</van-tag>
-                  <span>{{ ev.title || EV_STATUS_TEXT[ev.status] || ev.status }}</span>
-                </div>
-              </template>
-              <template #label>
-                <div class="ev-meta">{{ fmtDateTime(ev.createdAt) }} · {{ operatorLabel(ev) }}</div>
-                <template v-if="ev.type === 'create' || ev.type === 'task'">
-                  <div v-for="c in scheduleEventInitial(ev)" :key="c.label" class="ev-diff-row"><span class="ev-diff-label">{{ c.label }}</span><span>{{ c.to }}</span></div>
-                </template>
-                <template v-else-if="ev.type === 'edit'">
-                  <div v-if="scheduleEventChanges(ev, prevEventOf(detailEventsDesc, idx)).length">
-                    <div v-for="c in scheduleEventChanges(ev, prevEventOf(detailEventsDesc, idx))" :key="c.label" class="ev-diff-row">
-                      <span class="ev-diff-label">{{ c.label }}</span><span class="ev-diff-from">{{ c.from }}</span><span class="ev-diff-arrow">→</span><span>{{ c.to }}</span>
-                    </div>
-                  </div>
-                  <div v-else class="ev-note">无实质字段变动</div>
-                </template>
-                <div v-if="ev.statusNote" class="ev-note">{{ ev.statusNote }}</div>
-                <div v-if="ev.slots?.length" class="ev-note">时段：{{ ev.slots.map((x) => x.name).join("、") }}</div>
-                <div v-if="ev.scheduleSlot?.timeSlot?.name" class="ev-note">时段：{{ ev.scheduleSlot.timeSlot.name }}</div>
-                <div v-if="ev.snapshot?.pointTemplateName" class="ev-note">模板：{{ ev.snapshot.pointTemplateName }}（{{ ev.snapshot.pointTemplatePoint ?? ev.snapshot.point ?? 0 }} 分）</div>
-              </template>
-            </van-cell>
-            <van-empty v-if="!detailEventsDesc.length" description="暂无事件" :image-size="50" />
-          </van-cell-group>
-          <div class="form-sec">状态申请（{{ detail.changeRequests?.length ?? 0 }}）</div>
-          <template v-for="cr in detail.changeRequests ?? []" :key="cr.id">
-            <van-cell-group inset>
-              <van-cell :title="`申请 #${cr.id.slice(0, 6)}`" :value="cr.status === 'open' ? '处理中' : '已结束'">
-                <template #label>
-                  <div>{{ fmtDateTime(cr.createdAt) }}</div>
-                </template>
-              </van-cell>
-              <van-cell v-for="ev in cr.events" :key="ev.id">
-                <template #title>
-                  <div class="ev-title">
-                    <van-tag :type="ev.getActive === 'done' ? 'success' : ev.getActive === 'failed' ? 'danger' : ev.getActive === 'close' ? 'default' : 'warning'">
-                      {{ ev.getActive === "done" ? "已通过" : ev.getActive === "failed" ? "已驳回" : ev.getActive === "close" ? "已关闭" : "待审核" }}
-                    </van-tag>
-                    <span>{{ ev.submitterName ?? "成员" }} 主张「{{ ev.putActive === "done" ? "完成" : "失败" }}」</span>
-                  </div>
-                </template>
-                <template #label>
-                  <div v-if="ev.content">{{ ev.content }}</div>
-                  <div v-if="ev.reviewContent" class="ev-note">审核意见：{{ ev.reviewContent }}</div>
-                  <div v-if="ev.issuedPoint != null" class="ev-note">实发：{{ ev.issuedPoint }} 分</div>
-                  <div v-if="ev.attachments?.length" class="att-box">
-                    <div v-for="att in ev.attachments" :key="att.id" class="att-row" @click="previewAtt(att)">
-                      <van-icon :name="att.mimeType.startsWith('image/') ? 'photo-o' : 'description-o'" size="16" color="#1989fa" />
-                      <span class="att-name">{{ att.fileName }}</span>
-                      <span class="att-size">{{ fmtAttSize(att.fileSize) }}</span>
-                      <van-icon name="down" size="14" color="#969799" @click.stop="downloadAtt(att)" />
-                    </div>
-                  </div>
-                </template>
-              </van-cell>
-            </van-cell-group>
-          </template>
-          <van-empty v-if="!detail.changeRequests?.length" description="暂无状态申请" :image-size="50" />
-        </template>
-      </div>
-      <div class="popup-foot safe-bottom detail-foot">
-        <van-button round @click="detail = null">关闭</van-button>
-        <template v-if="detail">
-          <template v-if="detail.active">
-            <van-button round type="warning" :disabled="detail.status !== 'pending'" @click="actReviewFromDetail">结评</van-button>
-            <van-button round type="primary" :disabled="detail.status !== 'pending'" @click="actEditFromDetail">编辑</van-button>
-          </template>
-          <van-button round :type="detail.active ? 'danger' : 'success'" @click="actArchiveFromDetail">{{ detail.active ? '归档' : '恢复' }}</van-button>
-        </template>
       </div>
     </van-popup>
 
@@ -1228,8 +1072,6 @@ onMounted(async () => {
 .att-size { font-size: 11px; color: #c8c9cc; }
 .popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
 /* 详情弹层：关闭 + 结评/编辑/归档多按钮 */
-.detail-foot { flex-wrap: wrap; }
-.detail-foot .van-button { flex: 1; min-width: 72px; padding: 0 10px; }
 /* 组日程成员列表 */
 .member-ops { display: flex; gap: 10px; padding: 12px 16px 0; flex-wrap: wrap; }
 .member-sec { display: flex; align-items: center; justify-content: space-between; }
