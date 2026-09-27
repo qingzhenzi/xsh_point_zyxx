@@ -1,13 +1,16 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { saveUpload, getMaxAttachmentSize, getMaxAttachmentsPerLog, assertOrgQuota } from "@/lib/storage";
+import { assertOrgActive, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError } from "@/lib/response";
 
 /**
  * 附件独立上传（暂存）：先传后提。
  * 客户端逐个上传并展示进度，提交日程申请时以 attachmentIds 引用转正；
  * 暂存附件 24h 未引用由调度器自动清理。
- * 权限：该组织的已绑定成员（提交日程申请的人）。
+ * 权限：提交资格 —— 该组织启用中的成员，或有日程管理/审核权限的组织用户（owner/超管/管理员代提交同样可先传后提）。
+ * 暂存本身无业务效果（24h 未引用自动清理），真正的提交权限在提交端点校验（附件归属 + 提交者资格），
+ * 因此此处只需保证“能提交的人 == 能暂存的人”，与提交端点 multipart 直传路径的授权语义一致。
  */
 export async function POST(req: Request) {
   try {
@@ -18,10 +21,17 @@ export async function POST(req: Request) {
     if (!form) return fail("缺少表单数据", 400);
     const orgId = typeof form.get("orgId") === "string" ? (form.get("orgId") as string) : "";
     if (!orgId) return fail("缺少组织 id", 400);
+    await assertOrgActive(orgId); // 组织已归档 → 不可上传（与提交端点一致）
 
+    // 提交资格：启用中的成员，或日程管理/审核权限的组织用户；两者皆非则拒（防止任意账号往组织灌附件占配额）
     const mine = await prisma.orgMember.findFirst({ where: { orgId, userId: auth.user.id } });
-    if (!mine) return fail("未绑定该组织的成员", 403);
-    if (!mine.active) return fail("成员已归档，无法上传附件", 400);
+    if (!mine?.active) {
+      const wr = await canWriteOrg(auth.user, orgId, ["org.schedule.manage", "org.schedule.review"]);
+      if (!wr.ok) {
+        if (mine) return fail("成员已归档，无法上传附件", 400);
+        return fail("未绑定该组织的成员，且无日程管理权限", 403);
+      }
+    }
 
     const file = form.get("file");
     if (!(file instanceof File)) return fail("缺少文件", 400);
