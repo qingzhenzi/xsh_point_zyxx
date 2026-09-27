@@ -125,7 +125,13 @@ const userForm = ref({
 });
 const userSaving = ref(false);
 
-const userParams = () => ({ page: userPage.value, pageSize: 20, q: userQ.value || undefined });
+const userParams = () => ({
+  page: userPage.value,
+  pageSize: 20,
+  q: userQ.value || undefined,
+  prems: userFilter.value.prems || undefined,
+  active: userFilter.value.active || undefined,
+});
 
 async function loadUsers(reset = false) {
   if (reset) {
@@ -151,6 +157,23 @@ let userSearchTimer: ReturnType<typeof setTimeout> | undefined;
 function onUserSearch() {
   clearTimeout(userSearchTimer);
   userSearchTimer = setTimeout(() => loadUsers(true), 350);
+}
+
+/** 筛选（角色/状态，与关键词组合） */
+const userFilter = ref<{ prems: string; active: string }>({ prems: "", active: "" });
+const USER_PREMS_OPTS = [
+  { text: "全部角色", value: "" },
+  { text: "超级管理员", value: "superadmin" },
+  { text: "管理员", value: "admin" },
+  { text: "普通用户", value: "user" },
+];
+const USER_ACTIVE_OPTS = [
+  { text: "全部状态", value: "" },
+  { text: "启用", value: "1" },
+  { text: "停用", value: "0" },
+];
+function onUserFilter() {
+  loadUsers(true);
 }
 
 function openUser(u?: User) {
@@ -921,7 +944,14 @@ onMounted(() => {
       </van-tab>
 
       <van-tab title="用户管理">
-        <van-search v-model="userQ" placeholder="搜索邮箱/姓名" @update:model-value="onUserSearch" />
+        <van-search v-model="userQ" placeholder="搜索邮箱/姓名/手机号" @update:model-value="onUserSearch" />
+        <van-dropdown-menu class="user-filter">
+          <van-dropdown-item v-model="userFilter.prems" :options="USER_PREMS_OPTS" @change="onUserFilter" />
+          <van-dropdown-item v-model="userFilter.active" :options="USER_ACTIVE_OPTS" @change="onUserFilter" />
+        </van-dropdown-menu>
+        <div class="ex-chips">
+          <span class="ex-chip" @click="openUser()">＋ 新建用户</span>
+        </div>
         <van-list v-model:loading="userLoading" :finished="userFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadUsers()">
           <van-swipe-cell v-for="u in users" :key="u.id">
             <div class="m-card user-row" @click="auth.canManageUser(u) && openUser(u)">
@@ -1428,6 +1458,8 @@ onMounted(() => {
 .ex-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px; }
 .ex-chip { padding: 6px 12px; border-radius: 999px; background: #f2f3f5; color: #323233; font-size: 13px; cursor: pointer; }
 .ex-chip.on { background: #1989fa; color: #fff; }
+/* 用户管理筛选条：收紧高度，与搜索框连为一体 */
+.user-filter { --van-dropdown-menu-height: 40px; box-shadow: none; border-bottom: 1px solid #f0f0f0; }
 .ex-org { margin-top: 10px; }
 .ex-label { font-size: 12px; color: #969799; padding: 0 16px 4px; }
 .ex-hint { font-size: 12px; color: #969799; padding: 4px 16px 0; }

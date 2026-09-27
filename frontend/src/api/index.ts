@@ -688,7 +688,7 @@ export const userApi = {
   /** 确认修改邮箱（校验新邮箱收到的 6 位验证码） */
   updateMyEmail: (email: string, code: string) =>
     request<{ email: string }>({ method: "POST", url: "/user/info/email", data: { email, code } }),
-  list: (params: { page?: number; pageSize?: number; q?: string }) =>
+  list: (params: { page?: number; pageSize?: number; q?: string; prems?: string; active?: string }) =>
     request<Paged<User>>({ method: "GET", url: "/user/manage", params }),
   create: (data: {
     name: string;

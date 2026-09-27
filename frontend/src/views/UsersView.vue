@@ -10,7 +10,18 @@ const auth = useAuthStore();
 const list = ref<User[]>([]);
 const total = ref(0);
 const loading = ref(false);
-const query = reactive({ page: 1, pageSize: 20, q: "" });
+const query = reactive({ page: 1, pageSize: 20, q: "", prems: "", active: "" });
+const PREMS_OPTS = [
+  { value: "", label: "全部角色" },
+  { value: "superadmin", label: "超级管理员" },
+  { value: "admin", label: "管理员" },
+  { value: "user", label: "普通用户" },
+];
+const ACTIVE_OPTS = [
+  { value: "", label: "全部状态" },
+  { value: "1", label: "启用" },
+  { value: "0", label: "停用" },
+];
 
 /* 新建 / 编辑 */
 const dialogVisible = ref(false);
@@ -55,7 +66,7 @@ const assignableRoles = computed(() => {
 async function load() {
   loading.value = true;
   try {
-    const data = await userApi.list({ ...query, q: query.q.trim() || undefined });
+    const data = await userApi.list({ ...query, q: query.q.trim() || undefined, prems: query.prems || undefined, active: query.active || undefined });
     list.value = data.list;
     total.value = data.total;
   } finally {
@@ -196,6 +207,12 @@ onMounted(load);
           @keyup.enter="search"
           @clear="search"
         />
+        <el-select v-model="query.prems" style="width: 140px" @change="search">
+          <el-option v-for="o in PREMS_OPTS" :key="o.value" :value="o.value" :label="o.label" />
+        </el-select>
+        <el-select v-model="query.active" style="width: 120px" @change="search">
+          <el-option v-for="o in ACTIVE_OPTS" :key="o.value" :value="o.value" :label="o.label" />
+        </el-select>
         <el-button @click="search">查询</el-button>
       </div>
 

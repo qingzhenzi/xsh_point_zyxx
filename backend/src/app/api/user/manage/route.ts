@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
 import { requireAccess, hasRole, ROLES } from "@/lib/auth";
@@ -16,16 +17,21 @@ export async function GET(req: Request) {
     const page = Math.max(1, Number(searchParams.get("page") ?? 1));
     const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 20)));
     const q = searchParams.get("q")?.trim();
+    // 筛选：角色 / 状态（与关键词搜索组合使用）
+    const prems = searchParams.get("prems") ?? "";
+    const active = searchParams.get("active") ?? "";
 
-    const where = q
-      ? {
-          OR: [
-            { name: { contains: q } },
-            { email: { contains: q } },
-            { phone: { contains: q } },
-          ],
-        }
-      : {};
+    const where: Prisma.UserWhereInput = {};
+    if (q) {
+      where.OR = [
+        { name: { contains: q } },
+        { email: { contains: q } },
+        { phone: { contains: q } },
+      ];
+    }
+    if (prems === ROLES.superadmin || prems === ROLES.admin || prems === ROLES.user) where.prems = prems;
+    if (active === "1") where.active = true;
+    else if (active === "0") where.active = false;
 
     const [total, list] = await Promise.all([
       prisma.user.count({ where }),
