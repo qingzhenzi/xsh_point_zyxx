@@ -57,7 +57,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const schedule = await prisma.schedule.findUnique({
       where: { id },
       include: {
-        orgMember: { select: { id: true, name: true } },
+        orgMember: { select: { id: true, name: true, active: true } },
         pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
         failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
         slots: { orderBy: { createdAt: "asc" } },
@@ -74,12 +74,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         canWriteOrg(auth.user, schedule.orgId, ["org.schedule.manage", "org.schedule.review"]),
         mine ? prisma.scheduleProxySubmitter.findFirst({ where: { scheduleId: id, orgMemberId: mine.id } }) : Promise.resolve(null),
       ]);
-      if (!wr.ok && !proxyRow) return fail("无权操作该日程，且你未被授权代打卡", 403);
+      // 代打卡授权仅对启用中的成员身份生效：代打卡人被归档后授权自动失效（恢复后重新生效）
+      if (!wr.ok && !(proxyRow && mine?.active)) {
+        if (proxyRow && !mine?.active) return fail("你的代打卡授权已因成员归档失效", 403);
+        return fail("无权操作该日程，且你未被授权代打卡", 403);
+      }
       viaManager = wr.ok;
     }
     if (!schedule.active) return fail("该日程已归档", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
-    if (isSelf && !mine!.active) return fail("成员已归档，无法提交申请", 400);
+    // 归属成员归档：本人与代打卡人均不可再提交（避免给已归档成员发分；isSelf 时 orgMember 即本人）
+    if (!schedule.orgMember?.active) return fail("日程归属成员已归档或不存在，无法提交申请", 400);
 
     // 附件预检（在申请事务之前）：multipart 附件数量/大小/空文件/组织配额全部通过才执行事务，
     // 避免“申请已落库但响应 400”留下半成品待审核申请

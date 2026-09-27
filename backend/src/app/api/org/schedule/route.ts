@@ -31,8 +31,12 @@ export async function GET(req: Request) {
     const q = searchParams.get("q")?.trim() || undefined;
 
     const where = {
-      // proxy=1 → 代打卡授权的日程；否则 = 我的日程
-      ...(proxyOnly ? { proxySubmitters: { some: { orgMemberId: mine.id } } } : { orgMemberId: mine.id }),
+      // proxy=1 → 代打卡授权的日程；否则 = 我的日程（归档代打卡人：授权失效，代打卡视图返回空列表）
+      ...(proxyOnly
+        ? mine.active
+          ? { proxySubmitters: { some: { orgMemberId: mine.id } } }
+          : { id: "__none__" }
+        : { orgMemberId: mine.id }),
       active: true,
       ...(status && status !== "all" ? { status } : {}),
       ...(expiredOnly ? { status: "pending" as const, expireTime: { lte: new Date() } } : {}),

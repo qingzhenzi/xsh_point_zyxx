@@ -93,7 +93,7 @@ const patchSchema = z.object({
   /** 批次 id（管理端追加成员时为单条日程补批次；null = 清除批次） */
   batchId: z.string().trim().max(64).nullable().optional(),
   /** 代打卡授权全量覆盖（undefined = 不变；[] = 清空） */
-  proxyMemberIds: z.array(z.string()).optional(),
+  proxyMemberIds: z.array(z.string()).max(50, "代打卡人最多 50 人").optional(),
 });
 
 /**

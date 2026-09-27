@@ -61,8 +61,8 @@ export const taskSchema = z.object({
   point: z.number().int().nullish(),
   /** 生成日程的过期时长（触发后 N 小时过期） */
   expireHours: z.number().int().min(1).max(8760).nullish(),
-  /** actionType=schedule：触发生成的日程统一写入的代打卡授权（多个组织成员 id；可选） */
-  proxyMemberIds: z.array(z.string()).nullish(),
+  /** actionType=schedule：触发生成的日程统一写入的代打卡授权（多个组织成员 id；可选，最多 50 人） */
+  proxyMemberIds: z.array(z.string()).max(50, "代打卡人最多 50 人").nullish(),
   // ---- 邮件备份内容（actionType=backup）----
   /** all 全部 / org 指定组织 / users 系统用户 / public 公共统计 / archive 存档 */
   backupScope: z.enum(["all", "org", "users", "public", "archive"]).nullish(),

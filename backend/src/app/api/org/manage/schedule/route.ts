@@ -95,7 +95,7 @@ const createSchema = z.object({
     )
     .nullish(),
   /** 代打卡人：允许代本次创建的全部日程提交申请的组织成员 id（可选） */
-  proxyMemberIds: z.array(z.string()).nullish(),
+  proxyMemberIds: z.array(z.string()).max(50, "代打卡人最多 50 人").nullish(),
   workTemplateId: z.string().nullish(),
   pointTemplateId: z.string().nullish(),
   failPointTemplateId: z.string().nullish(),

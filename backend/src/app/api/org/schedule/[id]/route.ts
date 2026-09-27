@@ -15,7 +15,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const mine = await getMyOrgMember(schedule.orgId, auth.user.id);
     const isSelf = !!mine && schedule.orgMemberId === mine.id;
     // 代打卡人：日程内单独授权（无需管理权限）
-    const authorized = !!mine && !isSelf && !!(await prisma.scheduleProxySubmitter.findFirst({ where: { scheduleId: id, orgMemberId: mine.id } }));
+    // 代打卡授权仅对启用中的成员身份生效（归档后不可看/不可代，恢复后重新生效）
+    const authorized = !!mine?.active && !isSelf && !!(await prisma.scheduleProxySubmitter.findFirst({ where: { scheduleId: id, orgMemberId: mine.id } }));
     if (!mine || (!isSelf && !authorized)) return fail("无权查看该日程", 403);
     if (!schedule.active) return fail("该日程已归档", 404);
 
