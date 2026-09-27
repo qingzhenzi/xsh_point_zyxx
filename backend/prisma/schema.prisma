@@ -253,6 +253,8 @@ model OrgMember {
   schedules     Schedule[]
   scheduledTasks ScheduledTask[] @relation("taskTargetUser")
   taskTargets   ScheduledTaskTarget[]
+  /// 被授权代打卡的日程（ScheduleProxySubmitter）
+  proxySubmissions ScheduleProxySubmitter[] @relation("ScheduleProxySubmitters")
 
   @@unique([orgId, userId])
   @@map("org_member")
@@ -477,11 +479,30 @@ model Schedule {
   events         ScheduleEvent[]
   slots          ScheduleSlot[]
   changeRequests ScheduleChangeRequest[]
+  /// 代打卡授权：每个日程单独配置可代提交申请的组织成员
+  proxySubmitters ScheduleProxySubmitter[] @relation("ScheduleProxySubmitters")
 
   @@index([orgId, status])
   @@index([orgMemberId])
   @@index([batchId])
   @@map("schedule")
+}
+
+// ===== 日程代打卡授权（每个日程单独配置“谁可以代打卡”；代提交走独立审计 action=submitProxy） =====
+model ScheduleProxySubmitter {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  scheduleId  String    @map("schedule_id")
+  /// 被授权代打卡的组织成员（通常为组长等；成员身份即可，无需管理权限）
+  orgMemberId String    @map("org_member_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  schedule  Schedule  @relation("ScheduleProxySubmitters", fields: [scheduleId], references: [id], onDelete: Cascade)
+  orgMember OrgMember @relation("ScheduleProxySubmitters", fields: [orgMemberId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, orgMemberId])
+  @@index([orgMemberId])
+  @@map("schedule_proxy_submitter")
 }
 
 // ===== 日程时段（一条日程可含多个时段；每时段独立发奖励/负奖励各一次） =====
@@ -709,6 +730,8 @@ model ScheduledTask {
   point               Int?    @map("point")
   /// 生成日程的过期时长（触发后 N 小时过期；空 = 不过期）
   expireHours Int?      @map("expire_hours")
+  /// actionType=schedule：触发生成的日程统一写入的代打卡授权（org_member_id 列表；执行时失效成员静默跳过）
+  proxyMemberIds String[] @map("proxy_member_ids")
   // ---- 邮件备份内容（actionType=backup）----
   /// 备份范围：all 全部 / org 指定组织 / users 系统用户 / public 公共统计 / archive 存档
   backupScope       String? @map("backup_scope")

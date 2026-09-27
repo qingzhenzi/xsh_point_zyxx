@@ -187,6 +187,7 @@ const actionLabels: Record<string, string> = {
   exec: "发放",
   review: "审核",
   submit: "提交申请",
+  submitProxy: "代提交申请（代打卡）",
   run: "手动执行",
   "system-run": "自动触发",
   "password-reset": "重置密码",

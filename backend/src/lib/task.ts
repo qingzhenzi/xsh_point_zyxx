@@ -61,6 +61,8 @@ export const taskSchema = z.object({
   point: z.number().int().nullish(),
   /** 生成日程的过期时长（触发后 N 小时过期） */
   expireHours: z.number().int().min(1).max(8760).nullish(),
+  /** actionType=schedule：触发生成的日程统一写入的代打卡授权（多个组织成员 id；可选） */
+  proxyMemberIds: z.array(z.string()).nullish(),
   // ---- 邮件备份内容（actionType=backup）----
   /** all 全部 / org 指定组织 / users 系统用户 / public 公共统计 / archive 存档 */
   backupScope: z.enum(["all", "org", "users", "public", "archive"]).nullish(),
@@ -215,6 +217,12 @@ export async function validateTaskRefs(orgId: string | null, data: TaskInput): P
       }
     }
   }
+  // 代打卡人校验（仅创建日程任务）：需为本组织启用中成员
+  if (orgId && data.actionType === "schedule" && data.proxyMemberIds?.length) {
+    const proxyIds = [...new Set(data.proxyMemberIds)];
+    const proxyFound = await prisma.orgMember.findMany({ where: { id: { in: proxyIds }, orgId, active: true }, select: { id: true } });
+    if (proxyFound.length !== proxyIds.length) return "代打卡人不存在或已归档";
+  }
   return validateScheduleRefs(orgId, {
     workTemplateId: data.workTemplateId,
     pointTemplateId: data.pointTemplateId,
@@ -248,6 +256,7 @@ export function buildTaskData(data: TaskInput, orgId: string | null) {
       failPointTemplateId: null,
       point: null,
       expireHours: null,
+      proxyMemberIds: [],
       backupScope: data.backupScope ?? "all",
       backupFormat: data.backupFormat ?? "xlsx",
       backupOrgId: data.backupScope === "org" ? (orgId ?? data.backupOrgId ?? null) : null,
@@ -281,6 +290,7 @@ export function buildTaskData(data: TaskInput, orgId: string | null) {
       failPointTemplateId: data.actionType === "schedule" ? data.failPointTemplateId ?? null : null,
       point: data.actionType === "point" ? data.point ?? null : null,
       expireHours: data.actionType === "schedule" ? data.expireHours ?? null : null,
+      proxyMemberIds: data.actionType === "schedule" ? [...new Set(data.proxyMemberIds ?? [])] : [],
     };
   }
   const useTargets = !!data.targets?.length;
@@ -311,6 +321,7 @@ export function buildTaskData(data: TaskInput, orgId: string | null) {
     failPointTemplateId: data.actionType === "schedule" ? data.failPointTemplateId ?? null : null,
     point: data.actionType === "point" ? data.point ?? null : null,
     expireHours: data.actionType === "schedule" ? data.expireHours ?? null : null,
+    proxyMemberIds: data.actionType === "schedule" ? [...new Set(data.proxyMemberIds ?? [])] : [],
   };
 }
 
@@ -347,4 +358,16 @@ export function dedupeTaskTargets(data: TaskInput) {
     seen.add(key);
     return true;
   });
+}
+
+/** 拼装任务的代打卡人名字（proxyMemberIds 为标量数组无法 include 关联；批量一次查询后回填 proxySubmitters 供表单回显） */
+export async function attachTaskProxyNames<T extends { orgId: string | null; proxyMemberIds?: string[] | null }>(tasks: T[]) {
+  const allIds = [...new Set(tasks.flatMap((t) => t.proxyMemberIds ?? []))];
+  if (!allIds.length) return tasks.map((t) => ({ ...t, proxySubmitters: [] as { id: string; name: string }[] }));
+  const members = await prisma.orgMember.findMany({ where: { id: { in: allIds } }, select: { id: true, name: true } });
+  const nameMap = new Map(members.map((m) => [m.id, m.name]));
+  return tasks.map((t) => ({
+    ...t,
+    proxySubmitters: (t.proxyMemberIds ?? []).map((id) => ({ id, name: nameMap.get(id) ?? id })),
+  }));
 }

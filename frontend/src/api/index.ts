@@ -445,6 +445,12 @@ export interface Schedule {
   openRejected?: boolean;
   /** 有状态申请待审核（列表用，仅 pending 时可能为 true） */
   openAwaiting?: boolean;
+  /** 日程内配置的代打卡人（管理端详情返回；拍平后 { id, orgMemberId, name }） */
+  proxySubmitters?: { id: string; orgMemberId: string; name: string }[];
+  /** 成员端详情返回：是否日程归属成员本人 */
+  canSelf?: boolean;
+  /** 成员端详情返回：是否被授权代打卡 */
+  canProxy?: boolean;
   /** 受理中的申请单 id（列表用；驳回需走该申请） */
   openRequestId?: string | null;
   /** 待审核提交对应的时段 id 集合（多时段日程锁粒度为时段，其余时段可单独打卡） */
@@ -600,6 +606,10 @@ export interface ScheduledTask {
   /** actionType=point：实际发放分值（空 = 模板默认分） */
   point: number | null;
   expireHours: number | null;
+  /** actionType=schedule：触发生成的日程统一写入的代打卡授权（orgMemberId 列表） */
+  proxyMemberIds?: string[] | null;
+  /** 代打卡人名字（后端拼装，供表单回显） */
+  proxySubmitters?: { id: string; name: string }[];
   // ---- 邮件备份（actionType=backup）----
   backupScope?: "all" | "org" | "users" | "public" | "archive" | null;
   backupFormat?: "xlsx" | "json" | "csv" | null;
@@ -1262,6 +1272,8 @@ export const orgApi = {
       batchId?: string | null;
       /** 逐成员模板覆盖（key = orgMemberId） */
       memberOverrides?: Record<string, { workTemplateId?: string; pointTemplateId?: string; failPointTemplateId?: string }>;
+      /** 代打卡人：允许代本次创建的全部日程提交申请的组织成员 id（可选） */
+      proxyMemberIds?: string[];
       groupId?: string | null;
       workTemplateId?: string | null;
       pointTemplateId?: string | null;
@@ -1287,6 +1299,8 @@ export const orgApi = {
         timeSlotIds?: string[];
         /** 批次 id（为单条日程补批次；null = 清除） */
         batchId?: string | null;
+        /** 代打卡授权全量覆盖（undefined = 不变；[] = 清空） */
+        proxyMemberIds?: string[];
         orgMemberId?: string | null;
         workTemplateId?: string | null;
         pointTemplateId?: string | null;
@@ -1388,7 +1402,7 @@ export const orgApi = {
   mySchedule: {
     list: (
       orgId: string,
-      params?: { page?: number; pageSize?: number; status?: string; expired?: string; q?: string }
+      params?: { page?: number; pageSize?: number; status?: string; expired?: string; q?: string; /** 1 = 我被授权代打卡的日程 */ proxy?: string }
     ) =>
       request<Paged<Schedule> & { memberName: string }>({
         method: "GET",
@@ -1479,6 +1493,8 @@ export interface TaskPayload {
   /** actionType=point：实际发放分值（空 = 模板默认分；0 = 仅记录） */
   point?: number | null;
   expireHours?: number | null;
+  /** actionType=schedule：触发生成的日程统一写入的代打卡授权（多个，可选） */
+  proxyMemberIds?: string[];
   // ---- 邮件备份（actionType=backup）----
   backupScope?: "all" | "org" | "users" | "public" | "archive";
   backupFormat?: "xlsx" | "json" | "csv";

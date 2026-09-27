@@ -35,6 +35,8 @@ const canSubmit = computed(
     detail.value.status === "pending" &&
     (!openAwaiting.value || hasOpenSlot.value)
 );
+/** 代打卡模式：我被授权代此日程提交（后端 detail.canProxy 仅在非本人时为 true） */
+const isProxyMode = computed(() => detail.value?.canProxy === true);
 /** 审核中的提交对应时段（用于提示） */
 const pendingSlotName = computed(() => {
   const ev = openRequest.value?.events?.find((e) => e.getActive == null);
@@ -311,7 +313,7 @@ async function submit() {
     );
     navigator.vibrate?.(20);
     showSubmit.value = false;
-    showToast({ type: "success", message: "申请已提交，等待审核" });
+    showToast({ type: "success", message: isProxyMode ? `已代 ${detail.orgMember?.name ?? "成员"} 提交申请，等待审核` : "申请已提交，等待审核" });
     load();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "提交失败");
@@ -396,19 +398,19 @@ async function confirmSubmit() {
               : '已有申请在审核中，请等待审核结果'
         "
       />
-      <van-notice-bar v-else-if="openRequest" wrapable :scrollable="false" text="上一次申请被驳回，可重新提交申请" />
+      <van-notice-bar v-else-if="openRequest" wrapable :scrollable="false" :text="isProxyMode ? '该成员上一次申请被驳回，可代为重新提交' : '上一次申请被驳回，可重新提交申请'" />
 
       <!-- 提交入口 -->
       <div v-if="detail.active && detail.status === 'pending'" class="submit-bar">
         <van-button round block type="primary" size="large" :disabled="!canSubmit" @click="openSubmit">
-          {{ openAwaiting && !hasOpenSlot ? "申请审核中，请等待审核结果" : "提交申请" }}
+          {{ openAwaiting && !hasOpenSlot ? "申请审核中，请等待审核结果" : isProxyMode ? "代提交申请" : "提交申请" }}
         </van-button>
       </div>
       <div v-else-if="detail.status !== 'pending'" class="submit-hint">日程已结束（{{ STATUS[detail.status]?.text }}），无需再提交</div>
 
-      <!-- 我的申请 -->
+      <!-- 申请记录（代打卡视角同看） -->
       <div v-if="detail.changeRequests?.length" class="m-card">
-        <div class="card-title">我的申请</div>
+        <div class="card-title">{{ isProxyMode ? "申请记录" : "我的申请" }}</div>
         <div v-for="cr in detail.changeRequests" :key="cr.id" class="cr-row">
           <div class="cr-head">
             <van-tag :type="crState(cr).type">{{ crState(cr).text }}</van-tag>
@@ -416,7 +418,10 @@ async function confirmSubmit() {
             <span v-if="crSlotName(cr)" class="cr-slot">（{{ crSlotName(cr) }}）</span>
             <span v-if="crPoint(cr) != null" class="cr-point">{{ crPoint(cr) }} 分</span>
           </div>
-          <div class="cr-time">{{ fmt(cr.createdAt) }}</div>
+          <div class="cr-time">
+            {{ fmt(cr.createdAt) }}
+            <template v-if="crLastSubmit(cr)?.submitterName"> · 提交人 {{ crLastSubmit(cr)!.submitterName }}</template>
+          </div>
           <div v-if="crTitle(cr)" class="cr-title">{{ crTitle(cr) }}</div>
           <div v-if="crContent(cr)" class="cr-content">{{ crContent(cr) }}</div>
           <div v-for="ev in cr.events" :key="ev.id">
@@ -503,7 +508,7 @@ async function confirmSubmit() {
 
     <!-- 提交申请面板 -->
     <van-popup v-model:show="showSubmit" position="bottom" round :style="{ maxHeight: '88vh' }" class="submit-popup">
-      <div class="popup-title">提交申请</div>
+      <div class="popup-title">{{ isProxyMode ? `代提交 · ${detail.orgMember?.name ?? "成员"}` : "提交申请" }}</div>
       <div class="popup-body">
         <!-- 类型 -->
         <div class="seg">

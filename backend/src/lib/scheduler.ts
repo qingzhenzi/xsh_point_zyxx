@@ -112,6 +112,8 @@ async function executeTask(
     /** actionType=point：实际发放分值（空 = 模板默认分） */
     point?: number | null;
     expireHours?: number | null;
+    /** actionType=schedule：触发生成的日程统一写入的代打卡授权 */
+    proxyMemberIds?: string[] | null;
     // ---- 邮件备份（actionType=backup）----
     backupScope?: string | null; backupFormat?: string | null; backupOrgId?: string | null;
     backupDataset?: string | null; backupTargetScope?: string | null;
@@ -158,8 +160,8 @@ async function executeTask(
       if (!task.title) return { result: "error", detail: { error: "任务缺少日程标题" } };
       const expireTime =
         task.expireHours != null ? new Date(scheduledAt.getTime() + task.expireHours * 3_600_000) : null;
-      const ids = await prisma.$transaction((tx) =>
-        createSchedulesWithEvents(tx, {
+      const ids = await prisma.$transaction(async (tx) => {
+        const created = await createSchedulesWithEvents(tx, {
           orgId,
           orgMemberIds,
           content: {
@@ -174,8 +176,21 @@ async function executeTask(
           memberOverrides: overrides,
           eventType: "task",
           operatorName: "系统",
-        })
-      );
+        });
+        // 代打卡授权：任务配置的授权成员 → 本次生成的每条日程（失效成员静默跳过，与创建日程接口一致）
+        if (task.proxyMemberIds?.length) {
+          const proxies = await tx.orgMember.findMany({
+            where: { id: { in: task.proxyMemberIds }, orgId, active: true },
+            select: { id: true },
+          });
+          if (proxies.length) {
+            await tx.scheduleProxySubmitter.createMany({
+              data: created.flatMap((scheduleId) => proxies.map((p) => ({ orgId, scheduleId, orgMemberId: p.id }))),
+            });
+          }
+        }
+        return created;
+      });
       return { result: "success", detail: { action: "schedule", created: ids.length } };
     }
 

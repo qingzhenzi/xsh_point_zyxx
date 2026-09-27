@@ -7,6 +7,7 @@ import { orgApi, type Schedule, type ScheduleEvent, type TimeSlot, type PointTem
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
+import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -184,9 +185,14 @@ const form = ref({
   failPointTemplateId: "",
   expireTime: "",
 });
+/** 代打卡人（可选）：创建后对本次全部日程生效，也可之后在日程详情中单独修改 */
+const proxyPool = ref<{ id: string; name: string }[]>([]);
+const showProxyPick = ref(false);
 
 function openCreate() {
   form.value = { title: "", content: "", slotIds: [], pool: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "" };
+  proxyPool.value = [];
+  showProxyPick.value = false;
   showForm.value = true;
 }
 
@@ -231,6 +237,7 @@ async function saveForm() {
       timeSlotIds: form.value.slotIds,
       orgMemberIds: memberIds,
       ...(Object.keys(overrides).length && { memberOverrides: overrides }),
+      ...(proxyPool.value.length && { proxyMemberIds: proxyPool.value.map((p) => p.id) }),
       ...(form.value.workTemplateId && { workTemplateId: form.value.workTemplateId }),
       ...(form.value.pointTemplateId && { pointTemplateId: form.value.pointTemplateId }),
       ...(form.value.failPointTemplateId && { failPointTemplateId: form.value.failPointTemplateId }),
@@ -571,6 +578,14 @@ async function confirmAdd() {
       bid = crypto.randomUUID();
       await orgApi.schedule.update(rep.id, { batchId: bid });
     }
+    // 新增成员继承本批次的代打卡授权（取代表行详情；无则不传）
+    let inheritedProxy: string[] | undefined;
+    try {
+      const d = await orgApi.schedule.detail(rep.id);
+      if (d.proxySubmitters?.length) inheritedProxy = d.proxySubmitters.map((p) => p.orgMemberId);
+    } catch {
+      /* 拉不到授权则不继承 */
+    }
     await orgApi.schedule.create({
       orgId: ctx.orgId!,
       title: rep.title,
@@ -579,6 +594,7 @@ async function confirmAdd() {
       orgMemberIds: newIds,
       batchId: bid,
       ...(Object.keys(overrides).length && { memberOverrides: overrides }),
+      ...(inheritedProxy?.length && { proxyMemberIds: inheritedProxy }),
       ...(rep.workTemplateId && { workTemplateId: rep.workTemplateId }),
       ...(rep.pointTemplateId && { pointTemplateId: rep.pointTemplateId }),
       ...(rep.failPointTemplateId && { failPointTemplateId: rep.failPointTemplateId }),
@@ -924,6 +940,16 @@ onMounted(async () => {
         <div class="pad-h">
           <TargetPicker v-model="form.pool" :org-id="ctx.orgId!" mode="schedule" :works="works" :templates="templates" />
         </div>
+        <!-- 代打卡人（可选）：对本次创建的全部日程生效，也可之后在日程详情中单独修改 -->
+        <div class="form-sec proxy-sec">
+          <span>代打卡人（可选）</span>
+          <van-tag v-if="proxyPool.length" plain type="primary" size="mini">已选 {{ proxyPool.length }} 人</van-tag>
+          <span class="sec-action" @click="showProxyPick = !showProxyPick">{{ showProxyPick ? "收起" : proxyPool.length ? "修改" : "添加" }}</span>
+        </div>
+        <div v-if="showProxyPick" class="proxy-pick">
+          <div class="form-hint">被授权成员可在其「日程 → 我代打卡」中代以上成员提交申请（无需管理权限），代提交将写入独立审计</div>
+          <MemberMultiPicker v-model="proxyPool" :org-id="ctx.orgId!" />
+        </div>
         <div class="form-sec">全局模板</div>
         <van-cell-group inset>
           <van-cell title="工作模板" :value="workName(form.workTemplateId) || '不指定'" is-link @click="pickField = 'workTemplateId'" />
@@ -1048,6 +1074,9 @@ onMounted(async () => {
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .form-scroll { overflow-y: auto; max-height: calc(92vh - 130px); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.proxy-sec { display: flex; align-items: center; gap: 8px; }
+.sec-action { margin-left: auto; font-size: 13px; font-weight: 400; color: #1989fa; padding: 2px 6px; }
+.proxy-pick { border-top: 1px solid #f2f3f5; max-height: 40vh; overflow-y: auto; }
 .pad-h { padding: 0 16px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }
 .chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }

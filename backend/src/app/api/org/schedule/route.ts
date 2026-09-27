@@ -12,6 +12,7 @@ export async function getMyOrgMember(orgId: string, userId: string) {
 /**
  * 我的日程列表（成员端；未绑定组织成员返回 403）
  * 查询：orgId 必填；status=pending|done|failed（缺省全部）；expired=1 仅未处理且已过期；q 模糊
+ * proxy=1：返回“我被授权代打卡的日程”（schedule_proxy_submitter 含我的成员身份），行内 orgMember 为日程归属成员
  */
 export async function GET(req: Request) {
   try {
@@ -26,10 +27,12 @@ export async function GET(req: Request) {
 
     const status = searchParams.get("status") || undefined;
     const expiredOnly = searchParams.get("expired") === "1";
+    const proxyOnly = searchParams.get("proxy") === "1";
     const q = searchParams.get("q")?.trim() || undefined;
 
     const where = {
-      orgMemberId: mine.id,
+      // proxy=1 → 代打卡授权的日程；否则 = 我的日程
+      ...(proxyOnly ? { proxySubmitters: { some: { orgMemberId: mine.id } } } : { orgMemberId: mine.id }),
       active: true,
       ...(status && status !== "all" ? { status } : {}),
       ...(expiredOnly ? { status: "pending" as const, expireTime: { lte: new Date() } } : {}),
@@ -41,6 +44,7 @@ export async function GET(req: Request) {
       prisma.schedule.findMany({
         where,
         include: {
+          orgMember: { select: { id: true, name: true, active: true } },
           slots: { orderBy: { createdAt: "asc" }, include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } },
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },

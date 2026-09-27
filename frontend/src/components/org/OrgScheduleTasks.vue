@@ -104,18 +104,22 @@ const issueRangeHint = computed(() => {
 });
 const works = ref<WorkTemplate[]>([]);
 const groups = ref<GroupPreset[]>([]);
+/** 代打卡人选项（schedule 动作；kind=member 拉取，含已授权成员名） */
+const memberOptions = ref<{ id: string; name: string; description?: string | null }[]>([]);
 
 async function loadOptions() {
-  const [slots, tpls, wk, gs] = await Promise.all([
+  const [slots, tpls, wk, gs, ms] = await Promise.all([
     orgApi.listTimeSlots(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
     orgApi.listTemplates(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
     orgApi.listWorks(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
     orgApi.listGroups(props.orgId, { page: 1, pageSize: 100 }).catch(() => null),
+    orgApi.scheduleTargets(props.orgId, { kind: "member", page: 1, pageSize: 200 }).catch(() => null),
   ]);
   timeSlots.value = slots?.list ?? [];
   templates.value = tpls?.list ?? [];
   works.value = wk?.list ?? [];
   groups.value = gs?.list ?? [];
+  memberOptions.value = ms?.list ?? [];
 }
 
 function slotLabel(s: TimeSlot) {
@@ -150,6 +154,8 @@ const form = reactive({
   /** 发分任务实际分（空 = 模板默认分） */
   point: undefined as number | undefined,
   expireHours: undefined as number | undefined,
+  /** 代打卡人（schedule 动作：触发生成的日程统一写入的授权） */
+  proxyMemberIds: [] as string[],
 });
 const targetPool = ref<PoolItem[]>([]);
 
@@ -160,7 +166,7 @@ function openCreate() {
     name: "", triggerType: "daily", runTime: "09:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "",
     actionType: "schedule", targetAll: false,
     backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org",
-    title: "", content: "", timeSlotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", point: undefined, expireHours: undefined,
+    title: "", content: "", timeSlotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", point: undefined, expireHours: undefined, proxyMemberIds: [] as string[],
   });
   dialogVisible.value = true;
 }
@@ -205,7 +211,11 @@ function openEdit(row: ScheduledTask) {
     failPointTemplateId: row.failPointTemplateId ?? "",
     point: row.point ?? undefined,
     expireHours: row.expireHours ?? undefined,
+    proxyMemberIds: row.proxyMemberIds ?? [],
   });
+  // 已授权但不在选项内的成员（超出拉取页或已归档）合入，避免回显成 id
+  const extra = (row.proxySubmitters ?? []).filter((p) => !memberOptions.value.some((m) => m.id === p.id));
+  if (extra.length) memberOptions.value = [...extra, ...memberOptions.value];
   dialogVisible.value = true;
 }
 
@@ -261,6 +271,7 @@ function buildPayload() {
     failPointTemplateId: form.actionType === "schedule" ? form.failPointTemplateId || null : null,
     point: form.actionType === "point" ? form.point ?? null : null,
     expireHours: form.actionType === "schedule" ? form.expireHours ?? null : null,
+    proxyMemberIds: form.actionType === "schedule" ? form.proxyMemberIds : null,
   };
 }
 
@@ -664,6 +675,12 @@ onMounted(async () => {
           <el-form-item label="过期时长">
             <el-input-number v-model="form.expireHours" :min="1" :max="8760" placeholder="小时" />
             <span class="field-hint" style="margin-left: 8px">触发后 N 小时过期（选填）</span>
+          </el-form-item>
+          <el-form-item label="代打卡人">
+            <el-select v-model="form.proxyMemberIds" multiple filterable clearable collapse-tags collapse-tags-tooltip placeholder="可选，多个成员可代任意目标提交打卡" style="width: 100%">
+              <el-option v-for="m in memberOptions" :key="m.id" :label="m.name" :value="m.id" />
+            </el-select>
+            <span class="field-hint" style="display: block; width: 100%">任务触发生成的日程，被授权成员可在移动端「我代打卡」中代任意目标成员提交（写入独立审计）</span>
           </el-form-item>
         </template>
         <template v-else>

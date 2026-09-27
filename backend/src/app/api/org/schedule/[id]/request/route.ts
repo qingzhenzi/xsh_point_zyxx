@@ -57,6 +57,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const schedule = await prisma.schedule.findUnique({
       where: { id },
       include: {
+        orgMember: { select: { id: true, name: true } },
         pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
         failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
         slots: { orderBy: { createdAt: "asc" } },
@@ -66,10 +67,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     await assertOrgActive(schedule.orgId); // 组织已归档 → 不可操作
     const mine = await getMyOrgMember(schedule.orgId, auth.user.id);
     const isSelf = !!mine && schedule.orgMemberId === mine.id;
+    // 代提交（代打卡）授权：日程管理员/审核员，或该日程单独配置的“代打卡人”（成员身份即可，无需管理权限）
+    let viaManager = false;
     if (!isSelf) {
-      // 代提交（代打卡）：日程管理员/审核员可代替目标成员提交申请；事件记 submitterName 留痕
-      const wr = await canWriteOrg(auth.user, schedule.orgId, ["org.schedule.manage", "org.schedule.review"]);
-      if (!wr.ok) return fail("无权操作该日程", 403);
+      const [wr, proxyRow] = await Promise.all([
+        canWriteOrg(auth.user, schedule.orgId, ["org.schedule.manage", "org.schedule.review"]),
+        mine ? prisma.scheduleProxySubmitter.findFirst({ where: { scheduleId: id, orgMemberId: mine.id } }) : Promise.resolve(null),
+      ]);
+      if (!wr.ok && !proxyRow) return fail("无权操作该日程，且你未被授权代打卡", 403);
+      viaManager = wr.ok;
     }
     if (!schedule.active) return fail("该日程已归档", 400);
     if (schedule.status !== "pending") return fail("该日程已处理，无需提交申请", 400);
@@ -227,10 +233,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       ...userOperator(auth.user),
       orgId: schedule.orgId,
       scope: "scheduleRequest",
-      action: "submit",
+      // 代提交（代打卡）走独立审计 action，可单独筛出审计；onBehalfOf 记被代成员
+      action: isSelf ? "submit" : "submitProxy",
       targetType: "日程申请",
       targetId: request.id,
-      detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, scheduleSlotId: parsed.data.scheduleSlotId ?? null, point: parsed.data.point ?? null, attachments: attachments.length + stagingIds.length }),
+      detail: briefDetail({ scheduleId: schedule.id, scheduleTitle: schedule.title, targetType: parsed.data.targetType, scheduleSlotId: parsed.data.scheduleSlotId ?? null, point: parsed.data.point ?? null, attachments: attachments.length + stagingIds.length, ...(isSelf ? {} : { via: viaManager ? "manager" : "authorized", onBehalfOf: schedule.orgMember?.name ?? schedule.orgMemberId }) }),
     });
 
     // 邮件通知：待审核申请 → 组织内有日程审核权限的管理者

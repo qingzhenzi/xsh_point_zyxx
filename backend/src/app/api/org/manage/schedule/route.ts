@@ -94,6 +94,8 @@ const createSchema = z.object({
       })
     )
     .nullish(),
+  /** 代打卡人：允许代本次创建的全部日程提交申请的组织成员 id（可选） */
+  proxyMemberIds: z.array(z.string()).nullish(),
   workTemplateId: z.string().nullish(),
   pointTemplateId: z.string().nullish(),
   failPointTemplateId: z.string().nullish(),
@@ -109,7 +111,7 @@ export async function POST(req: Request) {
     const parsed = createSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, title, content, timeSlotId, timeSlotIds, orgMemberId, orgMemberIds, groupId, memberOverrides, workTemplateId, pointTemplateId, failPointTemplateId, expireTime, batchId } = parsed.data;
+    const { orgId, title, content, timeSlotId, timeSlotIds, orgMemberId, orgMemberIds, groupId, memberOverrides, workTemplateId, pointTemplateId, failPointTemplateId, expireTime, batchId, proxyMemberIds } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, ["org.schedule.submit", "org.schedule.manage"]);
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!orgMemberId && !groupId && !orgMemberIds?.length) return fail("请选择目标成员或组", 400);
@@ -183,6 +185,16 @@ export async function POST(req: Request) {
         ...(batchId ? { batchId: (await prisma.schedule.findFirst({ where: { orgId, batchId }, select: { id: true } })) ? batchId : undefined } : {}),
       })
     );
+
+    // 代打卡授权：为本次创建的每条日程写入被授权人（需为本组织启用中成员）
+    const proxyIds = [...new Set(proxyMemberIds ?? [])];
+    if (proxyIds.length) {
+      const proxies = await prisma.orgMember.findMany({ where: { id: { in: proxyIds }, orgId, active: true }, select: { id: true } });
+      if (proxies.length !== proxyIds.length) return fail("部分代打卡人不存在或已归档", 400);
+      await prisma.scheduleProxySubmitter.createMany({
+        data: ids.flatMap((scheduleId) => proxyIds.map((orgMemberId) => ({ orgId, scheduleId, orgMemberId }))),
+      });
+    }
     const list = await prisma.schedule.findMany({
       where: { id: { in: ids } },
       include: {
@@ -201,7 +213,7 @@ export async function POST(req: Request) {
       targetType: "日程",
       targetId: ids[0] ?? "",
       targetLabel: title.trim(),
-      detail: briefDetail({ created: ids.length, target: orgMemberId ? "user" : "group", orgMemberId, groupId, title: title.trim(), expireTime: expire?.toISOString() ?? null }),
+      detail: briefDetail({ created: ids.length, target: orgMemberId ? "user" : "group", orgMemberId, groupId, title: title.trim(), expireTime: expire?.toISOString() ?? null, proxyCount: proxyIds.length || null }),
     });
 
     // 邮件通知：新日程指派（绑定账号且订阅开启的成员）

@@ -15,6 +15,7 @@ const scheduleInclude = {
   workTemplate: { select: { id: true, name: true } },
   pointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
   failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
+  proxySubmitters: { include: { orgMember: { select: { name: true } } } },
 } satisfies Prisma.ScheduleInclude;
 
 /** 管理者（owner/superadmin 或持日程读权限的 RBAC 用户）OR 日程目标成员（已绑定账号）可查看详情 */
@@ -64,7 +65,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         },
       },
     });
-    return ok(full);
+    if (!full) return fail("日程不存在", 404);
+    // 拍平代打卡授权（嵌套 orgMember → name）
+    const { proxySubmitters, ...rest } = full;
+    return ok({
+      ...rest,
+      proxySubmitters: proxySubmitters.map((p) => ({ id: p.id, orgMemberId: p.orgMemberId, name: p.orgMember.name })),
+    });
   } catch (e) {
     return handleError(e, "org/manage/schedule/[id]");
   }
@@ -85,6 +92,8 @@ const patchSchema = z.object({
   expireTime: z.string().nullable().optional(),
   /** 批次 id（管理端追加成员时为单条日程补批次；null = 清除批次） */
   batchId: z.string().trim().max(64).nullable().optional(),
+  /** 代打卡授权全量覆盖（undefined = 不变；[] = 清空） */
+  proxyMemberIds: z.array(z.string()).optional(),
 });
 
 /**
@@ -209,6 +218,20 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           operatorName: auth.user.name,
         },
       });
+      // 代打卡授权全量覆盖（undefined = 不变；[] = 清空）；需为本组织启用中成员
+      if (data.proxyMemberIds !== undefined) {
+        const proxyIds = [...new Set(data.proxyMemberIds)];
+        if (proxyIds.length) {
+          const proxyCnt = await tx.orgMember.count({ where: { id: { in: proxyIds }, orgId: schedule.orgId, active: true } });
+          if (proxyCnt !== proxyIds.length) throw new BizError("部分代打卡人不存在或已归档", 400);
+        }
+        await tx.scheduleProxySubmitter.deleteMany({ where: { scheduleId: id } });
+        if (proxyIds.length) {
+          await tx.scheduleProxySubmitter.createMany({
+            data: proxyIds.map((orgMemberId) => ({ orgId: schedule.orgId, scheduleId: id, orgMemberId })),
+          });
+        }
+      }
       return row;
     });
     await recordAudit({

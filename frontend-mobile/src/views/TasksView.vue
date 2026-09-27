@@ -6,6 +6,7 @@ import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type ScheduledTask, type ScheduledTaskRun, type TimeSlot, type PointTemplate, type WorkTemplate, type TaskTargetInput } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
+import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -150,11 +151,14 @@ const form = ref({
   /** 发分任务实际分（空 = 模板默认分） */
   point: undefined as number | undefined,
   expireHours: undefined as number | undefined,
+  /** 代打卡人（schedule 动作：触发生成的日程统一写入的授权） */
+  proxyPool: [] as { id: string; name: string }[],
 });
+const showProxyPick = ref(false);
 
 function openCreate() {
   editingTask.value = null;
-  form.value = { name: "", triggerType: "daily", runTime: "08:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "", actionType: "schedule", backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org", pool: [], title: "", content: "", slotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", point: undefined, expireHours: undefined };
+  form.value = { name: "", triggerType: "daily", runTime: "08:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "", actionType: "schedule", backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org", pool: [], title: "", content: "", slotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", point: undefined, expireHours: undefined, proxyPool: [] };
   showForm.value = true;
 }
 
@@ -186,6 +190,7 @@ function openEdit(t: ScheduledTask) {
     failPointTemplateId: t.failPointTemplateId ?? "",
     point: t.point ?? undefined,
     expireHours: t.expireHours ?? undefined,
+    proxyPool: (t.proxySubmitters ?? []).map((p) => ({ id: p.id, name: p.name })),
   };
   showForm.value = true;
 }
@@ -254,6 +259,8 @@ function buildPayload() {
       content: f.content.trim() || null,
       timeSlotIds: f.slotIds,
       expireHours: f.expireHours ?? null,
+      // 始终传（空数组 = 清空），避免编辑时删光授权不生效
+      proxyMemberIds: f.proxyPool.map((p) => p.id),
     }),
     workTemplateId: f.workTemplateId || null,
     pointTemplateId: f.pointTemplateId || null,
@@ -449,6 +456,7 @@ onMounted(async () => {
             <template v-else>
               <div v-if="t.actionType === 'point'" class="t-meta">发放：{{ tplName(t.pointTemplateId) || "按目标覆盖模板" }}{{ t.point != null ? ` · 实际 ${t.point} 分` : " · 模板默认分" }}</div>
               <div class="t-meta">目标：{{ targetDesc(t) }}</div>
+              <div v-if="t.proxySubmitters?.length" class="t-meta">代打卡：{{ t.proxySubmitters.map((p) => p.name).join("、") }}</div>
             </template>
             <div v-if="t.nextRunAt && t.active" class="t-next">下次执行：{{ new Date(t.nextRunAt).toLocaleString() }}</div>
           </div>
@@ -541,6 +549,12 @@ onMounted(async () => {
           <van-cell-group inset>
             <van-field v-model.number="form.expireHours" label="过期(小时)" type="digit" placeholder="选填，超时未完成标记过期" />
           </van-cell-group>
+          <div class="form-sec proxy-sec">
+            代打卡人（可选）
+            <span class="sec-action" @click="showProxyPick = true">{{ form.proxyPool.length ? "编辑" : "添加" }}</span>
+          </div>
+          <div v-if="form.proxyPool.length" class="proxy-names">{{ form.proxyPool.map((p) => p.name).join("、") }}</div>
+          <div class="form-hint">任务触发生成的日程，被授权成员可代任意目标成员提交打卡申请</div>
         </template>
 
         <template v-if="form.actionType !== 'backup'">
@@ -564,6 +578,12 @@ onMounted(async () => {
         <van-button block round @click="showForm = false">取消</van-button>
         <van-button block round type="primary" :loading="saving" @click="saveForm">保存</van-button>
       </div>
+    </van-popup>
+
+    <!-- 代打卡人选择（MemberMultiPicker 轻量复用，即点即选） -->
+    <van-popup :show="showProxyPick" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showProxyPick = false)">
+      <div class="popup-title">选择代打卡人（{{ form.proxyPool.length }} 人已选）</div>
+      <MemberMultiPicker v-if="ctx.orgId" v-model="form.proxyPool" :org-id="ctx.orgId" />
     </van-popup>
 
     <!-- 执行记录 -->
@@ -647,6 +667,9 @@ onMounted(async () => {
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .form-scroll { overflow-y: auto; max-height: calc(94vh - 110px); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.proxy-sec { display: flex; align-items: center; gap: 8px; }
+.sec-action { margin-left: auto; font-size: 13px; font-weight: 400; color: #1989fa; padding: 2px 6px; }
+.proxy-names { font-size: 13px; color: #323233; padding: 2px 18px; }
 .form-hint { font-size: 12px; color: #969799; padding: 6px 18px 0; line-height: 1.5; }
 .pad-h { padding: 0 16px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }

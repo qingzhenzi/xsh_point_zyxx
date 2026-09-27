@@ -20,6 +20,8 @@ const status = ref<"all" | "pending" | "done" | "failed">("all");
 const memberName = ref("");
 const q = ref("");
 const expired = ref<"" | "1">("");
+/** 1 = 查看我被授权代打卡的日程（schedule_proxy_submitter 授权） */
+const proxy = ref<"" | "1">("");
 
 const STATUS: Record<string, { text: string; type: "primary" | "success" | "danger" | "warning" }> = {
   pending: { text: "待处理", type: "warning" },
@@ -42,6 +44,7 @@ async function loadPage(reset = false) {
       status: status.value === "all" ? undefined : status.value,
       q: q.value || undefined,
       ...(expired.value && { expired: "1" }),
+      ...(proxy.value === "1" && { proxy: "1" }),
     });
     memberName.value = data.memberName ?? memberName.value;
     total.value = data.total;
@@ -69,7 +72,11 @@ function onSearch() {
 }
 
 function switchStatus(s: typeof status.value) {
-  if (s === "expired") {
+  if (s === "proxy") {
+    // 我代打卡：列表来源切换（后端 proxy=1）；选中时清过期开关
+    proxy.value = proxy.value === "1" ? "" : "1";
+    if (proxy.value === "1") expired.value = "";
+  } else if (s === "expired") {
     // 已过期是独立开关：再次点击取消；选中时清状态（后端 expired=1 强制仅 pending+过期，status 会被忽略）
     expired.value = expired.value === "1" ? "" : "1";
     if (expired.value === "1") status.value = "all";
@@ -83,7 +90,7 @@ function openDetail(item: Schedule) {
   router.push(`/schedule/${item.id}`);
 }
 
-const emptyText = computed(() => (ctx.org ? "当前组织暂无日程" : "请先在「我的」中选择组织"));
+const emptyText = computed(() => (proxy.value === "1" ? "暂无待代打卡的日程" : ctx.org ? "当前组织暂无日程" : "请先在「我的」中选择组织"));
 
 onMounted(() => loadPage(true));
 </script>
@@ -100,10 +107,11 @@ onMounted(() => loadPage(true));
           ['done', '已完成'],
           ['failed', '失败'],
           ['expired', '已过期'],
+          ['proxy', '我代打卡'],
         ]"
         :key="s[0]"
         size="large"
-        :type="(s[0] === 'expired' ? expired === '1' : status === s[0] && expired !== '1') ? 'primary' : 'default'"
+        :type="(s[0] === 'expired' ? expired === '1' : s[0] === 'proxy' ? proxy === '1' : status === s[0] && expired !== '1' && proxy !== '1') ? 'primary' : 'default'"
         class="chip"
         @click="switchStatus(s[0] as typeof status)"
       >
@@ -131,12 +139,14 @@ onMounted(() => loadPage(true));
           <div class="sch-top">
             <span class="sch-title">{{ item.title }}</span>
             <span class="sch-tags">
+              <van-tag v-if="proxy === '1'" plain type="primary">代打卡</van-tag>
               <van-tag v-if="item.status === 'pending' && item.openRejected" plain type="danger">已驳回可重提</van-tag>
               <van-tag v-else-if="item.status === 'pending' && item.openAwaiting" plain type="warning">审核中</van-tag>
               <van-tag :type="STATUS[item.status]?.type ?? 'default'">{{ STATUS[item.status]?.text ?? item.status }}</van-tag>
             </span>
           </div>
           <div class="sch-meta">
+            <span v-if="proxy === '1' && item.orgMember?.name" class="proxy-owner">为 {{ item.orgMember.name }}</span>
             <span v-if="item.timeSlot">{{ item.timeSlot.name }}</span>
             <span v-if="(item.slots?.length ?? 0) > 1" class="multi-slot">{{ item.slots!.length }} 个时段</span>
             <span v-if="item._count?.changeRequests" class="pending-count">{{ item._count.changeRequests }} 条申请记录</span>
@@ -163,6 +173,10 @@ onMounted(() => loadPage(true));
   padding: 6px 14px;
   border-radius: 14px;
   cursor: pointer;
+}
+.proxy-owner {
+  color: #1989fa;
+  font-weight: 500;
 }
 .sch-card:active {
   background: #f2f3f5;

@@ -5,7 +5,7 @@ import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
-import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude, mergeTaskSlotIds, dedupeTaskTargets } from "@/lib/task";
+import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude, mergeTaskSlotIds, dedupeTaskTargets, attachTaskProxyNames } from "@/lib/task";
 
 /** 定时任务列表（active=false 查归档） */
 export async function GET(req: Request) {
@@ -31,7 +31,7 @@ export async function GET(req: Request) {
         take,
       }),
     ]);
-    return ok({ total, page, pageSize, list });
+    return ok({ total, page, pageSize, list: await attachTaskProxyNames(list) });
   } catch (e) {
     return handleError(e, "org/manage/task");
   }
@@ -96,9 +96,9 @@ export async function POST(req: Request) {
       targetType: "定时任务",
       targetId: task.id,
       targetLabel: task.name,
-      detail: briefDetail({ triggerType: task.triggerType, actionType: task.actionType, targetType: task.targetType, title: task.title, orgId: data.orgId }),
+      detail: briefDetail({ triggerType: task.triggerType, actionType: task.actionType, targetType: task.targetType, title: task.title, orgId: data.orgId, proxyCount: task.proxyMemberIds?.length || null }),
     });
-    return ok(task, 201);
+    return ok((await attachTaskProxyNames([task]))[0], 201);
   } catch (e) {
     return handleError(e, "org/manage/task");
   }

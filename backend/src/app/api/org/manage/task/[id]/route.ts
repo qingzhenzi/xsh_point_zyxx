@@ -4,7 +4,7 @@ import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
-import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude, mergeTaskSlotIds, dedupeTaskTargets } from "@/lib/task";
+import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude, mergeTaskSlotIds, dedupeTaskTargets, attachTaskProxyNames } from "@/lib/task";
 
 /** 任务详情 */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -16,7 +16,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (!task) return fail("任务不存在", 404);
     if (!task.orgId) return fail("系统级任务请在「系统设置 → 系统任务」中管理", 403);
     if (!(await canReadOrg(auth.user, task.orgId, ["org.task.manage"]))) return fail("无权查看该任务", 403);
-    return ok(task);
+    return ok((await attachTaskProxyNames([task]))[0]);
   } catch (e) {
     return handleError(e, "org/manage/task/[id]");
   }
@@ -114,7 +114,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       targetLabel: updated.name,
       detail: briefDetail({ ...(data as Record<string, unknown>) }),
     });
-    return ok(full);
+    return ok((await attachTaskProxyNames([full]))[0]);
   } catch (e) {
     return handleError(e, "org/manage/task/[id]");
   }

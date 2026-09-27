@@ -22,6 +22,7 @@ import {
 import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 import { fmtDateTime } from "@app/utils/datetime";
 import { useOrgCtx } from "@app/stores/orgctx";
+import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -330,6 +331,38 @@ async function doProxySubmit() {
   }
 }
 
+/* ---------- 代打卡人设置（日程级授权：被授权成员可在成员端“我代打卡”代提交，无需管理权限） ---------- */
+const showProxySet = ref(false);
+const proxySaving = ref(false);
+const proxyPicked = ref<{ id: string; name: string }[]>([]);
+const proxyPreset = ref<{ id: string; name: string }[]>([]);
+const canManageSchedule = computed(() => ctx.perm("org.schedule.manage"));
+const proxyNames = computed(() => (detail.value?.proxySubmitters ?? []).map((p) => p.name).join("、"));
+
+async function openProxySet() {
+  if (!detail.value) return;
+  // 预置当前授权成员，避免搜索分页丢项
+  proxyPreset.value = (detail.value.proxySubmitters ?? []).map((p) => ({ id: p.orgMemberId, name: p.name }));
+  proxyPicked.value = [...proxyPreset.value];
+  showProxySet.value = true;
+}
+async function saveProxySet() {
+  const s = detail.value;
+  if (!s) return;
+  proxySaving.value = true;
+  try {
+    await orgApi.schedule.update(s.id, { proxyMemberIds: proxyPicked.value.map((p) => p.id) });
+    navigator.vibrate?.(20);
+    showToast({ type: "success", message: "代打卡人已更新" });
+    showProxySet.value = false;
+    await load();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    proxySaving.value = false;
+  }
+}
+
 /* ---------- 归档 / 恢复 ---------- */
 const showArchive = ref(false);
 const archiveReason = ref("");
@@ -412,6 +445,11 @@ async function doRestore() {
           <div class="meta-item">
             <van-icon name="delete-o" />
             失败触发：{{ detail.failPointTemplate ? `${detail.failPointTemplate.name}（${detail.failPointTemplate.point}分）` : "未配置" }}
+          </div>
+          <div class="meta-item proxy-row">
+            <van-icon name="friends-o" />
+            <span class="proxy-names">代打卡人：{{ proxyNames || "未设置（成员需另行授权才能代提交）" }}</span>
+            <van-icon v-if="canManageSchedule && isActive" name="edit" class="proxy-edit" @click="openProxySet" />
           </div>
           <div v-if="!detail.active" class="meta-item">
             <van-icon name="info-o" /> 归档原因：{{ detail.archiveReason || "—" }}
@@ -696,6 +734,19 @@ async function doRestore() {
       </div>
     </van-popup>
 
+    <!-- 代打卡人设置弹层 -->
+    <van-popup :show="showProxySet" position="bottom" round :style="{ maxHeight: '85vh' }" @update:show="(v: boolean) => !v && (showProxySet = false)">
+      <div class="popup-title">代打卡人设置</div>
+      <div class="form-scroll">
+        <div class="form-hint">被授权的成员可在其「日程 → 我代打卡」中代该日程成员提交申请（无需管理权限）；每次代提交都会记录提交人并写入独立审计</div>
+        <MemberMultiPicker v-if="ctx.orgId" v-model="proxyPicked" :org-id="ctx.orgId" :preset="proxyPreset" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showProxySet = false">取消</van-button>
+        <van-button block round type="primary" :loading="proxySaving" @click="saveProxySet">保存（已选 {{ proxyPicked.length }} 人）</van-button>
+      </div>
+    </van-popup>
+
     <!-- 归档原因弹层 -->
     <van-popup :show="showArchive" position="bottom" round @update:show="(v: boolean) => !v && (showArchive = false)">
       <div class="popup-title">归档日程</div>
@@ -720,6 +771,9 @@ async function doRestore() {
 .meta-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .meta-item { font-size: 13px; color: #646566; display: flex; align-items: center; gap: 5px; }
 .meta-item.expire { color: #ee0a24; }
+.proxy-row { align-items: flex-start; }
+.proxy-names { flex: 1; min-width: 0; }
+.proxy-edit { color: #1989fa; flex-shrink: 0; padding: 0 2px; }
 .card-title { font-size: 13px; font-weight: 600; color: #646566; margin-bottom: 10px; }
 .slot-row { display: flex; align-items: center; gap: 6px; padding: 6px 0; font-size: 14px; color: #323233; }
 .slot-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
