@@ -122,7 +122,7 @@ export interface SystemSettingItem {
   label: string;
   type: "string" | "password" | "number" | "bool" | "info" | "orglist" | "timezone";
   description: string;
-  group: "mail" | "site" | "security";
+  group: "mail" | "site" | "security" | "monitor";
   value: string;
   hasValue: boolean;
   source: "db" | "env" | "unset";
@@ -1617,7 +1617,10 @@ export const systemApi = {
     request<{ queued: number }>({ method: "POST", url: "/system/mailtarget/test", data: { scope, ...(orgId ? { orgId } : {}) } }),
   // ---- 调度器健康（看门狗心跳，仅超管） ----
   schedulerStatus: () =>
-    request<{ beatAt: string | null; stale: boolean; staleMs: number }>({ method: "GET", url: "/system/scheduler" }),
+    request<{ beatAt: string | null; stale: boolean; staleMs: number; load: LoadSnapshot | null }>({
+      method: "GET",
+      url: "/system/scheduler",
+    }),
   // ---- 系统级定时任务（仅超管，仅 backup 动作） ----
   taskList: (params?: { page?: number; pageSize?: number; active?: string }) =>
     request<Paged<ScheduledTask>>({ method: "GET", url: "/system/task", params }),
@@ -1630,6 +1633,16 @@ export const systemApi = {
   taskRuns: (id: string, params?: { page?: number; pageSize?: number; active?: string }) =>
     request<Paged<ScheduledTaskRun>>({ method: "GET", url: `/system/task/${id}/runs`, params }),
 };
+
+export interface LoadSnapshot {
+  env: { inContainer: boolean; ctCpuCores: number | null; ctMemLimitMB: number | null; cgroupV2: boolean };
+  sampledAt: string;
+  host: { cpuPct: number | null; memPct: number; totalMemMB: number };
+  container: { cpuPct: number | null; memPct: number | null } | null;
+  diskPct: number | null;
+  diskPath: string;
+  ioMbps: number | null;
+}
 
 // ===== 通知订阅（登录用户） =====
 export interface NotifyPref {

@@ -252,7 +252,7 @@ function taskFailureMailText(name: string, scopeText: string, error: string): st
  * 告警邮件统一出口：入队到订阅了 alert 类别的收件目标（系统级 + 组织级）。
  * 没有任何订阅者时兜底发超管邮箱（超管必然要看到系统级异常）；仍无人可发则只落审计 + 控制台。
  */
-async function sendAlertMail(
+export async function sendAlertMail(
   subject: string,
   text: string,
   orgId: string | null,

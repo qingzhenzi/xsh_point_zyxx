@@ -2,7 +2,7 @@
 import { onMounted, reactive, ref } from "vue";
 import { CaretRight, Document, Plus, Refresh } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { orgApi, systemApi, type ScheduledTask, type ScheduledTaskRun } from "@/api";
+import { orgApi, systemApi, type ScheduledTask, type ScheduledTaskRun, type LoadSnapshot } from "@/api";
 
 /**
  * 系统级定时任务（仅超管）：动作为「邮件备份导出」，定时把全站/指定范围数据打包发往投递邮箱。
@@ -275,13 +275,35 @@ onMounted(async () => {
 });
 
 /* ---------- 调度器健康（看门狗心跳） ---------- */
-const scheduler = ref<{ beatAt: string | null; stale: boolean; staleMs: number } | null>(null);
+const scheduler = ref<{ beatAt: string | null; stale: boolean; staleMs: number; load: LoadSnapshot | null } | null>(null);
 async function loadScheduler() {
   try {
     scheduler.value = await systemApi.schedulerStatus();
   } catch {
     scheduler.value = null; // 无权（非超管）或接口异常时不展示状态条
   }
+}
+
+/** 负载快照摘要（容器部署时主机与容器分列） */
+function loadText(load: LoadSnapshot | null): string {
+  if (!load) return "";
+  const parts: string[] = [];
+  const env = load.env;
+  parts.push(
+    env.inContainer
+      ? `部署环境：容器${env.ctCpuCores ? ` · CPU 配额 ${env.ctCpuCores} 核` : " · 未检测到 CPU 限额"}${env.ctMemLimitMB ? ` · 内存限额 ${env.ctMemLimitMB} MB` : " · 未检测到内存限额"}`
+      : "部署环境：主机（非容器）"
+  );
+  const h = load.host;
+  parts.push(`主机 CPU ${h.cpuPct == null ? "-" : h.cpuPct.toFixed(1)}% · 内存 ${h.memPct}%（共 ${h.totalMemMB} MB）· 磁盘 ${load.diskPct == null ? "-" : load.diskPct + "%"}${load.ioMbps == null ? "" : ` · IO ${load.ioMbps} MB/s`}`);
+  if (load.container) {
+    const c = load.container;
+    const seg: string[] = [];
+    if (c.cpuPct != null) seg.push(`CPU ${c.cpuPct.toFixed(1)}%（配额 ${load.env.ctCpuCores} 核）`);
+    if (c.memPct != null) seg.push(`内存 ${c.memPct}%（限额 ${load.env.ctMemLimitMB} MB）`);
+    if (seg.length) parts.push(`容器：${seg.join(" · ")}`);
+  }
+  return parts.join("\n");
 }
 
 function fmtDateTime(v: string): string {
@@ -301,6 +323,7 @@ function fmtDateTime(v: string): string {
           ? `调度器可能停摆：超过 ${Math.round(scheduler.staleMs / 60000)} 分钟没有心跳（最后心跳：${scheduler.beatAt ? fmtDateTime(scheduler.beatAt) : '无记录'}），定时任务不会触发，请检查服务进程 / 容器是否存活`
           : `调度器运行中（每 30s 巡检）· 最后心跳：${fmtDateTime(scheduler.beatAt!)}`
       "
+      :description="scheduler.load ? loadText(scheduler.load) : undefined"
       style="margin-bottom: 14px"
     />
     <el-alert

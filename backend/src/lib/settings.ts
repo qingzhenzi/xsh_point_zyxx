@@ -16,7 +16,7 @@ export interface SettingDef {
   label: string;
   type: SettingType;
   description: string;
-  group: "mail" | "site" | "security" | "notify" | "report";
+  group: "mail" | "site" | "security" | "notify" | "report" | "monitor";
   env?: string; // 环境变量兜底键名
   options?: string[]; // 枚举可选值（string 类型专属）：配置后仅允许取列表内值，前端渲染为选择器
 }
@@ -43,6 +43,16 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: "audit_ip_mask_org", label: "组织端审计 IP 打码", type: "bool", description: "开启后组织管理端看到的操作 IP 部分隐藏", group: "security" },
   { key: "notify_enabled", label: "邮件通知总开关", type: "bool", description: "关闭后队列暂停投递（新邮件仍会入队），用户订阅同时失效", group: "notify" },
   { key: "reconcile_enabled", label: "每日自动对账", type: "bool", description: "开启后系统看门狗每天按定时任务时区 03:00 后核对全部组织「积分余额 ≡ 流水合计」，发现偏差向订阅「告警」类别的邮箱发邮件并落审计；只告警不自动改数，确认原因后用「重算余额」修复", group: "site" },
+  { key: "load_monitor_enabled", label: "服务器负载监控", type: "bool", description: "开启后系统按采样间隔采集负载并告警：容器部署时同时监控「主机」与「容器」（按 cgroup 配额各自判定，各自独立告警），裸机直接监控主机；磁盘为应用所在文件系统（容器与主机同一份）；IO 吞吐容器内取 cgroup 数据、裸机取进程 IO（仅 Linux，Windows 自动禁用）。告警发往订阅「异常告警」的邮箱（无订阅者时超管兑底），每类 24 小时节流一次", group: "monitor" },
+  { key: "load_sample_interval_sec", label: "负载采样间隔（秒）", type: "number", description: "负载采集频率，默认 5 秒；持续时长按此间隔换算为连续超标次数", group: "monitor" },
+  { key: "load_cpu_threshold", label: "CPU 告警阈值（%）", type: "number", description: "使用率超过该值即计入超标（主机整机与容器各自判定，共用此阈值），默认 90", group: "monitor" },
+  { key: "load_cpu_duration_sec", label: "CPU 持续时长（秒）", type: "number", description: "CPU 连续超标达到该时长才告警，默认 60 秒；回落后重新计数", group: "monitor" },
+  { key: "load_mem_threshold", label: "内存告警阈值（%）", type: "number", description: "主机内存使用率与容器内存使用率（相对 cgroup 限额）超过该值即计入，默认 90", group: "monitor" },
+  { key: "load_mem_duration_sec", label: "内存持续时长（秒）", type: "number", description: "内存连续超标达到该时长才告警，默认 60 秒", group: "monitor" },
+  { key: "load_disk_threshold", label: "磁盘告警阈值（%）", type: "number", description: "应用所在文件系统使用率超过该值即计入，默认 90", group: "monitor" },
+  { key: "load_disk_duration_sec", label: "磁盘持续时长（秒）", type: "number", description: "磁盘连续超标达到该时长才告警，默认 300 秒（磁盘使用率变化慢，无需过短）", group: "monitor" },
+  { key: "load_io_threshold_mbps", label: "IO 告警阈值（MB/s）", type: "number", description: "磁盘读写吞吐超过该值即计入，默认 50 MB/s；容器内为容器总 IO，裸机为进程 IO", group: "monitor" },
+  { key: "load_io_duration_sec", label: "IO 持续时长（秒）", type: "number", description: "IO 连续超标达到该时长才告警，默认 60 秒", group: "monitor" },
   { key: "notify_batch_size", label: "每轮投递上限", type: "number", description: "调度器每轮最多发送的邮件数（1-500，默认 10）", group: "notify" },
   { key: "notify_interval_sec", label: "调度间隔（秒）", type: "number", description: "队列扫描间隔，改动后下一轮生效（10-3600，默认 60）", group: "notify" },
   { key: "notify_retry_max", label: "最大重试次数", type: "number", description: "发送失败后重试上限，超过进入死信（0-10，默认 3）", group: "notify" },
@@ -78,6 +88,15 @@ const NUM_RANGES: Record<string, [number, number]> = {
   report_digest_interval_min: [5, 1440],
   report_digest_max_rows: [10, 1000],
   backup_attachment_max_mb: [1, 25],
+  load_sample_interval_sec: [1, 60],
+  load_cpu_threshold: [1, 100],
+  load_cpu_duration_sec: [10, 3600],
+  load_mem_threshold: [1, 100],
+  load_mem_duration_sec: [10, 3600],
+  load_disk_threshold: [1, 100],
+  load_disk_duration_sec: [10, 3600],
+  load_io_threshold_mbps: [1, 2000],
+  load_io_duration_sec: [10, 3600],
 };
 
 /** 读取单个设置：数据库 → 环境变量 → 空 */export async function getSetting(key: string): Promise<string> {

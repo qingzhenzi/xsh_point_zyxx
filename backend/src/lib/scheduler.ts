@@ -8,6 +8,7 @@ import { deleteStoredFile } from "./storage";
 import { addWallDays, daysInMonthWall, wallDayOfWeek, zonedParts, zonedWallTimeToUtc } from "./tz";
 import { getTaskTimezone } from "./settings";
 import { touchSchedulerBeat, maybeRunDailyReconciliation, alertTaskFailureIfNeeded } from "./watchdog";
+import { startLoadMonitor } from "./loadmon";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
 const TICK_INTERVAL = 30_000;
@@ -380,6 +381,7 @@ export function startScheduler() {
   if (g.__scheduleSchedulerStarted) return;
   if (process.env.NEXT_PHASE === "phase-production-build") return;
   g.__scheduleSchedulerStarted = true;
+  startLoadMonitor();
   console.log("[scheduler] 日程定时任务调度器已启动（每 30s 巡检）");
   // 启动 2s 后先补跑一轮错过的触发，并立即建立心跳 / 尝试当日对账
   setTimeout(() => {

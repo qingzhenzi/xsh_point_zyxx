@@ -1,6 +1,7 @@
 import { requireAccess } from "@/lib/auth";
 import { ok, fail, handleError } from "@/lib/response";
 import { getSchedulerHealth } from "@/lib/watchdog";
+import { getLoadSnapshot } from "@/lib/loadmon";
 
 /**
  * 调度器健康状态（看门狗心跳）：管理端展示「运行中 / 停摆」。
@@ -16,6 +17,7 @@ export async function GET(req: Request) {
       beatAt: health.beatAt,
       stale: health.stale,
       staleMs: health.staleMs,
+      load: getLoadSnapshot(),
     });
   } catch (e) {
     return handleError(e, "system/scheduler");

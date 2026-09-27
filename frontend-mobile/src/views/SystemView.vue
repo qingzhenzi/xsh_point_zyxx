@@ -3,7 +3,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp, type MailTarget, type ScheduledTask, type ScheduledTaskRun } from "@/api";
+import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp, type MailTarget, type ScheduledTask, type ScheduledTaskRun, type LoadSnapshot } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { fmtDateTime } from "@app/utils/datetime";
 import PermEditor from "@app/components/PermEditor.vue";
@@ -565,13 +565,34 @@ function stActionText(t: ScheduledTask) {
   return `${ST_SCOPE[t.backupScope ?? "all"]}${org ? `·${org}` : ""} → ${ST_FMT[t.backupFormat ?? "xlsx"]}`;
 }
 /* ---------- 调度器健康（看门狗心跳） ---------- */
-const stScheduler = ref<{ beatAt: string | null; stale: boolean; staleMs: number } | null>(null);
+const stScheduler = ref<{ beatAt: string | null; stale: boolean; staleMs: number; load: LoadSnapshot | null } | null>(null);
 async function loadStScheduler() {
   try {
     stScheduler.value = await systemApi.schedulerStatus();
   } catch {
     stScheduler.value = null; // 接口异常时不展示状态条
   }
+}
+
+/** 负载快照摘要（容器部署时主机与容器分列） */
+function loadText(load: LoadSnapshot): string {
+  const parts: string[] = [];
+  const env = load.env;
+  parts.push(
+    env.inContainer
+      ? `部署环境：容器${env.ctCpuCores ? ` · CPU 配额 ${env.ctCpuCores} 核` : " · 未检测到 CPU 限额"}${env.ctMemLimitMB ? ` · 内存限额 ${env.ctMemLimitMB} MB` : " · 未检测到内存限额"}`
+      : "部署环境：主机（非容器）"
+  );
+  const h = load.host;
+  parts.push(`主机 CPU ${h.cpuPct == null ? "-" : h.cpuPct.toFixed(1)}% · 内存 ${h.memPct}% · 磁盘 ${load.diskPct == null ? "-" : load.diskPct + "%"}${load.ioMbps == null ? "" : ` · IO ${load.ioMbps} MB/s`}`);
+  if (load.container) {
+    const c = load.container;
+    const seg: string[] = [];
+    if (c.cpuPct != null) seg.push(`CPU ${c.cpuPct.toFixed(1)}%（配额 ${load.env.ctCpuCores} 核）`);
+    if (c.memPct != null) seg.push(`内存 ${c.memPct}%（限额 ${load.env.ctMemLimitMB} MB）`);
+    if (seg.length) parts.push(`容器：${seg.join(" · ")}`);
+  }
+  return parts.join("；");
 }
 
 async function loadSysTasks(reset = true) {
@@ -736,7 +757,7 @@ interface SettingItem {
   label: string;
   type: "string" | "password" | "number" | "bool" | "info" | "timezone";
   description: string;
-  group: "mail" | "site" | "security" | "notify";
+  group: "mail" | "site" | "security" | "notify" | "monitor";
   value: string;
   hasValue: boolean;
   source: "db" | "env" | "unset";
@@ -747,7 +768,7 @@ const settingItems = ref<SettingItem[]>([]);
 const settingForm = ref<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
-const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "邮件通知", report: "变动报告 / 备份" };
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "邮件通知", report: "变动报告 / 备份", monitor: "服务器负载" };
 async function loadSettings() {
   try {
     const d = await systemApi.getSettings();
@@ -1125,6 +1146,9 @@ onMounted(() => {
             {{ stScheduler.stale
               ? `超过 ${Math.round(stScheduler.staleMs / 60000)} 分钟无心跳，任务不会触发，请检查服务进程是否存活`
               : `每 30s 巡检 · 最后心跳：${fmtDateTime(stScheduler.beatAt!)}` }}
+          </div>
+          <div v-if="stScheduler.load" class="mq-meta">
+            {{ loadText(stScheduler.load) }}
           </div>
         </div>
         <div class="ex-chips" style="padding: 8px 16px 0">

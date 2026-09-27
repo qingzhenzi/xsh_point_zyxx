@@ -191,7 +191,7 @@ const settingForm = reactive<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
 const testMailSending = ref(false);
-const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "通知队列", report: "变动报告 / 备份" };
+const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "通知队列", report: "变动报告 / 备份", monitor: "服务器负载" };
 
 async function loadSettings() {
   const d = await systemApi.getSettings();
