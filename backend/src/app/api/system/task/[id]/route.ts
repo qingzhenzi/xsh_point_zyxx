@@ -3,6 +3,7 @@ import { requireAccess } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
+import { getTaskTimezone } from "@/lib/settings";
 import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude } from "@/lib/task";
 
 /** 系统级任务详情 */
@@ -32,6 +33,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const body = (await req.json().catch(() => null)) ?? {};
     const parsed = taskSchema.safeParse({ ...body, orgId: null });
+    const taskTz = await getTaskTimezone();
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const data = parsed.data;
     if (data.actionType !== "backup") return fail("系统级任务仅支持「邮件备份」动作", 400);
@@ -53,7 +55,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
             month: data.month,
             onceAt: data.onceAt ? new Date(data.onceAt) : null,
           },
-          new Date()
+          new Date(),
+          taskTz
         ),
       },
     });

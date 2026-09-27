@@ -5,6 +5,7 @@ import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
+import { getTaskTimezone } from "@/lib/settings";
 import { taskInclude } from "@/lib/task";
 
 const archiveSchema = z.object({
@@ -26,12 +27,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (!task) return fail("任务不存在", 404);
     if (!task.orgId) return fail("系统级任务请在「系统设置 → 系统任务」中管理", 403);
     const wr = await canWriteOrg(auth.user, task.orgId, "org.task.manage");
+    const taskTz = await getTaskTimezone();
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
     if (!active && !archiveReason) return fail("归档必须填写归档原因", 400);
 
     // once 任务 onceAt 已过则不再触发；恢复只重算周期任务的下次触发
     const nextRunAt =
-      active && task.triggerType !== "once" ? computeNextRun(task, new Date()) : task.nextRunAt;
+      active && task.triggerType !== "once" ? computeNextRun(task, new Date(), taskTz) : task.nextRunAt;
     const updated = await prisma.scheduledTask.update({
       where: { id },
       data: { active, ...(active ? { archiveReason: null } : { archiveReason: archiveReason! }), nextRunAt },

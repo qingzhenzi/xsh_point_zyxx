@@ -5,6 +5,8 @@ import { recordAudit, SYSTEM_OPERATOR } from "./audit";
 import { executeBackup } from "./backup";
 import { dispatchReportDigest } from "./report";
 import { deleteStoredFile } from "./storage";
+import { addWallDays, daysInMonthWall, wallDayOfWeek, zonedParts, zonedWallTimeToUtc } from "./tz";
+import { getTaskTimezone } from "./settings";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
 const TICK_INTERVAL = 30_000;
@@ -31,20 +33,15 @@ function at(hm: { h: number; m: number }, y: number, m: number, d: number): Date
   return new Date(y, m - 1, d, hm.h, hm.m, 0, 0);
 }
 
-function daysInMonth(y: number, m: number): number {
-  return new Date(y, m, 0).getDate();
-}
-
-/** 下一天 00:00 */
-function nextDayStart(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
-}
-
 /**
  * 计算任务在 from 之后（不含 from 时刻本身，容差 1s）的下一次触发时间。
- * 服务器本地时区；monthly/yearly 的日期超出当月天数时取当月最后一天。
+ * monthly/yearly 的日期超出当月天数时取当月最后一天。
+ *
+ * 时区语义：传入 tz（系统设置的任务时区）时，配置的执行时间按该时区的「墙上时间」解释
+ * （如 Asia/Shanghai 的 00:00 = 北京时间零点，对应用户时区的 0 点）；
+ * 不传或为空 = 跟随服务器系统时区（历史行为，保持向后兼容）。
  */
-export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null {
+export function computeNextRun(task: TaskTriggerConfig, from: Date, tz?: string | null): Date | null {
   const tolerance = from.getTime() - 1000;
   // 条件任务（member_created）：由“新成员加入”事件触发，不走时间调度
   if (task.triggerType === "member_created") return null;
@@ -54,9 +51,20 @@ export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null
   const hm = parseHM(task.runTime);
   if (!hm) return null;
 
+  // 起始「墙上日历」字段：tz 模式取时区下的墙上时间；本地模式取服务器本地字段
+  const base = tz
+    ? zonedParts(from, tz)
+    : { y: from.getFullYear(), mo: from.getMonth() + 1, d: from.getDate() };
+  // 墙上日期 → 具体时刻：tz 模式转 UTC；本地模式直接本地构造
+  const mk = (y: number, mo: number, d: number): Date =>
+    tz ? zonedWallTimeToUtc(tz, y, mo, d, hm.h, hm.m) : at(hm, y, mo, d);
+
   if (task.triggerType === "daily") {
-    let candidate = at(hm, from.getFullYear(), from.getMonth() + 1, from.getDate());
-    if (candidate.getTime() <= tolerance) candidate = at(hm, from.getFullYear(), from.getMonth() + 1, from.getDate() + 1);
+    let candidate = mk(base.y, base.mo, base.d);
+    if (candidate.getTime() <= tolerance) {
+      const n = addWallDays(base.y, base.mo, base.d, 1);
+      candidate = mk(n.y, n.mo, n.d);
+    }
     return candidate;
   }
 
@@ -64,9 +72,9 @@ export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null
     const weekday = task.weekday;
     if (weekday == null || weekday < 0 || weekday > 6) return null;
     for (let i = 0; i <= 7; i++) {
-      const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
-      if (d.getDay() !== weekday) continue;
-      const candidate = at(hm, d.getFullYear(), d.getMonth() + 1, d.getDate());
+      const w = addWallDays(base.y, base.mo, base.d, i);
+      if (wallDayOfWeek(w.y, w.mo, w.d) !== weekday) continue;
+      const candidate = mk(w.y, w.mo, w.d);
       if (candidate.getTime() > tolerance) return candidate;
     }
     return null;
@@ -75,8 +83,8 @@ export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null
   if (task.triggerType === "monthly" || task.triggerType === "yearly") {
     const day = task.dayOfMonth;
     if (day == null || day < 1 || day > 31) return null;
-    let y = from.getFullYear();
-    let m = from.getMonth() + 1;
+    let y = base.y;
+    let m = base.mo;
     for (let i = 0; i < 13; i++) {
       if (task.triggerType === "yearly") {
         if (task.month == null || task.month < 1 || task.month > 12) return null;
@@ -86,8 +94,8 @@ export function computeNextRun(task: TaskTriggerConfig, from: Date): Date | null
           continue;
         }
       }
-      const d = Math.min(day, daysInMonth(y, m));
-      const candidate = at(hm, y, m, d);
+      const d = Math.min(day, daysInMonthWall(y, m));
+      const candidate = mk(y, m, d);
       if (candidate.getTime() > tolerance) return candidate;
       m++;
       if (m > 12) { m = 1; y++; }
@@ -250,9 +258,10 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
   });
   if (due.length) console.log(`[scheduler] 到期任务 ${due.length} 个`);
   let ran = 0;
+  const taskTz = await getTaskTimezone();
   for (const task of due) {
     const scheduledAt = task.nextRunAt as Date;
-    const next = computeNextRun(task, new Date(Math.max(now.getTime(), scheduledAt.getTime() + 1000)));
+    const next = computeNextRun(task, new Date(Math.max(now.getTime(), scheduledAt.getTime() + 1000)), taskTz);
     const claimed = await prisma.scheduledTask.updateMany({
       where: { id: task.id, nextRunAt: scheduledAt },
       data: { nextRunAt: next },
@@ -295,7 +304,7 @@ export async function runTaskNow(taskId: string, operator?: { id?: string | null
   if (task.triggerType === "member_created") throw new Error("条件任务由新成员加入事件自动触发，无固定目标，不可手动执行");
   const now = new Date();
   const { result, detail } = await executeTask({ ...task, slotIds: task.slots.map((s) => s.timeSlotId) }, now, operator);
-  const next = computeNextRun(task, new Date(now.getTime() + 1000));
+  const next = computeNextRun(task, new Date(now.getTime() + 1000), await getTaskTimezone());
   const [run] = await prisma.$transaction([
     prisma.scheduledTaskRun.create({
       data: {

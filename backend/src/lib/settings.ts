@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { isValidTimezone } from "@/lib/tz";
 
 /**
  * 系统设置服务：设置项存 Config 表（KV），未配置时回退环境变量。
@@ -8,7 +9,7 @@ import { prisma } from "@/lib/prisma";
  * SESSION_SECRET / UPLOAD_DIR 属部署级环境变量，不支持在线修改（只读展示）。
  */
 
-export type SettingType = "string" | "password" | "number" | "bool" | "info" | "orglist";
+export type SettingType = "string" | "password" | "number" | "bool" | "info" | "orglist" | "timezone";
 
 export interface SettingDef {
   key: string;
@@ -28,6 +29,7 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: "smtp_user", label: "SMTP 账号", type: "string", description: "发信邮箱账号", group: "mail", env: "SMTP_USER" },
   { key: "smtp_pass", label: "SMTP 密码/授权码", type: "password", description: "留空不修改，输入 - 清除", group: "mail", env: "SMTP_PASS" },
   { key: "mail_from", label: "发件人显示", type: "string", description: `如 "积分系统 <noreply@example.com>"`, group: "mail", env: "SMTP_FROM" },
+  { key: "task_timezone", label: "定时任务时区", type: "timezone", description: "定时/周期任务（系统任务与组织日程任务）的执行时间按该 IANA 时区解释（如 Asia/Shanghai，则 00:00 即北京时间零点）；留空 = 跟随服务器系统时区（Docker 容器通常为 UTC，可能导致与你所在时区的 0 点不一致）。改动后各任务在下一次触发时自动按新时区重算后续时间，无需逐个编辑", group: "site", env: "TASK_TIMEZONE" },
   { key: "altcha_hmac_key", label: "人机验证密钥", type: "password", description: "altcha HMAC 密钥；未配置时人机验证会被跳过，生产必须设置。留空不修改，输入 - 清除", group: "security", env: "ALTCHA_HMAC_KEY" },
   { key: "altcha_algorithm", label: "人机验证算法", type: "string", description: "工作量证明摘要算法：SHA-256（默认）/ SHA-384 / SHA-512（越往后单次求解越重）；随挑战自描述下发，浏览器端自动适配，改动即时对新挑战生效", group: "security", options: ["SHA-256", "SHA-384", "SHA-512"] },
   { key: "altcha_cost", label: "人机验证求解成本", type: "number", description: "单次试探的摘要迭代轮数（1-1000，默认 5）。实际强度 = 难度 × 成本：默认 难度3×成本5 ≈ 2 万次摘要（比旧默认强 5 倍），桌面求解约 1-2 秒；攻击期建议 难度4 × 成本 5-10（桌面求解 15-60 秒，劝退脚本党；切勿超过，难度5×成本20 会超过浏览器 90 秒求解上限导致无人能通过），过后调回", group: "security" },
@@ -77,8 +79,7 @@ const NUM_RANGES: Record<string, [number, number]> = {
   backup_attachment_max_mb: [1, 25],
 };
 
-/** 读取单个设置：数据库 → 环境变量 → 空 */
-export async function getSetting(key: string): Promise<string> {
+/** 读取单个设置：数据库 → 环境变量 → 空 */export async function getSetting(key: string): Promise<string> {
   const def = SETTING_DEFS.find((d) => d.key === key);
   const row = await prisma.config.findUnique({ where: { key }, select: { value: true } });
   if (row?.value) return row.value;
@@ -179,6 +180,17 @@ export async function setSettings(values: Record<string, string>): Promise<strin
       continue;
     }
 
+    if (def.type === "timezone") {
+      // IANA 时区名：空 = 清除（回退服务器时区）；非法值直接拒绝
+      const v = raw.trim();
+      if (v && !isValidTimezone(v)) throw new SettingError(`${def.label} 不是合法的 IANA 时区（如 Asia/Shanghai）`);
+      const cur = await getSetting(key);
+      if (cur !== v) changed.push(key);
+      if (v) await prisma.config.upsert({ where: { key }, create: { key, value: v }, update: { value: v } });
+      else await prisma.config.deleteMany({ where: { key } });
+      continue;
+    }
+
     if (def.type === "string" && def.options) {
       // 枚举型 string：仅允许 options 内的值（大小写不敏感，归一化为 options 原写法）；空 = 清除（回退默认）
       const v = raw.trim().toUpperCase();
@@ -221,4 +233,11 @@ export async function setSettings(values: Record<string, string>): Promise<strin
     }
   }
   return changed;
+}
+
+/** 任务时区：系统设置 task_timezone（校验合法），空/非法返回 null = 跟随服务器系统时区 */
+export async function getTaskTimezone(): Promise<string | null> {
+  const v = (await getSetting("task_timezone")).trim();
+  if (!v || !isValidTimezone(v)) return null;
+  return v;
 }

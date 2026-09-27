@@ -721,7 +721,7 @@ async function openRuns(row: ScheduledTask) {
 interface SettingItem {
   key: string;
   label: string;
-  type: "string" | "password" | "number" | "bool" | "info";
+  type: "string" | "password" | "number" | "bool" | "info" | "timezone";
   description: string;
   group: "mail" | "site" | "security" | "notify";
   value: string;

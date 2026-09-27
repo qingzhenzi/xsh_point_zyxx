@@ -4,6 +4,7 @@ import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
+import { getTaskTimezone } from "@/lib/settings";
 import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude } from "@/lib/task";
 
 /**
@@ -43,6 +44,7 @@ export async function POST(req: Request) {
     const raw = (await req.json().catch(() => null)) ?? {};
     // 系统级任务：强制 orgId = null
     const parsed = taskSchema.safeParse({ ...raw, orgId: null });
+    const taskTz = await getTaskTimezone();
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const data = parsed.data;
     if (data.actionType !== "backup") return fail("系统级任务仅支持「邮件备份」动作", 400);
@@ -66,7 +68,8 @@ export async function POST(req: Request) {
             month: data.month,
             onceAt: data.onceAt ? new Date(data.onceAt) : null,
           },
-          new Date()
+          new Date(),
+          taskTz
         ),
       },
       include: { ...taskInclude, _count: { select: { runs: true } } },

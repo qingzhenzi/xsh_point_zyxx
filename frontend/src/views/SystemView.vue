@@ -177,7 +177,7 @@ async function saveRow(target: "config" | "cfg", row: CfgRow, index: number) {
 interface SettingItem {
   key: string;
   label: string;
-  type: "string" | "password" | "number" | "bool" | "info";
+  type: "string" | "password" | "number" | "bool" | "info" | "timezone";
   description: string;
   group: "mail" | "site" | "security" | "notify";
   value: string;

@@ -4,6 +4,7 @@ import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
+import { getTaskTimezone } from "@/lib/settings";
 import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude, mergeTaskSlotIds, dedupeTaskTargets, attachTaskProxyNames } from "@/lib/task";
 
 /** 任务详情 */
@@ -47,6 +48,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (!parsed.success) return fail(zodMessage(parsed.error));
     const data = parsed.data;
     const wr = await canWriteOrg(auth.user, task.orgId, "org.task.manage");
+    const taskTz = await getTaskTimezone();
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const triggerError = validateTaskTriggerAction(data);
@@ -68,7 +70,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
               month: data.month,
               onceAt: data.onceAt ? new Date(data.onceAt) : null,
             },
-            new Date()
+            new Date(),
+            taskTz
           ),
         },
       });

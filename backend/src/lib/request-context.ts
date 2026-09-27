@@ -3,6 +3,7 @@
  * 读取时机：recordAudit 在请求作用域内直接调 next/headers 的 headers()；
  * 未登录路由可用 metaFromHeaders(req.headers) 显式传入。
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 
 export interface RequestMeta {
   /** 客户端真实 IP（代理感知，见 extractIp） */

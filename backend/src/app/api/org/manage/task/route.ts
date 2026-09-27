@@ -5,6 +5,7 @@ import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { computeNextRun } from "@/lib/scheduler";
+import { getTaskTimezone } from "@/lib/settings";
 import { taskSchema, validateTaskTriggerAction, validateTaskRefs, buildTaskData, taskInclude, mergeTaskSlotIds, dedupeTaskTargets, attachTaskProxyNames } from "@/lib/task";
 
 /** 定时任务列表（active=false 查归档） */
@@ -47,6 +48,7 @@ export async function POST(req: Request) {
     const data = parsed.data;
     if (!data.orgId) return fail("缺少组织 id", 400); // 系统级任务走 /api/system/task
     const wr = await canWriteOrg(auth.user, data.orgId, "org.task.manage");
+    const taskTz = await getTaskTimezone();
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
     const triggerError = validateTaskTriggerAction(data);
@@ -68,7 +70,8 @@ export async function POST(req: Request) {
             month: data.month,
             onceAt: data.onceAt ? new Date(data.onceAt) : null,
           },
-          new Date()
+          new Date(),
+          taskTz
         ),
         ...(data.actionType === "schedule" && mergeTaskSlotIds(data).length && {
           slots: { create: mergeTaskSlotIds(data).map((timeSlotId) => ({ timeSlotId })) },

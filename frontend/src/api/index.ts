@@ -120,7 +120,7 @@ export interface PublicLogDetail {
 export interface SystemSettingItem {
   key: string;
   label: string;
-  type: "string" | "password" | "number" | "bool" | "info" | "orglist";
+  type: "string" | "password" | "number" | "bool" | "info" | "orglist" | "timezone";
   description: string;
   group: "mail" | "site" | "security";
   value: string;
