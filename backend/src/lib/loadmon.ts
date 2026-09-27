@@ -341,7 +341,7 @@ async function check(
     action: "alert",
     targetType: "服务器负载",
     targetId: kind,
-    detail: { kind, label, ...auditExtra },
+    detail: { kind, ...auditExtra },
   }).catch(() => {});
   await sendAlertMail(subject, text, null, { kind, ...auditExtra });
 }

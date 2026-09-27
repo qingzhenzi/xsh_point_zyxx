@@ -40,6 +40,17 @@ const DETAIL_LABELS: Record<string, string> = {
   maxPoint: "上限", permissions: "权限", keys: "变更项", name: "名称", reason: "原因", batch: "批量",
   attachments: "附件数", groupId: "分组", orgMemberId: "成员", workTemplateId: "工作模板",
   action: "动作", publicStats: "公示", counts: "条数",
+  // —— 看门狗：负载监控 ——
+  kind: "对象", label: "名称", cpuPct: "CPU 使用率", memPct: "内存使用率", cores: "核心数",
+  limitMB: "内存限额", diskPct: "磁盘使用率", path: "路径", ioMbps: "IO 吞吐",
+  // —— 看门狗：对账 / 告警 ——
+  date: "日期", checkedMembers: "核对成员数", driftCount: "偏差数", drifts: "偏差明细",
+  member: "成员", org: "组织", balance: "系统余额", sum: "流水合计", diff: "偏差",
+  consecutiveFailures: "连续失败次数", result: "结果", fallbackTo: "兑底", taskName: "任务",
+  // —— 其它 ——
+  value: "内容", count: "数量", filters: "筛选条件", error: "错误", errorText: "错误",
+  proxyCount: "代打卡人数", target: "目标", taskId: "任务ID", runId: "运行ID", scheduledAt: "计划时间",
+  algorithm: "算法", cost: "成本", difficulty: "难度", ttlMin: "有效期(分)",
 };
 /** 这些键的值不进报告（安全/噪讯） */
 const SKIP_DETAIL_KEYS = /pass|secret|token|key|sig|cookie/i;
@@ -54,6 +65,9 @@ const DETAIL_VALUE_LABELS: Record<string, Record<string, string>> = {
   trigger: { "system-run": "手动", schedule: "定时" },
   reportMode: { realtime: "实时", digest: "摘要", off: "关闭" },
   active: { "1": "是", "0": "否" },
+  kind: { host_cpu: "主机 CPU", host_mem: "主机内存", ct_cpu: "容器 CPU", ct_mem: "容器内存", disk: "磁盘", io: "磁盘 IO" },
+  result: { success: "成功", error: "失败" },
+  fallbackTo: { superadmin: "超管兑底" },
 };
 
 function fmtDetailValue(k: string, v: unknown): string {
@@ -63,7 +77,9 @@ function fmtDetailValue(k: string, v: unknown): string {
   if (typeof v === "boolean") return v ? "是" : "否";
   if (typeof v === "number") {
     if (k === "bytes") return v >= 1024 * 1024 ? `${(v / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(v / 1024))} KB`;
-    return String(v);
+    // 浮点保留 1 位小数（如使用率 60.936097… → 60.9），整数原样
+    const num = Number.isInteger(v) ? String(v) : `${Number(v.toFixed(1))}`;
+    return /Pct$|^diff$/.test(k) ? `${num}%` : num;
   }
   if (typeof v === "string") {
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)) return new Date(v).toLocaleString("zh-CN", { hour12: false });
@@ -103,6 +119,21 @@ export function formatDetail(detail: unknown): string {
   return parts.join(" · ");
 }
 
+/** 详情原始技术版（英文键值 JSON，保留给排错；同样跳过敏感键） */
+export function formatDetailRaw(detail: unknown): string {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return "";
+  const safe: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(detail as Record<string, unknown>)) {
+    if (SKIP_DETAIL_KEYS.test(k)) continue;
+    safe[k] = v;
+  }
+  try {
+    return JSON.stringify(safe).slice(0, 200);
+  } catch {
+    return "";
+  }
+}
+
 /** 格式化一条审计行为报告行（含详情键值；多行时换行符分隔） */
 export function formatAuditLine(log: {
   scope: string; action: string; targetType: string; targetLabel: string | null;
@@ -112,7 +143,11 @@ export function formatAuditLine(log: {
   const time = log.createdAt.toLocaleString("zh-CN", { hour12: false });
   const main = `[${time}] ${labelOf(SCOPE_LABELS, log.scope)} · ${labelOf(ACTION_LABELS, log.action)} 「${log.targetLabel ?? log.targetType}」（操作人：${op}）`;
   const detail = formatDetail(log.detail);
-  return detail ? `${main}\n　　↳ ${detail}` : main;
+  const raw = formatDetailRaw(log.detail);
+  let line = main;
+  if (detail) line += `\n　　↳ ${detail}`;
+  if (raw && raw !== detail) line += `\n　　↳ 原始数据：${raw}`;
+  return line;
 }
 
 function reportHtml(title: string, lines: string[], truncated: boolean): string {

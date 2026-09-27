@@ -80,10 +80,12 @@
       </el-table-column>
       <el-table-column label="详情" min-width="220">
         <template #default="{ row }">
-          <el-popover v-if="row.detail && Object.keys(row.detail).length" placement="left" width="360" trigger="hover">
+          <el-popover v-if="row.detail && Object.keys(row.detail).length" placement="left" width="400" trigger="hover">
             <template #reference>
               <span class="detail-preview">{{ detailPreview(row.detail) }}</span>
             </template>
+            <div class="detail-zh">{{ formatAuditDetailZh(row.detail) || "（无摘要）" }}</div>
+            <div class="detail-raw-title">原始数据</div>
             <pre class="detail-json">{{ JSON.stringify(row.detail, null, 2) }}</pre>
           </el-popover>
           <span v-else class="td-muted">-</span>
@@ -141,6 +143,7 @@ import { onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { Download, Refresh, Search } from "@element-plus/icons-vue";
 import { auditApi, type AuditActor, type AuditActorSummary, type AuditLog } from "@/api";
+import { formatAuditDetailZh } from "@/api/auditdict";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -225,11 +228,7 @@ function envBrief(a: AuditActor) {
 }
 
 function detailPreview(detail: Record<string, unknown>) {
-  const parts = Object.entries(detail)
-    .filter(([, v]) => v !== null && v !== undefined && v !== "")
-    .slice(0, 3)
-    .map(([k, v]) => `${k}: ${typeof v === "object" ? "…" : String(v)}`);
-  const text = parts.join("，") || "…";
+  const text = formatAuditDetailZh(detail) || "…";
   return text.length > 40 ? text.slice(0, 40) + "…" : text;
 }
 
@@ -354,7 +353,9 @@ defineExpose({ reload: load });
   white-space: nowrap;
 }
 .detail-preview { font-size: 12px; color: var(--el-text-color-secondary); cursor: default; }
-.detail-json { font-size: 12px; margin: 0; max-height: 280px; overflow: auto; }
+.detail-zh { font-size: 13px; color: var(--el-text-color-primary); line-height: 1.7; margin-bottom: 8px; }
+.detail-raw-title { font-size: 11px; color: var(--el-text-color-secondary); margin-bottom: 4px; }
+.detail-json { font-size: 12px; margin: 0; max-height: 220px; overflow: auto; }
 .action-danger { color: var(--el-color-danger); }
 .action-success { color: var(--el-color-success); }
 .mono { font-family: monospace; }

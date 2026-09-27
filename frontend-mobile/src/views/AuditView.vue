@@ -4,6 +4,7 @@ import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showToast } from "vant";
 import { auditApi, download, type AuditLog, type AuditActorSummary } from "@/api";
+import { formatAuditDetailZh, formatAuditRaw } from "@/api/auditdict";
 import { useOrgCtx } from "@app/stores/orgctx";
 
 const router = useRouter();
@@ -64,6 +65,12 @@ const endDate = ref("");
 const showCal = ref(false);
 const calMin = new Date(new Date().getFullYear() - 2, 0, 1);
 const calMax = new Date(new Date().getFullYear() + 1, 11, 31);
+
+/** 详情展开状态：默认中文摘要，点击展开原始 JSON（技术版） */
+const rawOpen = ref<Record<string, boolean>>({});
+function toggleRaw(id: string) {
+  rawOpen.value = { ...rawOpen.value, [id]: !rawOpen.value[id] };
+}
 function fmtDate(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -234,6 +241,15 @@ function fmt(iso: string) {
             </div>
             <div class="audit-action">{{ ACTION_TEXT[a.action] ?? a.action }} · {{ SCOPE_TEXT[a.scope] ?? a.scope }}</div>
             <div v-if="a.targetLabel" class="audit-target">{{ a.targetLabel }}</div>
+            <div
+              v-if="a.detail && Object.keys(a.detail).length"
+              class="audit-detail"
+              @click="toggleRaw(a.id)"
+            >
+              <span>{{ formatAuditDetailZh(a.detail) || "查看原始数据" }}</span>
+              <span v-if="!rawOpen[a.id]" class="ad-hint">原始数据</span>
+              <pre v-else class="ad-raw">{{ formatAuditRaw(a.detail) }}</pre>
+            </div>
             <div v-if="a.operatorActor" class="audit-env">
               <template v-if="a.operatorActor.ip">{{ a.operatorActor.ip }}</template>
               <template v-if="a.operatorActor.browser || a.operatorActor.os">{{ a.operatorActor.browser }} / {{ a.operatorActor.os }}</template>
@@ -280,6 +296,9 @@ function fmt(iso: string) {
 .audit-time { font-size: 11px; color: #c8c9cc; flex-shrink: 0; }
 .audit-action { font-size: 13px; color: #1989fa; }
 .audit-target { font-size: 13px; color: #646566; }
+.audit-detail { margin-top: 4px; font-size: 12px; color: #969799; line-height: 1.6; cursor: pointer; }
+.audit-detail .ad-hint { margin-left: 6px; color: #c8c9cc; }
+.audit-detail .ad-raw { margin: 4px 0 0; font-family: monospace; font-size: 11px; color: #c8c9cc; white-space: pre-wrap; word-break: break-all; }
 .audit-env { font-size: 11px; color: #c8c9cc; display: flex; gap: 10px; }
 .actor-row { display: flex; flex-direction: column; gap: 6px; }
 .actor-top { display: flex; align-items: center; gap: 10px; }
