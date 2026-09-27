@@ -16,7 +16,7 @@ import os from "node:os";
 import fs from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { getSettingsMap } from "./settings";
-import { sendAlertMail } from "./watchdog";
+import { sendAlertMail, claimConfigValue } from "./watchdog";
 import { recordAudit, SYSTEM_OPERATOR } from "./audit";
 
 /* ============================== 配置 ============================== */
@@ -300,11 +300,6 @@ async function prismaConfig(key: string): Promise<string | null> {
   const row = await prisma.config.findUnique({ where: { key }, select: { value: true } });
   return row?.value ?? null;
 }
-async function setConfigValue(key: string, value: string): Promise<void> {
-  const { prisma } = await import("./prisma");
-  await prisma.config.upsert({ where: { key }, create: { key, value }, update: { value } });
-}
-
 async function check(
   kind: LoadKind,
   breached: boolean,
@@ -325,7 +320,8 @@ async function check(
   const throttleKey = `alert_load_${kind}`;
   const last = await getConfigValue(throttleKey);
   if (last && Date.now() - new Date(last).getTime() < ALERT_THROTTLE_MS) return;
-  await setConfigValue(throttleKey, new Date().toISOString());
+  // 原子争抢（多实例安全）：同资源多实例同时超标也只有一个能发告警
+  if (!(await claimConfigValue(throttleKey, new Date().toISOString()))) return;
 
   const label = KIND_LABEL[kind];
   const subject = `【负载告警】${label}持续超标：${curText}`;

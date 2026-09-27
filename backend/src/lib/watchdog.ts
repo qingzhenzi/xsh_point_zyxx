@@ -36,6 +36,21 @@ async function setConfigValue(key: string, value: string): Promise<void> {
   await prisma.config.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
 
+/**
+ * 原子争抢占位（多实例安全）：把 key 的值改为 value，仅当当前值 ≠ value 时生效。
+ * 基于 key 唯一约束 + INSERT ON CONFLICT DO UPDATE WHERE，多实例同时争抢只有一个返回 true。
+ * 用途：每日对账/告警节流的「只跑一次」标记——替代 check-then-set 的竞态窗口。
+ */
+export async function claimConfigValue(key: string, value: string): Promise<boolean> {
+  // 注：id/created_at/updated_at 的默认值是 Prisma 应用层生成的，数据库列无 DEFAULT，SQL 需显式提供
+  const rows = await prisma.$executeRaw`
+    INSERT INTO "config" ("id", "key", "value", "created_at", "updated_at")
+    VALUES (${"sys_" + Math.random().toString(36).slice(2) + Date.now().toString(36)}, ${key}, ${value}, now(), now())
+    ON CONFLICT ("key") DO UPDATE SET "value" = ${value}, "updated_at" = now()
+    WHERE "config"."value" <> ${value}`;
+  return rows > 0;
+}
+
 /* ============================== 心跳 ============================== */
 
 /** 每次调度巡检调用：更新心跳（任一存活实例写同一键，多实例部署天然正确） */
@@ -127,7 +142,9 @@ export async function maybeRunDailyReconciliation(now = new Date()): Promise<boo
 
   const last = await getConfigValue(KEY_RECONCILE_LAST);
   if (last === today) return false;
-  await setConfigValue(KEY_RECONCILE_LAST, today); // 先占位再执行，多实例也只跑一次（失败次日重试）
+  // 原子争抢（多实例安全）：同一天多实例同时到达只有一个能占位成功，其余直接跳过；
+  // 占位后执行失败的实例当天不再重试，标记留到次日由下一次争抢重开（失败次日重试语义不变）
+  if (!(await claimConfigValue(KEY_RECONCILE_LAST, today))) return false;
 
   const { checkedMembers, drifts } = await runReconciliation();
 
@@ -208,7 +225,8 @@ export async function alertTaskFailureIfNeeded(task: {
   const throttleKey = `alert_task_${task.id}`;
   const lastAlert = await getConfigValue(throttleKey);
   if (lastAlert && Date.now() - new Date(lastAlert).getTime() < ALERT_THROTTLE_MS) return;
-  await setConfigValue(throttleKey, new Date().toISOString()); // 先占位防并发重复告警
+  // 原子争抢（多实例安全）：同任务多实例同时失败也只有一个能发告警
+  if (!(await claimConfigValue(throttleKey, new Date().toISOString()))) return;
 
   const error = typeof runDetail.error === "string" ? runDetail.error : "未知错误（详见执行记录）";
   const orgName = task.orgId
