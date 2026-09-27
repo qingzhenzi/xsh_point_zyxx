@@ -8,7 +8,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 function validateCategories(v: string): string | null {
   const parts = v.split(",").map((s) => s.trim()).filter(Boolean);
   if (!parts.length) return null;
-  const allowed = new Set(["backup", "report", "*"]);
+  const allowed = new Set(["backup", "report", "alert", "*"]);
   return parts.every((p) => allowed.has(p)) ? parts.join(",") : null;
 }
 

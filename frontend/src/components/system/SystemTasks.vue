@@ -271,17 +271,43 @@ function runDetailText(run: ScheduledTaskRun) {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), loadOrgs()]);
+  await Promise.all([load(), loadOrgs(), loadScheduler()]);
 });
+
+/* ---------- 调度器健康（看门狗心跳） ---------- */
+const scheduler = ref<{ beatAt: string | null; stale: boolean; staleMs: number } | null>(null);
+async function loadScheduler() {
+  try {
+    scheduler.value = await systemApi.schedulerStatus();
+  } catch {
+    scheduler.value = null; // 无权（非超管）或接口异常时不展示状态条
+  }
+}
+
+function fmtDateTime(v: string): string {
+  return new Date(v).toLocaleString("zh-CN", { hour12: false });
+}
 </script>
 
 <template>
   <div class="sys-tasks">
     <el-alert
+      v-if="scheduler"
+      :type="scheduler.stale ? 'error' : 'success'"
+      :closable="false"
+      show-icon
+      :title="
+        scheduler.stale
+          ? `调度器可能停摆：超过 ${Math.round(scheduler.staleMs / 60000)} 分钟没有心跳（最后心跳：${scheduler.beatAt ? fmtDateTime(scheduler.beatAt) : '无记录'}），定时任务不会触发，请检查服务进程 / 容器是否存活`
+          : `调度器运行中（每 30s 巡检）· 最后心跳：${fmtDateTime(scheduler.beatAt!)}`
+      "
+      style="margin-bottom: 14px"
+    />
+    <el-alert
       type="info"
       :closable="false"
       show-icon
-      title="系统级定时任务：按计划把选定范围的数据完整导出并通过邮件附件发送到投递邮箱（系统设置 → 邮件投递 中配置，订阅「定时备份」）。"
+      title="系统级定时任务：按计划把选定范围的数据完整导出并通过邮件附件发送到投递邮箱（系统设置 → 邮件投递 中配置，订阅「定时备份」）。任务连续 3 次执行失败会向订阅「异常告警」的邮箱自动发邮件。"
       style="margin-bottom: 14px"
     />
     <div class="toolbar">

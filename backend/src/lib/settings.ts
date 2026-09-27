@@ -42,6 +42,7 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: "public_export_hours", label: "公示导出缓存时长（小时）", type: "number", description: "公示页 XLSX 导出使用服务器定期生成的缓存表格（访客不可自选时间范围）；该值控制缓存多久后在下一次下载时重新生成（1-168，默认 24）", group: "site" },
   { key: "audit_ip_mask_org", label: "组织端审计 IP 打码", type: "bool", description: "开启后组织管理端看到的操作 IP 部分隐藏", group: "security" },
   { key: "notify_enabled", label: "邮件通知总开关", type: "bool", description: "关闭后队列暂停投递（新邮件仍会入队），用户订阅同时失效", group: "notify" },
+  { key: "reconcile_enabled", label: "每日自动对账", type: "bool", description: "开启后系统看门狗每天按定时任务时区 03:00 后核对全部组织「积分余额 ≡ 流水合计」，发现偏差向订阅「告警」类别的邮箱发邮件并落审计；只告警不自动改数，确认原因后用「重算余额」修复", group: "site" },
   { key: "notify_batch_size", label: "每轮投递上限", type: "number", description: "调度器每轮最多发送的邮件数（1-500，默认 10）", group: "notify" },
   { key: "notify_interval_sec", label: "调度间隔（秒）", type: "number", description: "队列扫描间隔，改动后下一轮生效（10-3600，默认 60）", group: "notify" },
   { key: "notify_retry_max", label: "最大重试次数", type: "number", description: "发送失败后重试上限，超过进入死信（0-10，默认 3）", group: "notify" },

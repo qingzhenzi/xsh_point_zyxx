@@ -354,7 +354,7 @@ function doExport() {
 /* ---------- 邮件通知队列 ---------- */
 const MAIL_STATUS: Record<string, string> = { pending: "待投递", sending: "发送中", sent: "已发送", failed: "失败", dead: "死信" };
 const MAIL_STATUS_COLOR: Record<string, "primary" | "warning" | "success" | "danger"> = { pending: "primary", sending: "warning", sent: "success", failed: "danger", dead: "danger" };
-const MAIL_KIND: Record<string, string> = { point: "积分", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "通用", backup: "定时备份", report: "变动报告" };
+const MAIL_KIND: Record<string, string> = { point: "积分", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "通用", backup: "定时备份", report: "变动报告", alert: "异常告警" };
 type MailJob = MailQueueResp["list"][number];
 const qStats = ref<MailQueueResp["stats"] | null>(null);
 const qList = ref<MailJob[]>([]);
@@ -446,7 +446,7 @@ function onTabChange() {
 /* ---------- 邮件投递目标（系统级） ---------- */
 const mtList = ref<MailTarget[]>([]);
 const mtLoading = ref(false);
-const MT_CAT: Record<string, string> = { backup: "备份", report: "报告" };
+const MT_CAT: Record<string, string> = { backup: "备份", report: "报告", alert: "告警" };
 const MT_MODE: Record<string, string> = { realtime: "实时", digest: "摘要", off: "关闭" };
 function mtCatText(v: string) {
   const parts = v.split(",").map((s) => s.trim()).filter(Boolean);
@@ -466,7 +466,7 @@ async function loadMailTargets() {
 const showMt = ref(false);
 const mtSaving = ref(false);
 const mtEditingId = ref<string | null>(null);
-const mtForm = reactive({ email: "", label: "", catBackup: true, catReport: true, reportMode: "digest", active: true });
+const mtForm = reactive({ email: "", label: "", catBackup: true, catReport: true, catAlert: true, reportMode: "digest", active: true });
 function openMt(row?: MailTarget) {
   mtEditingId.value = row?.id ?? null;
   const parts = (row?.categories ?? "backup,report").split(",").map((s) => s.trim());
@@ -475,6 +475,7 @@ function openMt(row?: MailTarget) {
     label: row?.label ?? "",
     catBackup: parts.includes("*") || parts.includes("backup"),
     catReport: parts.includes("*") || parts.includes("report"),
+    catAlert: parts.includes("*") || parts.includes("alert"),
     reportMode: row?.reportMode ?? "digest",
     active: row?.active ?? true,
   });
@@ -483,7 +484,8 @@ function openMt(row?: MailTarget) {
 async function saveMt() {
   const email = mtForm.email.trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showToast("请输入有效邮箱");
-  const categories = mtForm.catBackup && mtForm.catReport ? "*" : mtForm.catBackup ? "backup" : mtForm.catReport ? "report" : "";
+  const catParts = [mtForm.catBackup ? "backup" : "", mtForm.catReport ? "report" : "", mtForm.catAlert ? "alert" : ""].filter(Boolean);
+  const categories = catParts.length === 3 ? "*" : catParts.join(",");
   if (!categories) return showToast("请至少订阅一个类别");
   mtSaving.value = true;
   try {
@@ -562,9 +564,20 @@ function stActionText(t: ScheduledTask) {
   const org = t.backupScope === "org" ? exOrgs.value.find((o) => o.id === t.backupOrgId)?.name ?? "" : "";
   return `${ST_SCOPE[t.backupScope ?? "all"]}${org ? `·${org}` : ""} → ${ST_FMT[t.backupFormat ?? "xlsx"]}`;
 }
+/* ---------- 调度器健康（看门狗心跳） ---------- */
+const stScheduler = ref<{ beatAt: string | null; stale: boolean; staleMs: number } | null>(null);
+async function loadStScheduler() {
+  try {
+    stScheduler.value = await systemApi.schedulerStatus();
+  } catch {
+    stScheduler.value = null; // 接口异常时不展示状态条
+  }
+}
+
 async function loadSysTasks(reset = true) {
   stLoading.value = true;
   try {
+    if (reset) loadStScheduler();
     const d = await systemApi.taskList({ page: reset ? 1 : Math.ceil(stList.value.length / 20) + 1, pageSize: 20, active: stArchived.value ? "false" : undefined });
     if (reset) stList.value = d.list;
     else stList.value = [...stList.value, ...d.list];
@@ -1102,6 +1115,18 @@ onMounted(() => {
       </van-tab>
 
       <van-tab title="系统任务">
+        <!-- 调度器健康（看门狗心跳）：停摆时定时任务不会触发 -->
+        <div v-if="stScheduler" class="mq-item" style="margin: 10px 16px 0">
+          <div class="mq-top">
+            <span class="mq-subject">调度器{{ stScheduler.stale ? '可能停摆' : '运行中' }}</span>
+            <van-tag :type="stScheduler.stale ? 'danger' : 'success'">{{ stScheduler.stale ? '异常' : '正常' }}</van-tag>
+          </div>
+          <div class="mq-meta">
+            {{ stScheduler.stale
+              ? `超过 ${Math.round(stScheduler.staleMs / 60000)} 分钟无心跳，任务不会触发，请检查服务进程是否存活`
+              : `每 30s 巡检 · 最后心跳：${fmtDateTime(stScheduler.beatAt!)}` }}
+          </div>
+        </div>
         <div class="ex-chips" style="padding: 8px 16px 0">
           <span class="ex-chip" :class="{ on: !stArchived }" @click="stArchived = false; loadSysTasks()">进行中</span>
           <span class="ex-chip" :class="{ on: stArchived }" @click="stArchived = true; loadSysTasks()">已归档</span>
@@ -1235,6 +1260,9 @@ onMounted(() => {
           </van-cell>
           <van-cell title="变动报告">
             <template #right-icon><van-switch v-model="mtForm.catReport" size="22" /></template>
+          </van-cell>
+          <van-cell title="异常告警">
+            <template #right-icon><van-switch v-model="mtForm.catAlert" size="22" /></template>
           </van-cell>
           <van-field label="报告模式">
             <template #input>

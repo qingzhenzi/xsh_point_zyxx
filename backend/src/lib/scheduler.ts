@@ -7,6 +7,7 @@ import { dispatchReportDigest } from "./report";
 import { deleteStoredFile } from "./storage";
 import { addWallDays, daysInMonthWall, wallDayOfWeek, zonedParts, zonedWallTimeToUtc } from "./tz";
 import { getTaskTimezone } from "./settings";
+import { touchSchedulerBeat, maybeRunDailyReconciliation, alertTaskFailureIfNeeded } from "./watchdog";
 
 /** 调度循环间隔（毫秒）：每 30s 巡检一次到期任务 */
 const TICK_INTERVAL = 30_000;
@@ -290,6 +291,10 @@ export async function runDueTasks(limit = BATCH_LIMIT): Promise<number> {
       targetLabel: task.name,
       detail: { ...(detail as Record<string, unknown>), runId: run.id, result, scheduledAt: scheduledAt.toISOString() },
     });
+    // 失败告警（看门狗）：连续失败才通知，内部自带节流；绝不阻塞后续任务
+    await alertTaskFailureIfNeeded({ id: task.id, orgId: task.orgId, name: task.name }, detail as Record<string, unknown>, result).catch((e) =>
+      console.error("[watchdog] 失败告警检查异常:", e)
+    );
   }
   return ran;
 }
@@ -376,13 +381,21 @@ export function startScheduler() {
   if (process.env.NEXT_PHASE === "phase-production-build") return;
   g.__scheduleSchedulerStarted = true;
   console.log("[scheduler] 日程定时任务调度器已启动（每 30s 巡检）");
-  // 启动 2s 后先补跑一轮错过的触发
+  // 启动 2s 后先补跑一轮错过的触发，并立即建立心跳 / 尝试当日对账
   setTimeout(() => {
     runDueTasks().catch((e) => console.error("[scheduler] 启动补跑失败:", e));
     dispatchMailQueue().catch((e) => console.error("[mail-queue] 启动投递失败:", e));
+    touchSchedulerBeat().catch((e) => console.error("[watchdog] 心跳失败:", e));
+    maybeRunDailyReconciliation().catch((e) => console.error("[watchdog] 每日对账失败:", e));
   }, 2_000);
   const timer = setInterval(() => {
-    runDueTasks().catch((e) => console.error("[scheduler] 巡检失败:", e));
+    runDueTasks()
+      .then(() =>
+        // 看门狗：心跳 + 每日对账（失败不影响巡检主流程）
+        touchSchedulerBeat().catch((e) => console.error("[watchdog] 心跳失败:", e))
+      )
+      .then(() => maybeRunDailyReconciliation().catch((e) => console.error("[watchdog] 每日对账失败:", e)))
+      .catch((e) => console.error("[scheduler] 巡检失败:", e));
   }, TICK_INTERVAL);
   if (typeof timer.unref === "function") timer.unref();
 

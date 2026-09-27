@@ -84,6 +84,34 @@ export async function executeBackup(
     }
 
     const counts = Object.entries(bundle.meta.counts).map(([k, v]) => `${k}:${v}`).join(", ");
+    // 正向完整性校验：产物里一行数据都没有 = 备份无意义（误配范围/数据集或空库），报错进连续失败告警链路
+    const totalRows = Object.values(bundle.meta.counts).reduce<number>((a, b) => a + (Number(b) || 0), 0);
+    if (format === "csv") {
+      const table = findTable(bundle, task.backupDataset || "point_logs");
+      if (table && table.rows.length === 0) {
+        return {
+          result: "error",
+          detail: {
+            action: "backup",
+            error: `备份校验失败：数据集「${table.title}」导出 0 行（范围 ${scope} 内该数据集无数据，请检查任务范围/数据集配置）`,
+            scope,
+            format,
+            counts: bundle.meta.counts,
+          },
+        };
+      }
+    } else if (totalRows === 0) {
+      return {
+        result: "error",
+        detail: {
+          action: "backup",
+          error: `备份校验失败：导出产物没有任何数据行（${counts || "无数据集"}），请检查备份范围配置是否正确`,
+          scope,
+          format,
+          counts: bundle.meta.counts,
+        },
+      };
+    }
     if (content.byteLength > maxBytes) {
       return {
         result: "error",

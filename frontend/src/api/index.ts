@@ -1615,6 +1615,9 @@ export const systemApi = {
   mailTargetRemove: (id: string) => request<{ deleted: boolean }>({ method: "DELETE", url: `/system/mailtarget/${id}` }),
   mailTargetTest: (scope: "system" | "org", orgId?: string) =>
     request<{ queued: number }>({ method: "POST", url: "/system/mailtarget/test", data: { scope, ...(orgId ? { orgId } : {}) } }),
+  // ---- 调度器健康（看门狗心跳，仅超管） ----
+  schedulerStatus: () =>
+    request<{ beatAt: string | null; stale: boolean; staleMs: number }>({ method: "GET", url: "/system/scheduler" }),
   // ---- 系统级定时任务（仅超管，仅 backup 动作） ----
   taskList: (params?: { page?: number; pageSize?: number; active?: string }) =>
     request<Paged<ScheduledTask>>({ method: "GET", url: "/system/task", params }),

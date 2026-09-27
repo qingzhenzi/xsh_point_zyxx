@@ -8,7 +8,7 @@ import { orgApi, systemApi, type MailTarget } from "@/api";
  * 邮件投递目标管理（可复用）：
  * - 不传 orgId = 系统级（全站默认收件箱，超管）；
  * - 传 orgId = 组织级（组织收件箱，需组织设置管理权）。
- * 订阅类别：backup 定时备份 / report 变动报告；报告模式仅对 report 生效。
+ * 订阅类别：backup 定时备份 / report 变动报告 / alert 异常告警；报告模式仅对 report 生效。
  */
 const props = defineProps<{ orgId?: string }>();
 const isOrg = !!props.orgId;
@@ -26,7 +26,7 @@ async function load() {
   }
 }
 
-const CATEGORY_LABEL: Record<string, string> = { backup: "定时备份", report: "变动报告" };
+const CATEGORY_LABEL: Record<string, string> = { backup: "定时备份", report: "变动报告", alert: "异常告警" };
 const MODE_LABEL: Record<string, string> = { realtime: "实时逐条", digest: "定期摘要", off: "关闭" };
 
 function categoryText(v: string) {
@@ -44,13 +44,14 @@ const form = reactive({
   label: "",
   catBackup: true,
   catReport: true,
+  catAlert: true,
   reportMode: "digest" as "realtime" | "digest" | "off",
   active: true,
 });
 
 function openCreate() {
   editingId.value = null;
-  Object.assign(form, { email: "", label: "", catBackup: true, catReport: true, reportMode: "digest", active: true });
+  Object.assign(form, { email: "", label: "", catBackup: true, catReport: true, catAlert: true, reportMode: "digest", active: true });
   dialogVisible.value = true;
 }
 
@@ -62,6 +63,7 @@ function openEdit(row: MailTarget) {
     label: row.label ?? "",
     catBackup: parts.includes("*") || parts.includes("backup"),
     catReport: parts.includes("*") || parts.includes("report"),
+    catAlert: parts.includes("*") || parts.includes("alert"),
     reportMode: row.reportMode,
     active: row.active,
   });
@@ -69,17 +71,19 @@ function openEdit(row: MailTarget) {
 }
 
 function buildCategories() {
-  if (form.catBackup && form.catReport) return "*";
-  if (form.catBackup) return "backup";
-  if (form.catReport) return "report";
-  return "";
+  const parts: string[] = [];
+  if (form.catBackup) parts.push("backup");
+  if (form.catReport) parts.push("report");
+  if (form.catAlert) parts.push("alert");
+  if (parts.length === 3) return "*"; // 全部类别
+  return parts.join(",");
 }
 
 async function submitForm() {
   const email = form.email.trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return ElMessage.warning("请输入有效的邮箱地址");
   const categories = buildCategories();
-  if (!categories) return ElMessage.warning("请至少订阅一个类别（定时备份 / 变动报告）");
+  if (!categories) return ElMessage.warning("请至少订阅一个类别（定时备份 / 变动报告 / 异常告警）");
   saving.value = true;
   try {
     const payload = { email, label: form.label.trim() || undefined, categories, reportMode: form.reportMode, active: form.active };
@@ -209,6 +213,7 @@ onMounted(load);
         <el-form-item label="订阅类别" required>
           <el-checkbox v-model="form.catBackup">定时备份（收到备份任务发出的数据文件）</el-checkbox>
           <el-checkbox v-model="form.catReport">变动报告（接收系统/组织变动记录）</el-checkbox>
+          <el-checkbox v-model="form.catAlert">异常告警（定时任务连续失败、每日对账偏差等系统异常）</el-checkbox>
         </el-form-item>
         <el-form-item v-if="form.catReport" label="报告模式">
           <el-radio-group v-model="form.reportMode">

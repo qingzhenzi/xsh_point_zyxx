@@ -52,6 +52,8 @@ const ACTION_TEXT: Record<string, string> = {
   run: "手动执行",
   "system-run": "自动触发",
   "password-reset": "重置密码",
+  reconcile: "每日对账",
+  alert: "异常告警",
 };
 
 /** 筛选：scope / operatorType / 日期范围 */

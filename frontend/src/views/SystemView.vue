@@ -254,7 +254,7 @@ const mqKind = ref("");
 const mqPage = ref(1);
 const mqLoading = ref(false);
 const mqActing = ref(false);
-const KIND_LABEL: Record<string, string> = { point: "积分变动", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "其他", backup: "定时备份", report: "变动报告" };
+const KIND_LABEL: Record<string, string> = { point: "积分变动", schedule: "日程", review: "审核", notice: "公告", test: "测试", generic: "其他", backup: "定时备份", report: "变动报告", alert: "异常告警" };
 const STATUS_META: Record<string, { label: string; type: "info" | "warning" | "success" | "danger" | "primary" }> = {
   pending: { label: "待发送", type: "warning" },
   sending: { label: "发送中", type: "primary" },

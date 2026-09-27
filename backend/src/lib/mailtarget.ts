@@ -8,7 +8,7 @@ import type { MailAttachment } from "@/lib/mail";
  * - 投递一律入 MailJob 队列，由调度器批量投递（复用重试/退避/死信/节流）。
  */
 
-export type MailTargetCategory = "backup" | "report";
+export type MailTargetCategory = "backup" | "report" | "alert";
 
 export interface MailTargetRow {
   id: string;
@@ -62,6 +62,21 @@ export async function resolveReportTargets(orgId: string | null): Promise<MailTa
     select: { id: true, email: true, label: true, categories: true, reportMode: true },
   });
   return rows.filter((r) => categoryMatch(r.categories, "report"));
+}
+
+/**
+ * 解析告警类邮件的收件目标（任务连续失败 / 数据对账偏差等异常告警）。
+ * orgId = 任务所属组织（系统级任务传 null）：系统级目标全收，组织级只收本组织。
+ */
+export async function resolveAlertTargets(orgId: string | null): Promise<MailTargetRow[]> {
+  const rows = await prisma.mailTarget.findMany({
+    where: {
+      active: true,
+      OR: [{ scope: "system" }, ...(orgId ? [{ scope: "org", orgId }] : [])],
+    },
+    select: { id: true, email: true, label: true, categories: true, reportMode: true },
+  });
+  return rows.filter((r) => categoryMatch(r.categories, "alert"));
 }
 
 export interface TargetMailInput {
