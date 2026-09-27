@@ -115,7 +115,7 @@ async function logout() {
         <van-cell v-if="ctx.canManage" title="归档数据" icon="box" is-link to="/archive" />
         <van-cell v-if="ctx.canManage" title="组织用户" icon="manager" is-link to="/orgusers" />
         <van-cell v-if="ctx.isOwnerAnywhere" title="组织管理" icon="apps-o" is-link to="/orgs" />
-        <van-cell v-if="auth.isSuperadmin" title="系统管理" icon="warning-o" is-link to="/system" />
+        <van-cell v-if="auth.canManageUsers" title="系统管理" icon="warning-o" is-link to="/system" />
       </van-cell-group>
 
       <!-- 其他 -->

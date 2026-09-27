@@ -69,6 +69,10 @@ export async function POST(req: Request) {
     if (!hasRole(auth.user.prems, ROLES.superadmin) && prems !== ROLES.user) {
       return fail("无权创建该角色", 403);
     }
+    // 超管不经用户管理产生：系统超管账号只能在数据库/种子层建立，避免超管扩散与 API 提权
+    if (prems === ROLES.superadmin) {
+      return fail("不能创建超级管理员账号", 403);
+    }
 
     const exists = await prisma.user.findUnique({ where: { email } });
     if (exists) return fail("该邮箱已被注册", 409);

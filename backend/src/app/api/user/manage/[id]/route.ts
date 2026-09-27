@@ -29,6 +29,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const target = await prisma.user.findUnique({ where: { id } });
     if (!target) return fail("用户不存在", 404);
 
+    // 超管账号为系统级不可变主体：不可被任何管理操作修改（含降级/改密/启停/权限编辑），防止超管互相操作与 API 降级
+    if (target.prems === ROLES.superadmin) {
+      return fail("超级管理员账号不可通过管理操作修改", 403);
+    }
     // 越权防护：不能修改比自己角色等级高的用户；平级也不能改（除非 superadmin 改 superadmin 除外）
     if (!hasRole(auth.user.prems, ROLES.superadmin) && roleRank(target.prems) >= roleRank(auth.user.prems)) {
       return fail("无权修改该用户", 403);
@@ -42,6 +46,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     // 角色变更越权防护
     if (data.prems && !hasRole(auth.user.prems, ROLES.superadmin) && data.prems !== ROLES.user) {
       return fail("无权设置该角色", 403);
+    }
+    // 超管不经 API 授予：任何人都不能把用户提为超级管理员
+    if (data.prems === ROLES.superadmin) {
+      return fail("不能授予超级管理员角色", 403);
     }
     // 系统权限编辑：仅 superadmin（admin 不可提权）
     if (data.permissions !== undefined && !hasRole(auth.user.prems, ROLES.superadmin)) {
@@ -100,6 +108,11 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 
     const target = await prisma.user.findUnique({ where: { id } });
     if (!target) return fail("用户不存在", 404);
+
+    // 超管账号不可删除（系统级主体；含超管删超管）
+    if (target.prems === ROLES.superadmin) {
+      return fail("超级管理员账号不可删除", 403);
+    }
 
     if (!hasRole(auth.user.prems, ROLES.superadmin) && roleRank(target.prems) >= roleRank(auth.user.prems)) {
       return fail("无权删除该用户", 403);

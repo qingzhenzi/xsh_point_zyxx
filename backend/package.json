@@ -13,7 +13,8 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:dump": "tsx prisma/dump-sqlite.ts",
     "db:load": "tsx prisma/load-pg.ts",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "cli:user": "tsx prisma/user-cli.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

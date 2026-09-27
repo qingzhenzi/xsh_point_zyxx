@@ -100,7 +100,7 @@ const manageItems = computed<GridItem[]>(() => [
   { icon: "box", text: "归档数据", to: "/archive", show: ctx.canManage },
   { icon: "manager", text: "组织用户", to: "/orgusers", show: ctx.canManage },
   { icon: "apps-o", text: "组织管理", to: "/orgs", show: ctx.isOwnerAnywhere },
-  { icon: "warning-o", text: "系统管理", to: "/system", show: auth.isSuperadmin },
+  { icon: "warning-o", text: "系统管理", to: "/system", show: auth.canManageUsers },
 ].filter((i) => i.show));
 
 function onTap(item: GridItem) {

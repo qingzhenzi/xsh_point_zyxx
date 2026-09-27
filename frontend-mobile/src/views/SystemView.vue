@@ -13,6 +13,8 @@ import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 const router = useRouter();
 const auth = useAuthStore();
 const isSuper = computed(() => auth.user?.prems === "superadmin");
+/** 页面内兜底：非授权用户直接输 URL 时显示无权（入口已按 canManageUsers 控制显隐） */
+const canAccess = computed(() => auth.loaded && auth.canManageUsers);
 
 const tab = ref(0);
 
@@ -809,6 +811,8 @@ onMounted(() => {
 <template>
   <div>
     <van-nav-bar title="系统管理" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-empty v-if="!canAccess" description="无权访问系统管理（需要管理员角色或「用户管理」权限）" image="search" />
+    <template v-else>
     <van-tabs v-model:active="tab" sticky @change="onTabChange">
       <van-tab title="状态">
         <template v-if="status">
@@ -885,7 +889,7 @@ onMounted(() => {
         <van-search v-model="userQ" placeholder="搜索邮箱/姓名" @update:model-value="onUserSearch" />
         <van-list v-model:loading="userLoading" :finished="userFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadUsers()">
           <van-swipe-cell v-for="u in users" :key="u.id">
-            <div class="m-card user-row" @click="openUser(u)">
+            <div class="m-card user-row" @click="auth.canManageUser(u) && openUser(u)">
               <div class="info">
                 <div class="name-line">
                   <span class="name">{{ u.name }}</span>
@@ -897,8 +901,10 @@ onMounted(() => {
               </div>
             </div>
             <template #right>
-              <van-button square type="primary" text="编辑" class="sq" @click="openUser(u)" />
-              <van-button square type="danger" text="删除" class="sq" @click="removeUser(u)" />
+              <template v-if="auth.canManageUser(u)">
+                <van-button square type="primary" text="编辑" class="sq" @click="openUser(u)" />
+                <van-button square type="danger" text="删除" class="sq" @click="removeUser(u)" />
+              </template>
             </template>
           </van-swipe-cell>
           <van-empty v-if="userFinished && !users.length" description="无匹配用户" :image-size="60" />
@@ -1172,7 +1178,6 @@ onMounted(() => {
               <van-radio-group v-model="userForm.prems" direction="horizontal">
                 <van-radio name="user">用户</van-radio>
                 <van-radio name="admin">管理员</van-radio>
-                <van-radio name="superadmin">超管</van-radio>
               </van-radio-group>
             </template>
           </van-field>
@@ -1350,6 +1355,7 @@ onMounted(() => {
         </template>
       </div>
     </van-popup>
+    </template>
   </div>
 </template>
 

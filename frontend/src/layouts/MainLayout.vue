@@ -26,7 +26,7 @@ const menus = computed(() =>
   [
     { index: "/dashboard", title: "首页", icon: HomeFilled, show: true },
     { index: "/orgs", title: "我的组织", icon: OfficeBuilding, show: true },
-    { index: "/users", title: "用户管理", icon: User, show: auth.hasRole("admin") },
+    { index: "/users", title: "用户管理", icon: User, show: auth.canManageUsers },
     { index: "/alerts", title: "系统公告", icon: Bell, show: auth.hasRole("admin") },
     { index: "/profile", title: "个人中心", icon: Bell, show: true },
     { index: "/system", title: "系统配置", icon: Setting, show: auth.hasRole("admin") },
