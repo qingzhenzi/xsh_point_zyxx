@@ -183,6 +183,8 @@ interface SettingItem {
   value: string;
   hasValue: boolean;
   source: "db" | "env" | "unset";
+  /** 枚举可选值（string 类型专属）：存在时渲染为选择器 */
+  options?: string[];
 }
 const settingItems = ref<SettingItem[]>([]);
 const settingForm = reactive<Record<string, string>>({});
@@ -484,6 +486,13 @@ async function mailQueueAct(action: "retry" | "delete" | "clearSent" | "clearDea
                     <el-option v-for="o in exportOrgs" :key="o.id" :value="o.id" :label="o.name" />
                   </el-select>
                   <div class="set-desc">{{ it.description }}（当前 {{ publicOrgIdsSelected.length }} 个）</div>
+                </el-form-item>
+                <!-- 枚举选择（带 options 的 string） -->
+                <el-form-item v-else-if="it.type === 'string' && it.options" :label="it.label">
+                  <el-select v-model="settingForm[it.key]" style="width: 220px">
+                    <el-option v-for="o in it.options" :key="o" :value="o" :label="o" />
+                  </el-select>
+                  <div class="set-desc">{{ it.description }}</div>
                 </el-form-item>
                 <!-- 密码 -->
                 <el-form-item v-else-if="it.type === 'password'" :label="it.label">

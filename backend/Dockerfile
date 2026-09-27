@@ -22,6 +22,8 @@ COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/bin/user-cli /usr/local/bin/user-cli
+RUN chmod +x /usr/local/bin/user-cli
 
 EXPOSE 3000
 

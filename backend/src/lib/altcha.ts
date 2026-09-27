@@ -1,9 +1,9 @@
 import { createChallenge, verifySolution, sha } from "altcha/lib";
 import { getSetting } from "@/lib/settings";
 
-const ALGORITHM = "SHA-256";
-/** challenge 有效期（毫秒）：过期后 verifySolution 自动拒绝，限制重放窗口 */
-const CHALLENGE_TTL_MS = 10 * 60_000;
+/** 可选摘要算法与各默认值（widget worker 注册表仅支持标准名：SHA-256/SHA-384/SHA-512） */
+type AltchaAlgorithm = "SHA-256" | "SHA-384" | "SHA-512";
+const DEFAULTS = { algorithm: "SHA-256" as AltchaAlgorithm, cost: 100, difficulty: 3, ttlMin: 10 };
 
 /** 已消费的 solution 指纹（防同一 challenge 窗口内重放） */
 const usedSolutions = new Set<string>();
@@ -22,20 +22,44 @@ function isUsed(fingerprint: string) {
 }
 
 /**
- * PoW 难度（keyPrefix 十六进制前缀位数）：求解端需找到哈希十六进制前缀匹配的计数器，
- * 每加 1 难度期望哈希次数 ×16（1≈16 次，2≈256，3≈4千，4≈6.5万，5≈100万）。
- * 浏览器实测难度 3 约 0.5s（桌面 Chrome），手机约 1-3s。
- * 强度来源：组织覆盖（公示页）> 系统设置 > 默认 3。
+ * 强度模型：实际强度 = 难度（试探次数，×16/级） × 成本（每次试探的级联摘要轮数）。
+ * 默认 难度3×成本5 ≈ 2 万次摘要（旧默认成本 1 仅 ≈ 4 千次），桌面浏览器约 1-3s（手机 5-10s）。
+ * 强度来源：组织覆盖（公示页，仅难度）> 系统设置 > 默认值。
  */
 function normalizeDifficulty(n: number): number | null {
   return Number.isFinite(n) && n >= 1 && n <= 5 ? Math.floor(n) : null;
 }
 
-async function getDifficulty(orgOverride?: number | null): Promise<number> {
+/** 算法规范化：兼容 "pbkdf2/sha-512" 写法（仅取摘要部分）；非法值返回 null（回退默认） */
+function normalizeAlgorithm(raw: string | null | undefined): AltchaAlgorithm | null {
+  if (!raw) return null;
+  const s = String(raw).trim().toUpperCase().replace(/^PBKDF2\//, "");
+  return s === "SHA-384" || s === "SHA-512" || s === "SHA-256" ? (s as AltchaAlgorithm) : null;
+}
+
+function normalizeCost(n: number): number | null {
+  return Number.isFinite(n) && n >= 1 && n <= 1000 ? Math.floor(n) : null;
+}
+
+function normalizeTtlMin(n: number): number | null {
+  return Number.isFinite(n) && n >= 1 && n <= 60 ? Math.floor(n) : null;
+}
+
+/** 读取全部挑战参数（系统设置 KV，未配置回退默认；组织覆盖仅作用于难度） */
+async function getChallengeParams(orgOverride?: number | null) {
+  const [rawAlg, rawCost, rawDifficulty, rawTtl] = await Promise.all([
+    getSetting("altcha_algorithm"),
+    getSetting("altcha_cost"),
+    getSetting("altcha_difficulty"),
+    getSetting("altcha_ttl_min"),
+  ]);
   const org = normalizeDifficulty(Number(orgOverride));
-  if (org !== null) return org; // 组织覆盖有效值优先生效（undefined/null/非法值均回退系统）
-  const raw = await getSetting("altcha_difficulty");
-  return normalizeDifficulty(Number(raw)) ?? 3;
+  return {
+    algorithm: normalizeAlgorithm(rawAlg) ?? DEFAULTS.algorithm,
+    cost: normalizeCost(Number(rawCost)) ?? DEFAULTS.cost,
+    difficulty: org !== null ? org : normalizeDifficulty(Number(rawDifficulty)) ?? DEFAULTS.difficulty,
+    ttlMs: (normalizeTtlMin(Number(rawTtl)) ?? DEFAULTS.ttlMin) * 60_000,
+  };
 }
 
 /** 人机验证密钥：优先系统设置（数据库），回退环境变量 */
@@ -45,19 +69,20 @@ export async function getAltchaHmacKey(): Promise<string> {
 }
 
 /**
- * 创建 challenge（供前端 altcha-widget 通过 challengeurl 获取）：带 10 分钟有效期 + 可配置难度。
+ * 创建 challenge（供前端 altcha-widget 通过 challengeurl 获取）：算法/成本/难度/有效期全部由系统设置动态决定。
+ * challenge 参数自描述（随挑战下发），浏览器端自动适配；验证端不依赖本地配置，动态调整向后兼容。
  * @param orgStrengthOverride 组织级难度覆盖（公示页场景传入 org.altchaStrength；null/undefined = 跟随系统设置）
  */
 export async function createAltchaChallenge(orgStrengthOverride?: number | null) {
   const hmacKey = await getAltchaHmacKey();
   if (!hmacKey) return null;
 
-  const difficulty = await getDifficulty(orgStrengthOverride);
+  const { algorithm, cost, difficulty, ttlMs } = await getChallengeParams(orgStrengthOverride);
   return createChallenge({
-    algorithm: ALGORITHM,
-    cost: 1,
+    algorithm,
+    cost,
     keyPrefix: "0".repeat(difficulty),
-    expiresAt: new Date(Date.now() + CHALLENGE_TTL_MS),
+    expiresAt: new Date(Date.now() + ttlMs),
     deriveKey: sha.deriveKey,
     hmacSignatureSecret: hmacKey,
   });
@@ -65,6 +90,7 @@ export async function createAltchaChallenge(orgStrengthOverride?: number | null)
 
 /**
  * 校验前端 altcha-widget 提交的 payload（base64 编码的 { challenge, solution }）。
+ * challenge 参数自描述（算法/成本/前缀随挑战下发），验证端无需同步任何本地配置。
  * 开发环境未设置 ALTCHA_HMAC_KEY 时跳过校验（仅打印警告）。
  */
 export async function verifyAltcha(payloadRaw: string | null | undefined): Promise<boolean> {

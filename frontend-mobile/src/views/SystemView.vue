@@ -727,13 +727,14 @@ interface SettingItem {
   value: string;
   hasValue: boolean;
   source: "db" | "env" | "unset";
+  /** 枚举可选值（string 类型专属）：存在时渲染为选择器 */
+  options?: string[];
 }
 const settingItems = ref<SettingItem[]>([]);
 const settingForm = ref<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
 const GROUP_LABELS: Record<string, string> = { site: "站点 / 存储", mail: "邮件 SMTP", security: "安全", notify: "邮件通知", report: "变动报告 / 备份" };
-
 async function loadSettings() {
   try {
     const d = await systemApi.getSettings();
@@ -990,6 +991,15 @@ onMounted(() => {
                 <template #label>{{ it.description }}</template>
                 <template #value>
                   <van-switch :model-value="(settingForm[it.key] ?? it.value) === '1'" size="20px" @update:model-value="(v: unknown) => (settingForm[it.key] = v ? '1' : '0')" />
+                </template>
+              </van-cell>
+              <!-- 枚举选择（带 options 的 string） -->
+              <van-cell v-else-if="it.type === 'string' && it.options" :title="it.label">
+                <template #label>
+                  {{ it.description }}
+                  <div class="pf-chips">
+                    <span v-for="o in it.options" :key="o" class="chip" :class="{ on: settingForm[it.key] === o }" @click="settingForm[it.key] = o">{{ o }}</span>
+                  </div>
                 </template>
               </van-cell>
               <!-- 密码 -->

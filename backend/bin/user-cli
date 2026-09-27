@@ -1,0 +1,5 @@
+#!/bin/sh
+# 系统用户管理 CLI 快捷入口（容器内 /usr/local/bin/user-cli）
+# 用法：docker exec -it <backend容器> user-cli list
+cd /app 2>/dev/null || cd "$(dirname "$0")/.."
+exec ./node_modules/.bin/tsx prisma/user-cli.ts "$@"

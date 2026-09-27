@@ -17,6 +17,7 @@ export interface SettingDef {
   description: string;
   group: "mail" | "site" | "security" | "notify" | "report";
   env?: string; // 环境变量兜底键名
+  options?: string[]; // 枚举可选值（string 类型专属）：配置后仅允许取列表内值，前端渲染为选择器
 }
 
 export const SETTING_DEFS: SettingDef[] = [
@@ -28,7 +29,10 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: "smtp_pass", label: "SMTP 密码/授权码", type: "password", description: "留空不修改，输入 - 清除", group: "mail", env: "SMTP_PASS" },
   { key: "mail_from", label: "发件人显示", type: "string", description: `如 "积分系统 <noreply@example.com>"`, group: "mail", env: "SMTP_FROM" },
   { key: "altcha_hmac_key", label: "人机验证密钥", type: "password", description: "altcha HMAC 密钥；未配置时人机验证会被跳过，生产必须设置。留空不修改，输入 - 清除", group: "security", env: "ALTCHA_HMAC_KEY" },
-  { key: "altcha_difficulty", label: "人机验证难度", type: "number", description: "工作量证明强度（1-5，每级×16）：1≈16次哈希（几乎无门槛），2≈256次，3≈4千次（约半秒到2秒，推荐默认），4≈6.5万次（约10-30秒，手机明显变慢），5≈100万次（分钟级，仅攻击期临时调高）；公示页可用组织设置单独覆盖", group: "security" },
+  { key: "altcha_algorithm", label: "人机验证算法", type: "string", description: "工作量证明摘要算法：SHA-256（默认）/ SHA-384 / SHA-512（越往后单次求解越重）；随挑战自描述下发，浏览器端自动适配，改动即时对新挑战生效", group: "security", options: ["SHA-256", "SHA-384", "SHA-512"] },
+  { key: "altcha_cost", label: "人机验证求解成本", type: "number", description: "单次试探的摘要迭代轮数（1-1000，默认 5）。实际强度 = 难度 × 成本：默认 难度3×成本5 ≈ 2 万次摘要（比旧默认强 5 倍），桌面求解约 1-2 秒；攻击期建议 难度4 × 成本 5-10（桌面求解 15-60 秒，劝退脚本党；切勿超过，难度5×成本20 会超过浏览器 90 秒求解上限导致无人能通过），过后调回", group: "security" },
+  { key: "altcha_difficulty", label: "人机验证难度", type: "number", description: "工作量证明前缀难度（1-5，每级×16）：1≈16次试探，2≈256，3≈4千（推荐默认），4≈6.5万，5≈100万；实际强度 = 难度 × 求解成本（PBKDF2 迭代轮数）；公示页可用组织设置单独覆盖难度", group: "security" },
+  { key: "altcha_ttl_min", label: "人机验证挑战有效期（分钟）", type: "number", description: "challenge 有效窗口（1-60，默认 10），过期自动作废，限制重放窗口", group: "security" },
   { key: "email_change_daily_limit", label: "邮箱自助修改每日上限", type: "number", description: "用户每天可请求的修改邮箱验证码次数（验证码发到新邮箱验证所有权，altcha 人机验证防刷；0 = 禁止自助修改，只能由管理员代改；默认 3。管理员在用户管理中代改不受此限制）", group: "security" },
   { key: "upload_max_size_mb", label: "附件单文件上限（MB）", type: "number", description: "发分/日程申请的每个附件大小上限（1-50，默认 5）", group: "site" },
   { key: "upload_max_count", label: "单次附件数量上限", type: "number", description: "单条流水/单次申请可附文件个数（1-20，默认 5）", group: "site" },
@@ -56,6 +60,8 @@ const DB_KEYS = new Set(SETTING_DEFS.filter((d) => d.type !== "info").map((d) =>
 const NUM_RANGES: Record<string, [number, number]> = {
   smtp_port: [1, 65535],
   altcha_difficulty: [1, 5],
+  altcha_cost: [1, 1000],
+  altcha_ttl_min: [1, 60],
   upload_max_size_mb: [1, 50],
   upload_max_count: [1, 20],
   upload_org_quota_mb: [10, 4096],
@@ -170,6 +176,19 @@ export async function setSettings(values: Record<string, string>): Promise<strin
       const cur = await prisma.config.findUnique({ where: { key }, select: { value: true } });
       if (cur?.value !== raw) changed.push(key);
       await prisma.config.upsert({ where: { key }, create: { key, value: raw }, update: { value: raw } });
+      continue;
+    }
+
+    if (def.type === "string" && def.options) {
+      // 枚举型 string：仅允许 options 内的值（大小写不敏感，归一化为 options 原写法）；空 = 清除（回退默认）
+      const v = raw.trim().toUpperCase();
+      if (v && !def.options.some((o) => o.toUpperCase() === v))
+        throw new SettingError(`${def.label} 仅支持：${def.options.join(" / ")}`);
+      const norm = def.options.find((o) => o.toUpperCase() === v) ?? "";
+      const cur = await getSetting(key);
+      if (cur !== norm) changed.push(key);
+      if (norm) await prisma.config.upsert({ where: { key }, create: { key, value: norm }, update: { value: norm } });
+      else await prisma.config.deleteMany({ where: { key } });
       continue;
     }
 

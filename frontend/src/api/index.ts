@@ -126,6 +126,8 @@ export interface SystemSettingItem {
   value: string;
   hasValue: boolean;
   source: "db" | "env" | "unset";
+  /** 枚举可选值（string 类型专属）：存在时前端渲染为选择器 */
+  options?: string[];
 }
 
 /** 首页公开组织（免登录接口） */
