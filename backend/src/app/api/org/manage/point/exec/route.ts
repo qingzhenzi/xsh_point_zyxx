@@ -63,6 +63,15 @@ export async function POST(req: Request) {
       const found = await prisma.pointTemplate.findFirst({ where: { id: pointTemplateId, orgId } });
       if (!found) return fail("积分模板不存在", 404);
       if (!found.active) return fail("积分模板已归档", 400);
+      // 服务端范围强校验：分值不得超出模板约束（0 分 = 仅记录操作，豁免）
+      if (point !== 0) {
+        if (found.minPoint == null && found.maxPoint == null) {
+          if (point !== found.point) return fail(`模板「${found.name}」为固定分模板（${found.point} 分），分值需与模板一致`, 400);
+        } else {
+          if (found.minPoint != null && point < found.minPoint) return fail(`分值低于模板「${found.name}」下限 ${found.minPoint}`, 400);
+          if (found.maxPoint != null && point > found.maxPoint) return fail(`分值超过模板「${found.name}」上限 ${found.maxPoint}`, 400);
+        }
+      }
       tpl = { name: found.name, point: found.point };
     }
     let slot: { name: string; startTime: string | null; endTime: string | null } | null = null;

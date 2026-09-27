@@ -15,17 +15,8 @@ const ctx = useOrgCtx();
 const detail = ref<
   (Schedule & {
     events: ScheduleEvent[];
-    changeRequests?: {
-      id: string;
-      status: string;
-      targetType?: string;
-      title?: string | null;
-      content?: string | null;
-      point?: number | null;
-      statusNote?: string | null;
-      active?: boolean;
-      attachments?: { id: string; fileName: string; fileSize: number; mimeType: string }[];
-    }[];
+    /** 申请单本体仅有 status/active 等字段，标题/内容/分值/类型/结论都在 events 上（对齐后端 ScheduleChangeRequest） */
+    changeRequests?: ScheduleChangeRequest[];
   }) | null
 >(null);
 const loading = ref(true);
@@ -150,6 +141,30 @@ function crSlotName(cr: ScheduleChangeRequest) {
   return ev?.scheduleSlot?.timeSlot?.name ?? "";
 }
 
+/* ---------- 申请卡片展示（按事件推导，对齐桌面 MySchedule）：
+   申请单无 targetType/title/content/point/statusNote 字段；驳回后 status 仍为 open（结论记在事件上） ---------- */
+/** 最新提交事件：待审核的那条；都有结论则取最后一条（用于展示标题/内容/分值） */
+function crLastSubmit(cr: ScheduleChangeRequest) {
+  const evs = cr.events ?? [];
+  return evs.find((e) => e.getActive == null) ?? evs[evs.length - 1] ?? null;
+}
+function crTypeText(cr: ScheduleChangeRequest) {
+  const put = cr.events?.find((e) => e.putActive)?.putActive;
+  return put === "failed" ? "失败申请" : put === "done" ? "完成申请" : "";
+}
+/** 申请单状态 = 最后一条事件的 getActive：无→审核中 / failed→已驳回 / close→已关闭 / done→已通过 */
+function crState(cr: ScheduleChangeRequest): { text: string; type: "warning" | "danger" | "success" | "default" } {
+  const evs = cr.events ?? [];
+  const last = evs.length ? evs[evs.length - 1] : null; // 事件按时间正序
+  if (!last || last.getActive == null) return { text: "审核中", type: "warning" };
+  if (last.getActive === "failed") return { text: "已驳回", type: "danger" };
+  if (last.getActive === "close") return { text: "已关闭", type: "default" };
+  return { text: "已通过", type: "success" };
+}
+const crTitle = (cr: ScheduleChangeRequest) => crLastSubmit(cr)?.title ?? "";
+const crContent = (cr: ScheduleChangeRequest) => crLastSubmit(cr)?.content ?? "";
+const crPoint = (cr: ScheduleChangeRequest) => crLastSubmit(cr)?.point ?? null;
+
 /* ---------- 提交申请 ---------- */
 const showSubmit = ref(false);
 const submitting = ref(false);
@@ -166,8 +181,10 @@ const slots = computed(() => detail.value?.slots ?? []);
 /** 多时段 → 提交必选时段 */
 const needSlot = computed(() => slots.value.length > 1);
 const activeTpl = computed(() => (form.value.targetType === "done" ? detail.value?.pointTemplate : detail.value?.failPointTemplate) ?? null);
-/** 模板无 min/max 限制时允许自定义分值 */
-const allowCustomPoint = computed(() => !!activeTpl.value && activeTpl.value.minPoint == null && activeTpl.value.maxPoint == null);
+/** 固定分模板（min/max 均未配置）→ 后端仅接受模板分值或留空，不提供自定义输入 */
+const fixedTpl = computed(() => !!activeTpl.value && activeTpl.value.minPoint == null && activeTpl.value.maxPoint == null);
+/** 范围分模板 → 可在 min/max 内自定义期望分值 */
+const allowCustomPoint = computed(() => !!activeTpl.value && !fixedTpl.value);
 
 function openSubmit() {
   form.value = { targetType: "done", scheduleSlotId: "", title: "", content: "", point: undefined };
@@ -268,6 +285,16 @@ async function submit() {
   // 附件状态检查：全部上传完才能提交
   if (fileList.value.some((f) => f.status === "uploading")) return showToast("附件上传中，请稍候");
   if (fileList.value.some((f) => f.status === "failed")) return showToast("有附件上传失败，请删除后重试");
+  // 期望分值本地预校验（与后端一致：非 0 整数；范围分模板限 min/max）
+  if (form.value.point != null) {
+    if (!Number.isInteger(form.value.point) || form.value.point === 0)
+      return showToast("期望分值需为非 0 整数，或留空按模板默认分");
+    if (activeTpl.value && !fixedTpl.value) {
+      const { minPoint, maxPoint } = activeTpl.value;
+      if ((minPoint != null && form.value.point! < minPoint) || (maxPoint != null && form.value.point! > maxPoint))
+        return showToast(`期望分值需在 ${minPoint ?? "无下限"}~${maxPoint ?? "无上限"} 分内`);
+    }
+  }
   submitting.value = true;
   try {
     await orgApi.mySchedule.submit(
@@ -277,7 +304,8 @@ async function submit() {
         ...(form.value.scheduleSlotId && { scheduleSlotId: form.value.scheduleSlotId }),
         title: form.value.title || undefined,
         content: form.value.content || undefined,
-        ...(form.value.point != null && { point: form.value.point }),
+        // 固定分模板不传自定义分值（后端仅接受模板分值或留空）
+        ...(form.value.point != null && !fixedTpl.value && { point: form.value.point }),
         ...(uploadedIds.size && { attachmentIds: [...uploadedIds.values()] }),
       }
     );
@@ -297,7 +325,7 @@ async function confirmSubmit() {
     await showConfirmDialog({
       title: form.value.targetType === "done" ? "提交完成申请" : "提交失败申请",
       message: activeTpl.value
-        ? `审核通过后将按「${activeTpl.value.name}」${form.value.targetType === "done" ? "发放奖励" : "触发负奖励"}（${activeTpl.value.point} 分）`
+        ? `审核通过后将按「${activeTpl.value.name}」${form.value.targetType === "done" ? "发放奖励" : "触发负奖励"}${fixedTpl.value ? `（${activeTpl.value.point} 分）` : `（默认 ${activeTpl.value.point} 分，实际以审核为准）`}`
         : "该日程未配置模板，审核通过后不会自动发分",
       confirmButtonText: "确认提交",
     });
@@ -360,9 +388,14 @@ async function confirmSubmit() {
         v-if="openAwaiting"
         wrapable
         :scrollable="false"
-        :text="pendingSlotName ? `时段「${pendingSlotName}」的${pendingTypeText}审核中，审核完成后可提交其他时段` : '已有申请在审核中，请等待审核结果'"
+        :text="
+          canSubmit
+            ? '部分时段申请审核中，其他时段仍可单独提交打卡申请'
+            : pendingSlotName
+              ? `时段「${pendingSlotName}」的${pendingTypeText}审核中，请等待审核结果`
+              : '已有申请在审核中，请等待审核结果'
+        "
       />
-      <van-notice-bar v-else-if="openAwaiting && canSubmit" wrapable :scrollable="false" text="部分时段申请审核中，其他时段仍可单独提交打卡申请" />
       <van-notice-bar v-else-if="openRequest" wrapable :scrollable="false" text="上一次申请被驳回，可重新提交申请" />
 
       <!-- 提交入口 -->
@@ -378,16 +411,14 @@ async function confirmSubmit() {
         <div class="card-title">我的申请</div>
         <div v-for="cr in detail.changeRequests" :key="cr.id" class="cr-row">
           <div class="cr-head">
-            <van-tag :type="cr.status === 'open' ? 'warning' : cr.status === 'closed' && cr.statusNote ? 'danger' : 'success'">
-              {{ cr.status === 'open' ? '审核中' : cr.statusNote ? '已驳回' : '已通过' }}
-            </van-tag>
-            <span class="cr-type">{{ cr.targetType === 'done' ? '完成申请' : cr.targetType === 'failed' ? '失败申请' : cr.targetType }}</span>
+            <van-tag :type="crState(cr).type">{{ crState(cr).text }}</van-tag>
+            <span class="cr-type">{{ crTypeText(cr) }}</span>
             <span v-if="crSlotName(cr)" class="cr-slot">（{{ crSlotName(cr) }}）</span>
-            <span v-if="cr.point != null" class="cr-point">{{ cr.point }} 分</span>
+            <span v-if="crPoint(cr) != null" class="cr-point">{{ crPoint(cr) }} 分</span>
           </div>
           <div class="cr-time">{{ fmt(cr.createdAt) }}</div>
-          <div v-if="cr.title" class="cr-title">{{ cr.title }}</div>
-          <div v-if="cr.content" class="cr-content">{{ cr.content }}</div>
+          <div v-if="crTitle(cr)" class="cr-title">{{ crTitle(cr) }}</div>
+          <div v-if="crContent(cr)" class="cr-content">{{ crContent(cr) }}</div>
           <div v-for="ev in cr.events" :key="ev.id">
             <div v-if="ev.getActive && ev.getActive !== 'pending'" class="ev-note">
               {{ ev.getActive === 'done' ? '审核通过' : ev.getActive === 'failed' ? '审核驳回' : '已关闭' }}
@@ -395,7 +426,6 @@ async function confirmSubmit() {
               <template v-if="ev.reviewContent"> · 意见：{{ ev.reviewContent }}</template>
             </div>
           </div>
-          <div v-if="cr.statusNote" class="ev-note">驳回原因：{{ cr.statusNote }}</div>
           <div v-if="attsOf(cr).length" class="cr-atts">
             <template v-for="att in attsOf(cr)" :key="att.id">
               <van-image
@@ -488,9 +518,11 @@ async function confirmSubmit() {
         <!-- 模板预览 -->
         <div class="tpl-hint">
           {{
-            activeTpl
-              ? `按「${activeTpl.name}」${form.targetType === "done" ? "发奖" : "罚分"} ${activeTpl.point} 分${activeTpl.minPoint != null || activeTpl.maxPoint != null ? `（管理员可调 ${activeTpl.minPoint ?? "无下限"}~${activeTpl.maxPoint ?? "无上限"}）` : ""}`
-              : "未配置模板，审核通过后不会自动发分"
+            fixedTpl
+              ? `模板「${activeTpl?.name}」为固定分模板（${activeTpl?.point} 分），无需填写期望分值`
+              : activeTpl
+                ? `留空按「${activeTpl.name}」${form.targetType === "done" ? "发放奖励" : "触发负奖励"} ${activeTpl.point} 分；期望需在 ${activeTpl.minPoint ?? "无下限"}~${activeTpl.maxPoint ?? "无上限"} 分内，实际以审核为准`
+                : "未配置模板，审核通过后不会自动发分"
           }}
         </div>
 

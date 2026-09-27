@@ -70,8 +70,9 @@ function onSearch() {
 
 function switchStatus(s: typeof status.value) {
   if (s === "expired") {
-    // 已过期是独立开关：再次点击取消；选中时清状态筛选
+    // 已过期是独立开关：再次点击取消；选中时清状态（后端 expired=1 强制仅 pending+过期，status 会被忽略）
     expired.value = expired.value === "1" ? "" : "1";
+    if (expired.value === "1") status.value = "all";
   } else {
     status.value = s;
   }

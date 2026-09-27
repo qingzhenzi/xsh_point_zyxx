@@ -16,7 +16,9 @@ export async function GET(req: Request) {
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
 
-    if (!(await canReadOrg(auth.user, orgId, ["org.timeslot.manage"]))) return fail("无权操作该组织", 403);
+    // 读权限放宽给日程角色：创建/编辑日程需读时段做选择器（写操作仍仅 timeslot.manage）
+    if (!(await canReadOrg(auth.user, orgId, ["org.timeslot.manage", "org.schedule.manage", "org.schedule.review", "org.schedule.submit"])))
+      return fail("无权操作该组织", 403);
 
     const archivedOnly = searchParams.get("active") === "false"; // 归档数据页传 active=false
     const { page, pageSize, skip, take } = getPagination(searchParams);

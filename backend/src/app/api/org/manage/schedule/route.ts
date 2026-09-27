@@ -22,7 +22,9 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
-    if (!(await canReadOrg(auth.user, orgId, ["org.schedule.manage", "org.schedule.review"]))) return fail("无权操作该组织", 403);
+    // 读权限含 submit：submit-only 可建日程（POST 接受 submit），列表同步放开避免“能建不能看”
+    if (!(await canReadOrg(auth.user, orgId, ["org.schedule.manage", "org.schedule.review", "org.schedule.submit"])))
+      return fail("无权操作该组织", 403);
 
     const status = searchParams.get("status") || undefined;
     const expiredOnly = searchParams.get("expired") === "1";

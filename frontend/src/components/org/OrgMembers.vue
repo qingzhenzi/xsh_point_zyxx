@@ -358,7 +358,9 @@ async function loadPointContext() {
 
 function selectTemplate(t: PointTemplate) {
   selectedTemplateId.value = t.id;
-  pointForm.value = rangeOf(t).def;
+  const r = rangeOf(t);
+  // 仅当当前分值超出所选模板范围时才重置为默认分；保留操作员已填的有效分值（防“改了 2 分再碰模板被打回 1 分”）
+  pointForm.value = pointForm.value >= r.lo && pointForm.value <= r.hi ? pointForm.value : r.def;
 }
 
 /** 切换加分/扣分后，之前选的模板不再适用，清空选择 */

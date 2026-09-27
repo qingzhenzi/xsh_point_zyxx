@@ -57,6 +57,8 @@ export const taskSchema = z.object({
   workTemplateId: z.string().nullish(),
   pointTemplateId: z.string().nullish(),
   failPointTemplateId: z.string().nullish(),
+  /** actionType=point：实际发放分值（空 = 模板默认分；0 合法 = 仅记录；执行时按模板范围强校验） */
+  point: z.number().int().nullish(),
   /** 生成日程的过期时长（触发后 N 小时过期） */
   expireHours: z.number().int().min(1).max(8760).nullish(),
   // ---- 邮件备份内容（actionType=backup）----
@@ -198,6 +200,21 @@ export async function validateTaskRefs(orgId: string | null, data: TaskInput): P
     if (slots.length !== slotIds.length) return "时段不存在";
     if (slots.some((s) => !s.active)) return "所选时段已归档";
   }
+  // 实际分 × 任务级模板范围校验（逐目标覆盖模板的组合在执行时由 issueTemplatePoints 强校验，单人失败不影响他人）
+  if (data.actionType === "point" && data.point != null && data.pointTemplateId) {
+    const tpl = await prisma.pointTemplate.findFirst({
+      where: { id: data.pointTemplateId, orgId },
+      select: { name: true, point: true, minPoint: true, maxPoint: true },
+    });
+    if (tpl) {
+      if (tpl.minPoint == null && tpl.maxPoint == null) {
+        if (data.point !== tpl.point) return `模板「${tpl.name}」为固定分模板（${tpl.point} 分），实际分需与模板一致或留空`;
+      } else {
+        if (tpl.minPoint != null && data.point < tpl.minPoint) return `实际分低于模板「${tpl.name}」下限 ${tpl.minPoint}`;
+        if (tpl.maxPoint != null && data.point > tpl.maxPoint) return `实际分超过模板「${tpl.name}」上限 ${tpl.maxPoint}`;
+      }
+    }
+  }
   return validateScheduleRefs(orgId, {
     workTemplateId: data.workTemplateId,
     pointTemplateId: data.pointTemplateId,
@@ -229,6 +246,7 @@ export function buildTaskData(data: TaskInput, orgId: string | null) {
       workTemplateId: null,
       pointTemplateId: null,
       failPointTemplateId: null,
+      point: null,
       expireHours: null,
       backupScope: data.backupScope ?? "all",
       backupFormat: data.backupFormat ?? "xlsx",
@@ -261,6 +279,7 @@ export function buildTaskData(data: TaskInput, orgId: string | null) {
       workTemplateId: data.actionType === "schedule" ? data.workTemplateId ?? null : null,
       pointTemplateId: data.pointTemplateId ?? null,
       failPointTemplateId: data.actionType === "schedule" ? data.failPointTemplateId ?? null : null,
+      point: data.actionType === "point" ? data.point ?? null : null,
       expireHours: data.actionType === "schedule" ? data.expireHours ?? null : null,
     };
   }
@@ -290,6 +309,7 @@ export function buildTaskData(data: TaskInput, orgId: string | null) {
     workTemplateId: data.actionType === "schedule" ? data.workTemplateId ?? null : null,
     pointTemplateId: data.pointTemplateId ?? null,
     failPointTemplateId: data.actionType === "schedule" ? data.failPointTemplateId ?? null : null,
+    point: data.actionType === "point" ? data.point ?? null : null,
     expireHours: data.actionType === "schedule" ? data.expireHours ?? null : null,
   };
 }

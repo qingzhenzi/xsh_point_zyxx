@@ -705,6 +705,8 @@ model ScheduledTask {
   workTemplateId      String? @map("work_template_id")
   pointTemplateId     String? @map("point_template_id")
   failPointTemplateId String? @map("fail_point_template_id")
+  /// actionType=point：实际发放分值（空 = 模板默认分；执行时按所选模板范围强校验）
+  point               Int?    @map("point")
   /// 生成日程的过期时长（触发后 N 小时过期；空 = 不过期）
   expireHours Int?      @map("expire_hours")
   // ---- 邮件备份内容（actionType=backup）----

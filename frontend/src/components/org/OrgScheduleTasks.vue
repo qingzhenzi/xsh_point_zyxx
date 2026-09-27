@@ -62,7 +62,10 @@ function actionText(t: ScheduledTask) {
     const fmtLabel: Record<string, string> = { xlsx: "XLSX", json: "JSON", csv: "CSV" };
     return `备份 ${scopeLabel[t.backupScope ?? "org"]} → ${fmtLabel[t.backupFormat ?? "xlsx"]} 邮件`;
   }
-  return t.actionType === "schedule" ? `建日程「${t.title ?? "-"}」` : `发积分「${t.pointTemplate?.name ?? "-"}」`;
+  if (t.actionType === "schedule") return `建日程「${t.title ?? "-"}」`;
+  if (t.actionType === "backup") return desc;
+  const actual = t.point != null ? ` · 实际 ${t.point} 分` : "";
+  return `发积分「${t.pointTemplate?.name ?? "-"}」${actual}`;
 }
 
 function targetText(t: ScheduledTask) {
@@ -83,6 +86,22 @@ function targetText(t: ScheduledTask) {
 /* ---------- 基础选项 ---------- */
 const timeSlots = ref<TimeSlot[]>([]);
 const templates = ref<PointTemplate[]>([]);
+
+/** 发分任务所选模板的分数约束（实际分输入范围；未选模板 = 不限） */
+const issueRange = computed(() => {
+  const t = templates.value.find((x) => x.id === form.pointTemplateId);
+  if (!t) return null;
+  if (t.minPoint == null && t.maxPoint == null) return { fixed: true, lo: t.point, hi: t.point, def: t.point };
+  const lo = Math.min(t.minPoint ?? t.point, t.maxPoint ?? t.point);
+  const hi = Math.max(t.minPoint ?? t.point, t.maxPoint ?? t.point);
+  return { fixed: false, lo, hi, def: t.point >= lo && t.point <= hi ? t.point : lo };
+});
+const issueRangeHint = computed(() => {
+  if (!issueRange.value) return "留空 = 模板默认分";
+  return issueRange.value.fixed
+    ? `固定分模板，实际分需为 ${issueRange.value.def} 分或留空`
+    : `范围 ${issueRange.value.lo}~${issueRange.value.hi}，留空 = 默认 ${issueRange.value.def} 分`;
+});
 const works = ref<WorkTemplate[]>([]);
 const groups = ref<GroupPreset[]>([]);
 
@@ -128,6 +147,8 @@ const form = reactive({
   workTemplateId: "",
   pointTemplateId: "",
   failPointTemplateId: "",
+  /** 发分任务实际分（空 = 模板默认分） */
+  point: undefined as number | undefined,
   expireHours: undefined as number | undefined,
 });
 const targetPool = ref<PoolItem[]>([]);
@@ -139,7 +160,7 @@ function openCreate() {
     name: "", triggerType: "daily", runTime: "09:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "",
     actionType: "schedule", targetAll: false,
     backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org",
-    title: "", content: "", timeSlotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined,
+    title: "", content: "", timeSlotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", point: undefined, expireHours: undefined,
   });
   dialogVisible.value = true;
 }
@@ -182,6 +203,7 @@ function openEdit(row: ScheduledTask) {
     workTemplateId: row.workTemplateId ?? "",
     pointTemplateId: row.pointTemplateId ?? "",
     failPointTemplateId: row.failPointTemplateId ?? "",
+    point: row.point ?? undefined,
     expireHours: row.expireHours ?? undefined,
   });
   dialogVisible.value = true;
@@ -237,6 +259,7 @@ function buildPayload() {
     workTemplateId: form.actionType === "schedule" ? form.workTemplateId || null : null,
     pointTemplateId: form.pointTemplateId || null,
     failPointTemplateId: form.actionType === "schedule" ? form.failPointTemplateId || null : null,
+    point: form.actionType === "point" ? form.point ?? null : null,
     expireHours: form.actionType === "schedule" ? form.expireHours ?? null : null,
   };
 }
@@ -649,6 +672,15 @@ onMounted(async () => {
             <el-select v-model="form.pointTemplateId" filterable style="width: 100%">
               <el-option v-for="t in templates" :key="t.id" :label="`${t.name}（${t.point}分）`" :value="t.id" />
             </el-select>
+          </el-form-item>
+          <el-form-item label="实际分">
+            <el-input-number
+              v-model="form.point"
+              :min="issueRange?.lo"
+              :max="issueRange?.hi"
+              placeholder="模板默认分"
+            />
+            <span class="field-hint" style="margin-left: 8px">{{ issueRangeHint }}</span>
           </el-form-item>
         </template>
       </el-form>

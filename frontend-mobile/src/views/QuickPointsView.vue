@@ -86,7 +86,11 @@ const isRangeTpl = computed(() => !!activeTpl.value && (activeTpl.value.minPoint
 
 const pointValue = computed<number | null>(() => {
   if (tplId.value == null) return customPoint.value ?? null;
-  return activeTpl.value?.point ?? null;
+  const t = activeTpl.value;
+  if (!t) return null;
+  // 范围分模板：以输入框为准（留空 = 模板默认分）；固定分模板：模板分。
+  // 修复：此前选中模板时固定返回模板默认分，输入框填写的分值被无视（UI 让填 2 实发 1）。
+  return isRangeTpl.value ? customPoint.value ?? t.point : t.point;
 });
 
 function pickTpl(id: string | null) {
@@ -174,9 +178,12 @@ async function submit() {
   if (!pickedIds.value.length) return showToast("请先选择成员");
   // 0 分合法（仅记录操作，不改变余额），只拦未选模板且未填分值
   if (pointValue.value == null) return showToast("请选择模板或填写分值");
-  if (isRangeTpl.value && customPoint.value == null) {
-    // 范围模板需要分值
-    return showToast("请填写发放分值");
+  // 范围分模板：输入框分值需在模板范围内（留空 = 模板默认分）
+  if (tplId.value && isRangeTpl.value && customPoint.value != null) {
+    const t = activeTpl.value!;
+    const lo = Math.min(t.minPoint ?? t.point, t.maxPoint ?? t.point);
+    const hi = Math.max(t.minPoint ?? t.point, t.maxPoint ?? t.point);
+    if (customPoint.value < lo || customPoint.value > hi) return showToast(`分值需在 ${lo} ~ ${hi} 之间`);
   }
   try {
     await showConfirmDialog({

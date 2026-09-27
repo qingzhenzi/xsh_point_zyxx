@@ -380,7 +380,14 @@ const issuing = ref(false);
 
 const issueActiveTpl = computed(() => issueTpls.value.find((t) => t.id === issueTplId.value) ?? null);
 const issueIsRange = computed(() => !!issueActiveTpl.value && (issueActiveTpl.value.minPoint != null || issueActiveTpl.value.maxPoint != null));
-const issuePoint = computed<number | null>(() => (issueTplId.value == null ? issueCustom.value ?? null : issueActiveTpl.value?.point ?? null));
+// 分值优先级：自定义 > 范围模板输入框（留空 = 模板默认分） > 固定模板分。
+// 修复：此前选中范围模板时固定返回模板默认分，忽略输入框填写的分值（UI 让填 2 实发 1）。
+const issuePoint = computed<number | null>(() => {
+  if (issueTplId.value == null) return issueCustom.value ?? null;
+  const t = issueActiveTpl.value;
+  if (!t) return null;
+  return issueIsRange.value ? issueCustom.value ?? t.point : t.point;
+});
 
 async function openIssue() {
   if (!selectedIds.value.length) return showToast("请先选择成员");
@@ -400,6 +407,13 @@ async function openIssue() {
 async function submitIssue() {
   // 0 分合法（仅记录操作），只拦未填分值
   if (issuePoint.value == null) return showToast("请选择模板或填写分值");
+  // 范围分模板：输入框分值需在模板范围内（后端不再二次校验，前端拦住避免整批失败）
+  if (issueTplId.value && issueIsRange.value && issueCustom.value != null) {
+    const t = issueActiveTpl.value!;
+    const lo = Math.min(t.minPoint ?? t.point, t.maxPoint ?? t.point);
+    const hi = Math.max(t.minPoint ?? t.point, t.maxPoint ?? t.point);
+    if (issueCustom.value < lo || issueCustom.value > hi) return showToast(`分值需在 ${lo} ~ ${hi} 之间`);
+  }
   issuing.value = true;
   const note = issueNote.value.trim();
   try {

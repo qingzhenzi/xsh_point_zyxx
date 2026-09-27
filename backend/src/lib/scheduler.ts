@@ -109,6 +109,8 @@ async function executeTask(
     /** 任务多目标池（子表行，kind: member|group + 逐目标模板覆盖） */
     targets?: unknown;
     workTemplateId?: string | null; pointTemplateId?: string | null; failPointTemplateId?: string | null;
+    /** actionType=point：实际发放分值（空 = 模板默认分） */
+    point?: number | null;
     expireHours?: number | null;
     // ---- 邮件备份（actionType=backup）----
     backupScope?: string | null; backupFormat?: string | null; backupOrgId?: string | null;
@@ -196,6 +198,8 @@ async function executeTask(
               orgId,
               orgMemberId,
               templateId: tplId,
+              // 实际分覆盖：任务级 point（空 = 模板默认分）；与所选模板范围不符时该成员发放失败并记入明细
+              amountOverride: task.point ?? null,
               note: `${task.triggerType === "member_created" ? "条件任务" : "定时任务"}：${task.name}`,
               operator: operator ?? { id: null, name: "系统" },
               notify: true,

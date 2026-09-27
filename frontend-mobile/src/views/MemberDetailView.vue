@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 成员详情：余额/统计/趋势/时段统计/发分(附件+时段)/编辑(手机邮箱)/绑定/流水(日期筛选+附件详情) */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type PointTemplate, type PointLog, type TimeSlot } from "@/api";
@@ -47,6 +47,14 @@ const showIssue = ref(false);
 const templates = ref<PointTemplate[]>([]);
 const slots = ref<TimeSlot[]>([]);
 const issueForm = ref({ tplId: "", point: undefined as number | undefined, note: "", slotId: "" });
+// 切到固定分模板时，分值自动对齐模板（避免残留其他模板/自定义分值，提交被服务端范围校验拒绝）
+watch(
+  () => issueForm.value.tplId,
+  (id) => {
+    const t = id ? tplMeta(id) : null;
+    if (t && t.minPoint == null && t.maxPoint == null) issueForm.value.point = t.point;
+  }
+);
 const issueFiles = ref<File[]>([]);
 const issueSaving = ref(false);
 

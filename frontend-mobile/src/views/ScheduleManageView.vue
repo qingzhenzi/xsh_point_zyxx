@@ -3,7 +3,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast, showImagePreview } from "vant";
-import { orgApi, type Schedule, type ScheduleEvent, type TimeSlot, type PointTemplate, type WorkTemplate, type ScheduleAttachment, type OrgMember } from "@/api";
+import { orgApi, type Schedule, type ScheduleEvent, type TimeSlot, type PointTemplate, type WorkTemplate, type ScheduleAttachment } from "@/api";
 import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
@@ -13,7 +13,6 @@ const router = useRouter();
 const ctx = useOrgCtx();
 
 const list = ref<Schedule[]>([]);
-const page = ref(1);
 const total = ref(0);
 const loading = ref(false);
 const finished = ref(false);
@@ -37,28 +36,32 @@ const expiredOptions = [
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 function onSearch() {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => loadPage(true), 350);
+  searchTimer = setTimeout(() => loadPage(), 350);
 }
 
-/** pageSize 取大值：组日程按 batchId 聚合，避免分页拆散同一批次 */
-async function loadPage(reset = false) {
-  if (!ctx.orgId) return;
-  if (reset) {
-    page.value = 1;
-    finished.value = false;
-  }
-  loading.value = true;
-  try {
-    const d = await orgApi.schedule.list(ctx.orgId, {
-      page: page.value,
-      pageSize: 200,
+/** 全量拉取：组日程按 batchId 聚合需要完整数据；后端单页上限 100（pageSize 再大也被鈐到 100），循环翻页取完 */
+async function fetchAll(): Promise<Schedule[]> {
+  const acc: Schedule[] = [];
+  for (let p = 1; ; p++) {
+    const d = await orgApi.schedule.list(ctx.orgId!, {
+      page: p,
+      pageSize: 100,
       active: active.value ? "true" : "false",
       status: status.value || undefined,
       q: q.value || undefined,
       ...(expired.value && { expired: "1" }),
     });
-    total.value = d.total;
-    list.value = reset ? d.list : [...list.value, ...d.list];
+    acc.push(...d.list);
+    if (!d.list.length || acc.length >= d.total || p >= 30) return acc; // 30 页 × 100 保险上限
+  }
+}
+async function loadPage() {
+  if (!ctx.orgId) return;
+  loading.value = true;
+  try {
+    const d = await fetchAll();
+    total.value = d.length;
+    list.value = d;
     finished.value = true;
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
@@ -237,7 +240,7 @@ async function saveForm() {
     navigator.vibrate?.(20);
     showToast({ type: "success", message: memberIds.length > 1 ? `已创建组日程（${r.created} 名成员）` : "已创建日程" });
     showForm.value = false;
-    loadPage(true);
+    loadPage();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "创建失败");
   } finally {
@@ -270,7 +273,7 @@ function toggleAll() {
 /** 操作后刷新列表并按 rep 行重找弹层（批次化后 key 会从 single: 变为 batch:） */
 async function reloadKeepBatch() {
   const repId = batch.value?.rep.id;
-  await loadPage(true);
+  await loadPage();
   if (repId) batch.value = groups.value.find((g) => g.rows.some((r) => r.id === repId)) ?? null;
   selIds.value = [];
 }
@@ -281,14 +284,15 @@ const editTargets = ref<Schedule[]>([]);
 const editForm = ref({ title: "", content: "", slotIds: [] as string[], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "", orgMemberId: "", orgMemberName: "" });
 
 /* ---------- 编辑换人（临时换人：换绑负责成员） ---------- */
-const editMembers = ref<OrgMember[]>([]);
+const editMembers = ref<{ id: string; name: string }[]>([]);
 const showMemberPick = ref(false);
 const memberColumns = computed(() => editMembers.value.map((m) => ({ text: m.name, value: m.id })));
 const editMemberName = computed(() => editForm.value.orgMemberName || "不指定");
 async function openMemberPick() {
   if (!editMembers.value.length) {
     try {
-      const data = await orgApi.listUsers(ctx.orgId!, { page: 1, pageSize: 200, active: true });
+      // 日程专用轻量成员接口（仅需日程权限；manage/user 要求 member 权限，日程管理员会 403）
+      const data = await orgApi.scheduleTargets(ctx.orgId!, { kind: "member", page: 1, pageSize: 200 });
       editMembers.value = data.list;
     } catch {
       return showToast("成员加载失败");
@@ -371,7 +375,7 @@ async function saveEdit() {
     navigator.vibrate?.(15);
     showToast({ type: "success", message: `已更新 ${okN}/${editTargets.value.length}${errs.length ? `（${errs.length} 条跳过）` : ""}` });
     editTargets.value = [];
-    loadPage(true);
+    loadPage();
   } finally {
     saving.value = false;
   }
@@ -434,7 +438,7 @@ async function doArchive(targets: Schedule[], activeState: boolean, reason?: str
   archiveTargets.value = [];
   // 从批次弹层内操作时同步刷新批次数据，避免弹层内成员状态陈旧
   if (batch.value) await reloadKeepBatch();
-  else loadPage(true);
+  else loadPage();
 }
 function confirmArchive() {
   const targets = archiveTargets.value;
@@ -483,6 +487,11 @@ async function doReview() {
   const targets = reviewTargets.value;
   if (!targets.length) return;
   if (reviewForm.value.targetType === "failed" && !reviewForm.value.content.trim()) return showToast("标记失败需填写原因");
+  if (reviewForm.value.targetType !== "reject" && reviewForm.value.point != null) {
+    // 与后端一致：分值必须是非 0 整数；批量结评不展示该输入，按各成员模板默认分
+    const p = reviewForm.value.point;
+    if (!Number.isInteger(p) || p === 0) return showToast("调整分值需为非 0 整数，或留空按模板默认分");
+  }
   saving.value = true;
   let okN = 0;
   const errs: string[] = [];
@@ -500,7 +509,7 @@ async function doReview() {
         showToast({ type: "success", message: "已驳回，申请保持受理中，成员可补充后重新提交" });
         reviewTargets.value = [];
         if (batch.value) await reloadKeepBatch();
-        else loadPage(true);
+        else loadPage();
       } catch (e) {
         showToast(e instanceof Error ? e.message : "驳回失败");
       }
@@ -524,7 +533,7 @@ async function doReview() {
     showToast({ type: "success", message: okN ? `已结评 ${okN}/${targets.length}${errs.length ? `（${errs.length} 条失败）` : ""}` : errs[0] || "结评失败" });
     reviewTargets.value = [];
     if (batch.value) await reloadKeepBatch();
-    else loadPage(true);
+    else loadPage();
   } finally {
     saving.value = false;
   }
@@ -675,7 +684,7 @@ async function openAllEvents() {
               const idx = evs.indexOf(ev);
               for (let k = idx - 1; k >= 0; k--) if (["create", "edit", "task"].includes(evs[k].type)) { prev = evs[k]; break; }
             }
-            collected.push({ memberName: d.orgMember?.name ?? d.snapshot?.memberName ?? r.orgMember?.name ?? "—", status: d.status, ev, prev });
+            collected.push({ memberName: d.orgMember?.name ?? r.orgMember?.name ?? "—", status: d.status, ev, prev });
           }
         }
       });
@@ -710,7 +719,7 @@ function downloadAtt(att: ScheduleAttachment) {
 
 onMounted(async () => {
   await loadBase();
-  loadPage(true);
+  loadPage();
 });
 </script>
 
@@ -719,14 +728,14 @@ onMounted(async () => {
     <van-nav-bar title="日程管理" left-arrow fixed placeholder @click-left="router.back()" />
     <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="filter-row">
-      <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage(true)" />
+      <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage()" />
       <van-dropdown-menu class="status-menu">
-        <van-dropdown-item v-model="status" :options="statusOptions" @change="() => loadPage(true)" />
-        <van-dropdown-item v-model="expired" :options="expiredOptions" @change="() => loadPage(true)" />
+        <van-dropdown-item v-model="status" :options="statusOptions" @change="() => loadPage()" />
+        <van-dropdown-item v-model="expired" :options="expiredOptions" @change="() => loadPage()" />
       </van-dropdown-menu>
     </div>
 
-    <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); loadPage(true); }">
+    <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); loadPage(); }">
       <div v-if="loading && !list.length" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
         <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
@@ -905,7 +914,7 @@ onMounted(async () => {
         <template v-if="detail">
           <van-cell-group inset>
             <van-cell title="标题" :value="detail.title" />
-            <van-cell title="成员" :value="detail.orgMember?.name ?? detail.snapshot?.memberName ?? '—'" />
+            <van-cell title="成员" :value="detail.orgMember?.name ?? '—'" />
             <van-cell title="状态" :value="STATUS_TEXT[detail.status] ?? detail.status" />
             <van-cell v-if="detail.content" title="说明" :label="detail.content" />
             <van-cell v-if="detail.expireTime" title="截止" :value="fmtDateTime(detail.expireTime)" />
@@ -1148,7 +1157,8 @@ onMounted(async () => {
               </div>
             </template>
           </van-field>
-          <van-field v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 各成员模板默认分" />
+          <van-field v-if="reviewTargets.length === 1" v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 模板默认分" />
+          <div v-else-if="reviewForm.targetType !== 'reject'" class="form-hint">批量结评按各成员模板默认分发放，不支持统一调整分值</div>
         </template>
         <van-field v-model="reviewForm.content" label="原因/备注" type="textarea" rows="2" autosize maxlength="100" :placeholder="reviewForm.targetType === 'reject' ? '驳回原因（建议填写，成员可见）' : reviewForm.targetType === 'failed' ? '标记失败必填' : '选填'" />
       </van-cell-group>

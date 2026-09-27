@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { canManageOrg, canWriteOrg } from "@/lib/org";
-import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { canReadOrg, canWriteOrg } from "@/lib/org";
+import { ok, fail, handleError, zodMessage, BizError } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, buildSlotsSnapshot, validateScheduleRefs, validateScheduleSlots } from "@/lib/schedule";
 import { notifyScheduleLifecycle } from "@/lib/notify";
@@ -17,11 +17,16 @@ const scheduleInclude = {
   failPointTemplate: { select: { id: true, name: true, point: true, minPoint: true, maxPoint: true } },
 } satisfies Prisma.ScheduleInclude;
 
-/** 管理者 OR 日程目标成员（已绑定账号）可查看详情 */
+/** 管理者（owner/superadmin 或持日程读权限的 RBAC 用户）OR 日程目标成员（已绑定账号）可查看详情 */
 async function canViewSchedule(userId: string, scheduleId: string) {
   const schedule = await prisma.schedule.findUnique({ where: { id: scheduleId } });
   if (!schedule) return { schedule: null, allowed: false, manager: false };
-  const manager = await canManageOrg({ id: userId } as never, schedule.orgId).catch(() => false);
+  // 原 canManageOrg 仅 owner/superadmin，持 org.schedule.* 权限的 RBAC 管理员会被 403；改为按日程权限判定
+  const manager = await canReadOrg({ id: userId } as never, schedule.orgId, [
+    "org.schedule.manage",
+    "org.schedule.review",
+    "org.schedule.submit",
+  ]).catch(() => false);
   if (manager) return { schedule, allowed: true, manager: true };
   const mine = await prisma.orgMember.findFirst({ where: { orgId: schedule.orgId, userId } });
   return { schedule, allowed: !!mine && schedule.orgMemberId === mine.id, manager: false };
@@ -152,11 +157,30 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const updated = await prisma.$transaction(async (tx) => {
       const row = await tx.schedule.update({ where: { id }, data: next, include: scheduleInclude });
       if (nextSlotIds !== null) {
-        // 多时段重建（仅 pending 日程可编辑，不存在已发分时段被覆盖的问题）
-        await tx.scheduleSlot.deleteMany({ where: { scheduleId: id } });
-        if (nextSlotIds.length) {
+        // 重建时段（仅 pending 日程可编辑）：已发放奖励/负奖励的时段不可移除，且保留原行，
+        // 避免抹掉发放时间戳后成员重复申请 → 重复发分（时段级结评后日程仍是 pending）
+        const existingSlots = await tx.scheduleSlot.findMany({
+          where: { scheduleId: id },
+          include: { timeSlot: { select: { name: true } } },
+        });
+        const issuedSlots = existingSlots.filter((s) => s.rewardIssuedAt || s.punishIssuedAt);
+        const nextTsSet = new Set(nextSlotIds);
+        const removedIssued = issuedSlots.filter((s) => !nextTsSet.has(s.timeSlotId));
+        if (removedIssued.length) {
+          throw new BizError(
+            `时段「${removedIssued.map((s) => s.timeSlot?.name ?? s.timeSlotId).join("、")}」已发放过分值，不可移除；如需调整请先处理该时段`,
+            400
+          );
+        }
+        const keepIds = issuedSlots.map((s) => s.id);
+        await tx.scheduleSlot.deleteMany({
+          where: { scheduleId: id, ...(keepIds.length ? { id: { notIn: keepIds } } : {}) },
+        });
+        const keptTs = new Set(issuedSlots.map((s) => s.timeSlotId));
+        const toCreate = nextSlotIds.filter((ts) => !keptTs.has(ts));
+        if (toCreate.length) {
           await tx.scheduleSlot.createMany({
-            data: nextSlotIds.map((timeSlotId) => ({ orgId: schedule.orgId, scheduleId: id, timeSlotId })),
+            data: toCreate.map((timeSlotId) => ({ orgId: schedule.orgId, scheduleId: id, timeSlotId })),
           });
         }
       }

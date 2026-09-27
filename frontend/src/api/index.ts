@@ -524,6 +524,14 @@ export interface ScheduleChangeEvent {
   attachments?: ScheduleAttachment[];
 }
 
+/** 日程场景轻量目标（kind=group 时带组内成员；详情见后端 /org/manage/schedule/targets） */
+export interface ScheduleTarget {
+  id: string;
+  name: string;
+  description?: string | null;
+  members?: { id: string; name: string }[];
+}
+
 /** 日程状态变化申请 */
 export interface ScheduleChangeRequest {
   id: string;
@@ -589,6 +597,8 @@ export interface ScheduledTask {
   workTemplateId: string | null;
   pointTemplateId: string | null;
   failPointTemplateId: string | null;
+  /** actionType=point：实际发放分值（空 = 模板默认分） */
+  point: number | null;
   expireHours: number | null;
   // ---- 邮件备份（actionType=backup）----
   backupScope?: "all" | "org" | "users" | "public" | "archive" | null;
@@ -1417,6 +1427,17 @@ export const orgApi = {
   /** 日程申请附件下载/预览地址（管理者/提交人/目标成员可访问） */
   scheduleAttachmentUrl: (id: string, download = false) =>
     `/api/org/schedule/attachment/${id}${download ? "?download=1" : ""}`,
+
+  /** 日程场景轻量目标列表（成员/分组；仅需日程读权限，供日程创建/换人选择器使用） */
+  scheduleTargets: (
+    orgId: string,
+    params?: { kind?: "member" | "group"; q?: string; page?: number; pageSize?: number }
+  ) =>
+    request<Paged<ScheduleTarget>>({
+      method: "GET",
+      url: "/org/manage/schedule/targets",
+      params: { orgId, kind: "member", ...params },
+    }),
 };
 
 /** 定时任务创建/编辑载荷 */
@@ -1455,6 +1476,8 @@ export interface TaskPayload {
   workTemplateId?: string | null;
   pointTemplateId?: string | null;
   failPointTemplateId?: string | null;
+  /** actionType=point：实际发放分值（空 = 模板默认分；0 = 仅记录） */
+  point?: number | null;
   expireHours?: number | null;
   // ---- 邮件备份（actionType=backup）----
   backupScope?: "all" | "org" | "users" | "public" | "archive";

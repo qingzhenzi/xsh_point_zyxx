@@ -147,12 +147,14 @@ const form = ref({
   workTemplateId: "",
   pointTemplateId: "",
   failPointTemplateId: "",
+  /** 发分任务实际分（空 = 模板默认分） */
+  point: undefined as number | undefined,
   expireHours: undefined as number | undefined,
 });
 
 function openCreate() {
   editingTask.value = null;
-  form.value = { name: "", triggerType: "daily", runTime: "08:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "", actionType: "schedule", backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org", pool: [], title: "", content: "", slotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireHours: undefined };
+  form.value = { name: "", triggerType: "daily", runTime: "08:00", weekday: 1, dayOfMonth: 1, month: 1, onceAt: "", actionType: "schedule", backupScope: "org", backupFormat: "xlsx", backupDataset: "point_logs", backupTargetScope: "org", pool: [], title: "", content: "", slotIds: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", point: undefined, expireHours: undefined };
   showForm.value = true;
 }
 
@@ -182,6 +184,7 @@ function openEdit(t: ScheduledTask) {
     workTemplateId: t.workTemplateId ?? "",
     pointTemplateId: t.pointTemplateId ?? "",
     failPointTemplateId: t.failPointTemplateId ?? "",
+    point: t.point ?? undefined,
     expireHours: t.expireHours ?? undefined,
   };
   showForm.value = true;
@@ -255,6 +258,7 @@ function buildPayload() {
     workTemplateId: f.workTemplateId || null,
     pointTemplateId: f.pointTemplateId || null,
     failPointTemplateId: f.failPointTemplateId || null,
+    ...(f.actionType === "point" && { point: f.point ?? null }),
   };
   return base;
 }
@@ -442,7 +446,10 @@ onMounted(async () => {
               <span>{{ triggerName(t) }} · {{ triggerDesc(t) }}</span>
             </div>
             <div v-if="t.actionType === 'backup'" class="t-meta">备份：{{ BACKUP_SCOPE_TEXT[t.backupScope ?? "org"] }} → {{ BACKUP_FMT_TEXT[t.backupFormat ?? "xlsx"] }} · 收件：{{ t.backupTargetScope === "both" ? "系统+组织" : t.backupTargetScope === "system" ? "系统" : "组织" }}</div>
-            <div v-else class="t-meta">目标：{{ targetDesc(t) }}</div>
+            <template v-else>
+              <div v-if="t.actionType === 'point'" class="t-meta">发放：{{ tplName(t.pointTemplateId) || "按目标覆盖模板" }}{{ t.point != null ? ` · 实际 ${t.point} 分` : " · 模板默认分" }}</div>
+              <div class="t-meta">目标：{{ targetDesc(t) }}</div>
+            </template>
             <div v-if="t.nextRunAt && t.active" class="t-next">下次执行：{{ new Date(t.nextRunAt).toLocaleString() }}</div>
           </div>
           <template #right>
@@ -544,6 +551,13 @@ onMounted(async () => {
             <van-cell title="失败模板" :value="tplName(form.failPointTemplateId) || '不指定'" is-link @click="pickField = 'failPointTemplateId'" />
           </van-cell-group>
         </template>
+        <template v-if="form.actionType === 'point'">
+          <div class="form-sec">实际分（选填）</div>
+          <van-cell-group inset>
+            <van-field v-model.number="form.point" label="实际分" type="digit" placeholder="留空 = 模板默认分" />
+          </van-cell-group>
+          <div class="form-hint">范围模板需在模板范围内，执行时按每名成员实际所选模板校验；0 分 = 仅记录</div>
+        </template>
         <div style="height: 20px" />
       </div>
       <div class="popup-foot safe-bottom">
@@ -633,6 +647,7 @@ onMounted(async () => {
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .form-scroll { overflow-y: auto; max-height: calc(94vh - 110px); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.form-hint { font-size: 12px; color: #969799; padding: 6px 18px 0; line-height: 1.5; }
 .pad-h { padding: 0 16px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }
 .chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; }

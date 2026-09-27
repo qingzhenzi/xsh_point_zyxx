@@ -7,7 +7,7 @@
  */
 import { ref, watch } from "vue";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, type OrgMember, type PointTemplate, type WorkTemplate, type GroupPreset } from "@/api";
+import { orgApi, type PointTemplate, type WorkTemplate } from "@/api";
 
 export interface PoolItem {
   key: string;
@@ -32,17 +32,30 @@ const props = withDefaults(
 
 const pool = defineModel<PoolItem[]>({ default: () => [] });
 
+type PickMember = { id: string; name: string; description?: string | null };
+interface PickerGroup { id: string; name: string; members: { id: string; name: string }[] }
+
 const show = ref(false);
 const q = ref("");
 const searching = ref(false);
-const members = ref<OrgMember[]>([]);
-const groups = ref<GroupPreset[]>([]);
+const members = ref<PickMember[]>([]);
+const groups = ref<PickerGroup[]>([]);
 const pickMode = ref<"member" | "group">("member");
 
 async function loadGroups() {
   try {
-    const data = await orgApi.listGroups(props.orgId, { page: 1, pageSize: 200, active: true });
-    groups.value = data.list;
+    if (props.mode === "schedule") {
+      // 日程模式走日程专用目标接口：仅需日程权限（listGroups 要求 group.manage，日程管理员会 403）
+      const data = await orgApi.scheduleTargets(props.orgId, { kind: "group", page: 1, pageSize: 200 });
+      groups.value = data.list.map((g) => ({ id: g.id, name: g.name, members: g.members ?? [] }));
+    } else {
+      const data = await orgApi.listGroups(props.orgId, { page: 1, pageSize: 200, active: true });
+      groups.value = data.list.map((g) => ({
+        id: g.id,
+        name: g.name,
+        members: (g.groupMembers ?? []).map((m) => ({ id: m.orgMemberId, name: m.orgMember?.name ?? "" })).filter((m) => m.name),
+      }));
+    }
   } catch {
     groups.value = [];
   }
@@ -54,8 +67,14 @@ function searchMembers(kw: string) {
   timer = setTimeout(async () => {
     searching.value = true;
     try {
-      const data = await orgApi.listUsers(props.orgId, { page: 1, pageSize: 30, active: true, q: kw || undefined });
-      members.value = data.list;
+      if (props.mode === "schedule") {
+        // 同上：日程模式下用专用接口搜成员，避免 manage/user 403
+        const data = await orgApi.scheduleTargets(props.orgId, { kind: "member", page: 1, pageSize: 30, ...(kw ? { q: kw } : {}) });
+        members.value = data.list;
+      } else {
+        const data = await orgApi.listUsers(props.orgId, { page: 1, pageSize: 30, active: true, q: kw || undefined });
+        members.value = data.list.map((m) => ({ id: m.id, name: m.name, description: m.description }));
+      }
     } catch {
       members.value = [];
     } finally {
@@ -76,7 +95,7 @@ watch(q, (v) => searchMembers(v));
 const hasMember = (id: string) => pool.value.some((p) => p.kind === "member" && p.orgMemberId === id);
 const hasGroup = (id: string) => pool.value.some((p) => p.kind === "group" && p.groupId === id);
 
-function toggleMember(m: OrgMember) {
+function toggleMember(m: PickMember) {
   if (hasMember(m.id)) {
     pool.value = pool.value.filter((p) => !(p.kind === "member" && p.orgMemberId === m.id));
     return;
@@ -85,8 +104,8 @@ function toggleMember(m: OrgMember) {
   navigator.vibrate?.(8);
 }
 
-function toggleGroup(g: GroupPreset) {
-  const gm = g.groupMembers ?? [];
+function toggleGroup(g: PickerGroup) {
+  const gm = g.members;
   if (props.mode === "task") {
     pool.value = hasGroup(g.id)
       ? pool.value.filter((p) => !(p.kind === "group" && p.groupId === g.id))
@@ -218,7 +237,7 @@ defineExpose({ openPicker });
           <div v-for="g in groups" :key="g.id" class="pick-row" @click="toggleGroup(g)">
             <van-icon :name="hasGroup(g.id) ? 'checked' : 'label-o'" :color="hasGroup(g.id) ? '#1989fa' : '#ee9c01'" size="20" />
             <span class="pick-name">{{ g.name }}</span>
-            <span class="pick-desc">{{ g.groupMembers?.length ?? 0 }} 人</span>
+            <span class="pick-desc">{{ g.members.length }} 人</span>
           </div>
           <van-empty v-if="!groups.length" description="无分组" :image-size="50" />
         </div>
