@@ -170,6 +170,14 @@ function openReview() {
   Object.assign(reviewForm, { targetType: "done", point: undefined, content: "", slotIds: slots.value.map((s) => s.id) });
   showReview.value = true;
 }
+const reviewAllPicked = computed(() => slots.value.length > 0 && reviewForm.slotIds.length === slots.value.length);
+function toggleReviewSlot(id: string) {
+  reviewForm.slotIds = reviewForm.slotIds.includes(id) ? reviewForm.slotIds.filter((x) => x !== id) : [...reviewForm.slotIds, id];
+  navigator.vibrate?.(8);
+}
+function toggleReviewSlotsAll() {
+  reviewForm.slotIds = reviewAllPicked.value ? [] : slots.value.map((s) => s.id);
+}
 async function doReview() {
   const s = detail.value;
   if (!s) return;
@@ -178,6 +186,10 @@ async function doReview() {
     const p = reviewForm.point;
     if (!Number.isInteger(p) || p === 0) return showToast("调整分值需为非 0 整数，或留空按模板默认分");
   }
+  // 多时段日程一律按时段结评：每个所选时段各记一条状态记录并独立发分（已发放的自动跳过），
+  // 全部时段处理完毕后日程自动完成；整条结评不会标记时段发放，会残留“时段未发放”状态
+  const slotMode = reviewForm.targetType !== "reject" && slots.value.length > 1;
+  if (slotMode && !reviewForm.slotIds.length) return showToast("请至少勾选一个结评时段");
   saving.value = true;
   try {
     if (reviewForm.targetType === "reject") {
@@ -190,13 +202,18 @@ async function doReview() {
       await orgApi.scheduleRequest.review(target.id, { result: "failed", content: reviewForm.content.trim() || "驳回" });
       showToast({ type: "success", message: "已驳回，申请保持受理中，成员可补充后重新提交" });
     } else {
-      await orgApi.schedule.review(s.id, {
+      const r = await orgApi.schedule.review(s.id, {
         targetType: reviewForm.targetType,
         ...(reviewForm.point != null && { point: reviewForm.point }),
         ...(reviewForm.content.trim() && { content: reviewForm.content.trim() }),
-        ...(reviewForm.slotIds.length && reviewForm.slotIds.length < slots.value.length && { timeSlotIds: reviewForm.slotIds }),
+        ...(slotMode && { timeSlotIds: reviewForm.slotIds }),
       });
-      showToast({ type: "success", message: "已结评" });
+      const skippedN = r.skippedSlotNames?.length ?? 0;
+      const parts: string[] = [];
+      if (slotMode) parts.push(`已结评 ${Math.max(reviewForm.slotIds.length - skippedN, 0)} 个时段`);
+      if (skippedN) parts.push(`跳过已发放 ${skippedN} 个`);
+      if (r.autoCompleted) parts.push("全部时段已处理，日程自动完成");
+      showToast({ type: "success", message: parts.length ? parts.join("，") : "已结评" });
     }
     navigator.vibrate?.(20);
     showReview.value = false;
@@ -653,22 +670,27 @@ async function doRestore() {
           </div>
         </div>
         <div v-if="reviewForm.targetType !== 'reject'" class="form-hint">
-          {{ reviewForm.targetType === "done" ? "直接标记完成并按模板发奖励分（有待审申请则一并落地关闭）" : "标记失败并按失败模板发负奖励分；需填写原因" }}
+          {{ reviewForm.targetType === "done" ? "标记完成；多时段日程按下方所选时段逐时段发奖励分（有待审申请则一并落地关闭）" : "标记失败；多时段日程按下方所选时段逐时段触发负奖励分，需填写原因" }}
         </div>
-        <!-- 多时段：选择要结评的时段（默认全选） -->
+        <!-- 多时段：选择要结评的时段（默认全选；已发放/审核中的时段自动跳过或落地关闭） -->
         <template v-if="reviewForm.targetType !== 'reject' && slots.length > 1">
-          <div class="form-sec">结评时段（默认全部）</div>
+          <div class="form-sec sec-head">
+            <span>结评时段（已选 {{ reviewForm.slotIds.length }}/{{ slots.length }}）</span>
+            <span class="sec-action" @click="toggleReviewSlotsAll">{{ reviewAllPicked ? "清空" : "全选" }}</span>
+          </div>
           <div class="chips">
             <span
               v-for="s in slots"
               :key="s.id"
               class="chip"
               :class="{ on: reviewForm.slotIds.includes(s.id), off: !!slotBlocked(s) }"
-              @click="reviewForm.slotIds = reviewForm.slotIds.includes(s.id) ? reviewForm.slotIds.filter((x) => x !== s.id) : [...reviewForm.slotIds, s.id]"
+              @click="toggleReviewSlot(s.id)"
             >
               {{ s.timeSlot?.name ?? s.timeSlotId }}
+              <em v-if="slotBlocked(s)" class="chip-note">{{ slotBlocked(s) }}</em>
             </span>
           </div>
+          <div class="form-hint">每个所选时段各记一条状态记录并独立发分；全部时段处理完毕后日程自动完成</div>
         </template>
         <van-field v-if="reviewForm.targetType !== 'reject'" v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 模板默认分" />
         <van-field
@@ -831,6 +853,8 @@ async function doRestore() {
 .popup-title { font-weight: 600; color: #323233; padding: 16px 18px 8px; }
 .form-scroll { max-height: 62vh; overflow-y: auto; padding-bottom: 8px; }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 10px 18px 6px; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; }
+.sec-action { font-size: 13px; font-weight: 400; color: #1989fa; padding: 2px 6px; }
 .form-sec.required::after { content: " *"; color: #ee0a24; }
 .form-hint { font-size: 12px; color: #969799; padding: 0 18px 8px; }
 .seg { display: flex; gap: 8px; padding: 4px 18px 8px; }

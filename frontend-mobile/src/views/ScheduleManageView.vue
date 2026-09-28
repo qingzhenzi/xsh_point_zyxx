@@ -3,7 +3,16 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, type Schedule, type ScheduleEvent, type TimeSlot, type PointTemplate, type WorkTemplate } from "@/api";
+import {
+  orgApi,
+  type Schedule,
+  type ScheduleEvent,
+  type ScheduleSlotInfo,
+  type TimeSlot,
+  type PointTemplate,
+  type WorkTemplate,
+} from "@/api";
+import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
@@ -287,6 +296,19 @@ async function reloadKeepBatch() {
   selIds.value = [];
 }
 const overdueRow = (s: Schedule) => s.status === "pending" && s.expireTime && new Date(s.expireTime).getTime() < Date.now();
+/** 组内各时段发放进度（已发奖励或负奖励的成员数 / 总人数）：多时段日程结评是否残留未处理时段一目了然 */
+const batchSlotStats = computed(() => {
+  const g = batch.value;
+  if (!g || g.total < 2) return [];
+  return (g.rep.slots ?? []).map((slot) => {
+    let issued = 0;
+    for (const r of g.rows) {
+      const s = (r.slots ?? []).find((x) => x.id === slot.id);
+      if (s && (s.rewardIssuedAt || s.punishIssuedAt)) issued++;
+    }
+    return { id: slot.id, name: slot.timeSlot?.name ?? slot.timeSlotId, issued, total: g.rows.length };
+  });
+});
 
 /* ---------- 编辑（单条 / 组批量：仅进行中且未归档的行） ---------- */
 const editTargets = ref<Schedule[]>([]);
@@ -478,18 +500,38 @@ const reviewTitle = computed(() => {
   if (t.length === 1) return `直接结评 · ${t[0].title}${t[0].orgMember?.name ? ` · ${t[0].orgMember.name}` : ""}`;
   return `批量结评 · ${t.length} 名成员`;
 });
-/** 单条结评时可选时段（多时段日程） */
-const reviewSlots = computed(() => (reviewTargets.value.length === 1 ? reviewTargets.value[0].slots ?? [] : []));
+/** 所选成员日程时段并集（组日程时段一致；个别成员缺失时提交时按各自日程过滤） */
+function slotsUnion(rows: Schedule[]): ScheduleSlotInfo[] {
+  const map = new Map<string, ScheduleSlotInfo>();
+  for (const r of rows) for (const s of r.slots ?? []) if (!map.has(s.id)) map.set(s.id, s);
+  return [...map.values()];
+}
+/** 结评可选时段：单条 = 该日程的时段；批量 = 所选成员时段并集 */
+const reviewSlots = computed<ScheduleSlotInfo[]>(() => {
+  const rows = reviewTargets.value;
+  if (!rows.length) return [];
+  return rows.length === 1 ? rows[0].slots ?? [] : slotsUnion(rows);
+});
+const reviewAllPicked = computed(() => reviewSlots.value.length > 0 && reviewForm.value.slotIds.length === reviewSlots.value.length);
+function toggleReviewSlot(id: string) {
+  const ids = reviewForm.value.slotIds;
+  reviewForm.value.slotIds = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+  navigator.vibrate?.(8);
+}
+function toggleReviewSlotsAll() {
+  reviewForm.value.slotIds = reviewAllPicked.value ? [] : reviewSlots.value.map((s) => s.id);
+}
 /** 是否可驳回：单条且有受理中的申请 */
 const canReject = computed(() => reviewTargets.value.length === 1 && !!reviewTargets.value[0].openRequestId);
 function openReviewSingle(s: Schedule) {
   reviewTargets.value = [s];
-  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: [] };
+  // 默认全选时段：多时段日程按时段结评，每个时段各记一条状态记录并独立发分
+  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: (s.slots ?? []).map((x) => x.id) };
 }
 function openBatchReview() {
   if (!selPending.value.length) return showToast("请先勾选进行中的成员");
   reviewTargets.value = selPending.value;
-  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: [] };
+  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: slotsUnion(selPending.value).map((s) => s.id) };
   showBatch.value = false;
 }
 async function doReview() {
@@ -497,7 +539,7 @@ async function doReview() {
   if (!targets.length) return;
   if (reviewForm.value.targetType === "failed" && !reviewForm.value.content.trim()) return showToast("标记失败需填写原因");
   if (reviewForm.value.targetType !== "reject" && reviewForm.value.point != null) {
-    // 与后端一致：分值必须是非 0 整数；批量结评不展示该输入，按各成员模板默认分
+    // 与后端一致：分值必须是非 0 整数；留空按各成员模板默认分（批量时逐成员按其模板范围校验，超限跳过并提示）
     const p = reviewForm.value.point;
     if (!Number.isInteger(p) || p === 0) return showToast("调整分值需为非 0 整数，或留空按模板默认分");
   }
@@ -524,15 +566,28 @@ async function doReview() {
       }
       return;
     }
-    const body = {
-      targetType: reviewForm.value.targetType,
-      point: reviewForm.value.point ?? undefined,
-      content: reviewForm.value.content.trim() || undefined,
-      ...(reviewForm.value.slotIds.length && { timeSlotIds: reviewForm.value.slotIds }),
+    const multiSlot = reviewSlots.value.length > 1;
+    if (multiSlot && !reviewForm.value.slotIds.length) return showToast("请至少勾选一个结评时段");
+    // 逐成员构造结评时段：所选时段 ∩ 该成员自己的时段（个别成员缺失时段时回退为其全部时段）。
+    // 多时段日程一律按时段结评：每个时段各记一条状态记录并独立发分，全部时段处理后日程自动完成；
+    // 整条结评不会标记时段发放，会留下时段“未发放”的残留状态
+    const buildBody = (t: Schedule) => {
+      let timeSlotIds: string[] | undefined;
+      if (multiSlot) {
+        const own = (t.slots ?? []).map((s) => s.id);
+        const picked = reviewForm.value.slotIds.filter((id) => own.includes(id));
+        timeSlotIds = picked.length ? picked : own;
+      }
+      return {
+        targetType: reviewForm.value.targetType as "done" | "failed",
+        point: reviewForm.value.point ?? undefined,
+        content: reviewForm.value.content.trim() || undefined,
+        ...(timeSlotIds?.length && { timeSlotIds }),
+      };
     };
     for (const t of targets) {
       try {
-        await orgApi.schedule.review(t.id, body);
+        await orgApi.schedule.review(t.id, buildBody(t));
         okN++;
       } catch (e) {
         errs.push(`${t.orgMember?.name ?? "成员"}：${e instanceof Error ? e.message : "失败"}`);
@@ -545,6 +600,129 @@ async function doReview() {
     else loadPage();
   } finally {
     saving.value = false;
+  }
+}
+
+/* ---------- 批量代提交（代打卡）：对勾选的进行中成员，按所选时段逐条代提交申请 ---------- */
+const showProxyBatch = ref(false);
+const proxyBatchRunning = ref(false);
+const proxyBatchProgress = ref(0);
+const proxyBatchTargets = ref<Schedule[]>([]);
+const proxyBatchSlots = ref<ScheduleSlotInfo[]>([]);
+const proxyBatchForm = ref({
+  targetType: "done" as "done" | "failed",
+  slotIds: [] as string[],
+  title: "",
+  content: "",
+  point: undefined as number | undefined,
+});
+/** 模板提示以代表行为准（逐成员覆盖模板时以各自行模板为准，超限将报错跳过） */
+const proxyBatchTpl = computed(() => {
+  const rep = batch.value?.rep;
+  if (!rep) return null;
+  return (proxyBatchForm.value.targetType === "done" ? rep.pointTemplate : rep.failPointTemplate) ?? null;
+});
+const proxyBatchFixedTpl = computed(() => !!proxyBatchTpl.value && proxyBatchTpl.value.minPoint == null && proxyBatchTpl.value.maxPoint == null);
+const proxyBatchAllowPoint = computed(() => !!proxyBatchTpl.value && !proxyBatchFixedTpl.value);
+function switchProxyBatchType(t: "done" | "failed") {
+  proxyBatchForm.value.targetType = t;
+  proxyBatchForm.value.point = undefined;
+}
+function toggleProxyBatchSlot(id: string) {
+  const ids = proxyBatchForm.value.slotIds;
+  proxyBatchForm.value.slotIds = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+  navigator.vibrate?.(8);
+}
+function toggleProxyBatchSlotsAll() {
+  proxyBatchForm.value.slotIds = proxyBatchForm.value.slotIds.length === proxyBatchSlots.value.length ? [] : proxyBatchSlots.value.map((s) => s.id);
+}
+function openBatchProxy() {
+  if (!selPending.value.length) return showToast("请先勾选进行中的成员");
+  proxyBatchTargets.value = selPending.value;
+  proxyBatchSlots.value = slotsUnion(selPending.value);
+  proxyBatchForm.value = { targetType: "done", slotIds: proxyBatchSlots.value.map((s) => s.id), title: "", content: "", point: undefined };
+  showBatch.value = false;
+  showProxyBatch.value = true;
+}
+/** 某成员某时段是否不可代提交：已发放 / 已有待审申请 / 无此时段 */
+function proxyBatchSkipReason(row: Schedule, slotId: string): string | null {
+  const slot = (row.slots ?? []).find((s) => s.id === slotId);
+  if (!slot) return "无此时段";
+  if (proxyBatchForm.value.targetType === "done" && slot.rewardIssuedAt) return "已发奖励";
+  if (proxyBatchForm.value.targetType === "failed" && slot.punishIssuedAt) return "已发负奖励";
+  if ((row.pendingSlotIds ?? []).includes(slotId)) return "审核中";
+  return null;
+}
+const proxyBatchJobCount = computed(() => proxyBatchTargets.value.length * proxyBatchForm.value.slotIds.length);
+async function doProxyBatch() {
+  const f = proxyBatchForm.value;
+  if (!proxyBatchTargets.value.length) return;
+  if (!f.slotIds.length) return showToast("请至少选择一个时段");
+  if (f.point != null && (!Number.isInteger(f.point) || f.point === 0)) return showToast("期望分值需为非 0 整数，或留空按模板默认分");
+  if (proxyBatchAllowPoint.value && f.point != null && proxyBatchTpl.value) {
+    const { minPoint, maxPoint } = proxyBatchTpl.value;
+    if ((minPoint != null && f.point < minPoint) || (maxPoint != null && f.point > maxPoint))
+      return showToast(`期望分值需在 ${minPoint ?? "无下限"}~${maxPoint ?? "无上限"} 分内`);
+  }
+  const jobs: { row: Schedule; slot: ScheduleSlotInfo }[] = [];
+  const skips: string[] = [];
+  for (const row of proxyBatchTargets.value) {
+    for (const sid of f.slotIds) {
+      const slot = proxyBatchSlots.value.find((s) => s.id === sid);
+      if (!slot) continue;
+      const reason = proxyBatchSkipReason(row, sid);
+      if (reason) skips.push(`${row.orgMember?.name ?? "—"}·${slot.timeSlot?.name ?? "时段"}：${reason}`);
+      else jobs.push({ row, slot });
+    }
+  }
+  if (!jobs.length) {
+    showToast(skips.length ? `无可提交项：${skips.slice(0, 3).join("；")}${skips.length > 3 ? "等" : ""}` : "无可提交项");
+    return;
+  }
+  proxyBatchRunning.value = true;
+  proxyBatchProgress.value = 0;
+  const errs: string[] = [];
+  let okN = 0;
+  // 小并发逐条提交（每条 = 一次申请落库 + 审计 + 通知），并发过高易触发后端事务排队
+  const CONCURRENCY = 3;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < jobs.length) {
+      const job = jobs[cursor++];
+      try {
+        await orgApi.mySchedule.submit(job.row.id, {
+          targetType: f.targetType,
+          scheduleSlotId: job.slot.id,
+          title: f.title.trim() || undefined,
+          content: f.content.trim() || undefined,
+          ...(f.point != null && !proxyBatchFixedTpl.value && { point: f.point }),
+        });
+        okN++;
+      } catch (e) {
+        errs.push(`${job.row.orgMember?.name ?? "—"}·${job.slot.timeSlot?.name ?? "时段"}：${e instanceof Error ? e.message : "失败"}`);
+      }
+      proxyBatchProgress.value = okN + errs.length;
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, () => worker()));
+    navigator.vibrate?.(20);
+    const summary = `成功 ${okN} · 失败 ${errs.length}${skips.length ? ` · 跳过 ${skips.length}` : ""}`;
+    if (errs.length || skips.length) {
+      const detail = [...errs, ...skips].slice(0, 6).join("；");
+      showConfirmDialog({
+        title: "批量代提交完成",
+        message: `${summary}${detail ? `。${detail}${errs.length + skips.length > 6 ? "…" : ""}` : ""}`,
+        showCancelButton: false,
+      }).catch(() => {});
+    } else {
+      showToast({ type: "success", message: `已提交 ${okN} 条申请，待审核` });
+    }
+    showProxyBatch.value = false;
+    await reloadKeepBatch();
+    showBatch.value = true;
+  } finally {
+    proxyBatchRunning.value = false;
   }
 }
 
@@ -617,6 +795,7 @@ async function confirmAdd() {
 
 /* 日程详情已拆分至独立页面 ScheduleManageDetailView（schedule-manage/:id） */
 const EVT_TEXT: Record<string, string> = { create: "创建", edit: "编辑", status: "状态变更", task: "定时触发" };
+const operatorLabel = (ev: ScheduleEvent) => `${ev.operatorName ?? "系统"}${ev.operatorUserId ? " #" + ev.operatorUserId.slice(-4) : ""}`;
 const EV_STATUS_TEXT: Record<string, string> = { done: "已完成", failed: "未完成", error: "异常", pending: "进行中" };
 
 /** 日程详情改为独立路由页（取代原叠层弹窗：弹窗套弹窗导致“无法退出”且操作混乱） */
@@ -642,6 +821,7 @@ usePopupBack(showEdit);
 usePopupBack(showArchive);
 usePopupBack(showReview);
 usePopupBack(showAdd);
+usePopupBack(showProxyBatch);
 usePopupBack(allEventsShow);
 const allEventsLoading = ref(false);
 const allEventsProgress = ref(0);
@@ -812,6 +992,7 @@ onMounted(async () => {
             <van-cell v-if="batch.overdue" title="超期" :value="`${batch.overdue} 名成员已过截止时间`" />
             <van-cell v-if="batch.content" title="说明" :label="batch.content" />
             <van-cell title="时段" :value="batch.slotNames.join('、') || '无'" />
+            <van-cell v-if="batchSlotStats.length > 1" title="时段发放进度" :label="batchSlotStats.map((s) => `${s.name}：${s.issued}/${s.total} 已发放`).join('；')" />
             <van-cell title="工作模板" :value="workName(batch.rep.workTemplateId) || '不指定'" />
             <van-cell title="奖励模板" :value="tplName(batch.rep.pointTemplateId) || '不指定'" />
             <van-cell title="失败模板" :value="tplName(batch.rep.failPointTemplateId) || '不指定'" />
@@ -858,8 +1039,11 @@ onMounted(async () => {
           <div style="height: 12px" />
         </div>
         <div class="popup-foot safe-bottom col-foot">
+          <div class="foot-row">
+            <van-button round type="warning" :disabled="!selPending.length" @click="openBatchReview">批量结评（{{ selPending.length }}）</van-button>
+            <van-button round type="primary" plain :disabled="!selPending.length" @click="openBatchProxy">批量代提交</van-button>
+          </div>
           <van-button round icon="delete-o" type="danger" plain :disabled="!selActive.length" @click="removeSelectedMembers">移除所选（{{ selActive.length }}）</van-button>
-          <van-button round type="warning" :disabled="!selPending.length" @click="openBatchReview">批量结评（{{ selPending.length }}）</van-button>
         </div>
       </template>
     </van-popup>
@@ -877,6 +1061,50 @@ onMounted(async () => {
       <div class="popup-foot safe-bottom">
         <van-button block round @click="addBatch = null">取消</van-button>
         <van-button block round type="primary" :loading="saving" @click="confirmAdd">确认添加</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 批量代提交（代打卡）：代替所选成员按所选时段逐条提交申请，提交后仍需审核 -->
+    <van-popup :show="showProxyBatch" position="bottom" round :style="{ height: '88vh' }" @update:show="(v: boolean) => !v && (showProxyBatch = false)">
+      <div class="popup-title popup-title-row">
+        <span>批量代提交 · {{ proxyBatchTargets.length }} 名成员</span>
+        <van-icon name="cross" size="20" color="#c8c9cc" @click="showProxyBatch = false" />
+      </div>
+      <div class="form-scroll">
+        <div class="form-hint">代替所选成员向各自日程提交申请（每成员 × 每时段各一条），提交后仍需审核通过才发分；已发放/审核中的时段自动跳过</div>
+        <div class="form-sec">主张</div>
+        <div class="seg">
+          <div class="seg-item" :class="{ active: proxyBatchForm.targetType === 'done' }" @click="switchProxyBatchType('done')"><van-icon name="checked" /> 完成</div>
+          <div class="seg-item" :class="{ active: proxyBatchForm.targetType === 'failed' }" @click="switchProxyBatchType('failed')"><van-icon name="close" /> 失败</div>
+        </div>
+        <div class="tpl-hint">
+          {{
+            proxyBatchFixedTpl
+              ? `模板「${proxyBatchTpl?.name}」为固定分模板（${proxyBatchTpl?.point} 分），无需填写期望分值`
+              : proxyBatchTpl
+                ? `留空按「${proxyBatchTpl.name}」${proxyBatchForm.targetType === "done" ? "发放奖励" : "触发负奖励"} ${proxyBatchTpl.point} 分；期望需在 ${proxyBatchTpl.minPoint ?? "无下限"}~${proxyBatchTpl.maxPoint ?? "无上限"} 分内`
+                : "未配置模板，审核通过后不会自动发分"
+          }}
+        </div>
+        <div class="form-sec proxy-sec">
+          <span>时段（已选 {{ proxyBatchForm.slotIds.length }}/{{ proxyBatchSlots.length }}）</span>
+          <span v-if="proxyBatchSlots.length" class="sec-action" @click="toggleProxyBatchSlotsAll">{{ proxyBatchForm.slotIds.length === proxyBatchSlots.length ? "清空" : "全选" }}</span>
+        </div>
+        <div class="chips">
+          <span v-for="s in proxyBatchSlots" :key="s.id" class="chip" :class="{ on: proxyBatchForm.slotIds.includes(s.id) }" @click="toggleProxyBatchSlot(s.id)">{{ s.timeSlot?.name ?? s.timeSlotId }}</span>
+          <span v-if="!proxyBatchSlots.length" class="chip-empty">所选成员日程无时段</span>
+        </div>
+        <van-cell-group inset>
+          <van-field v-model="proxyBatchForm.title" label="标题" placeholder="申请标题（选填）" maxlength="60" />
+          <van-field v-model="proxyBatchForm.content" label="说明" type="textarea" rows="2" autosize placeholder="补充说明（选填），建议注明代提交原因" maxlength="500" />
+          <van-field v-if="proxyBatchAllowPoint" v-model.number="proxyBatchForm.point" label="期望分值" type="digit" placeholder="留空按模板默认分值" />
+        </van-cell-group>
+        <div class="form-hint">预计提交 {{ proxyBatchTargets.length }} × {{ proxyBatchForm.slotIds.length }} = {{ proxyBatchJobCount }} 条申请；提交后可在本弹层勾选后批量结评</div>
+        <div style="height: 12px" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round :disabled="proxyBatchRunning" @click="showProxyBatch = false">取消</van-button>
+        <van-button block round type="primary" :loading="proxyBatchRunning" :loading-text="`提交中 ${proxyBatchProgress}/${proxyBatchJobCount}`" @click="doProxyBatch">确认代提交</van-button>
       </div>
     </van-popup>
 
@@ -1019,7 +1247,7 @@ onMounted(async () => {
       </div>
     </van-popup>
 
-    <!-- 结评（单条/批量共用） -->
+    <!-- 结评（单条/批量共用）：多时段日程按时段结评，每个时段各记一条状态记录并独立发分 -->
     <van-popup :show="showReview" position="bottom" round @update:show="(v: boolean) => !v && (reviewTargets = [])">
       <div class="popup-title popup-title-row"><span>{{ reviewTitle }}</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showReview = false" /></div>
       <van-cell-group inset>
@@ -1032,20 +1260,22 @@ onMounted(async () => {
             </van-radio-group>
           </template>
         </van-field>
-        <template v-if="reviewForm.targetType !== 'reject'">
-          <van-field v-if="reviewSlots.length > 1" label="结评时段">
-            <template #input>
-              <div class="slot-checks">
-                <van-checkbox-group v-model="reviewForm.slotIds" direction="horizontal">
-                  <van-checkbox v-for="s in reviewSlots" :key="s.id" :name="s.id" shape="square">{{ s.timeSlot?.name ?? s.timeSlotId }}</van-checkbox>
-                </van-checkbox-group>
-                <span class="slot-hint">选填：勾选后每个时段各记一条状态记录</span>
-              </div>
-            </template>
-          </van-field>
-          <van-field v-if="reviewTargets.length === 1" v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 模板默认分" />
-          <div v-else-if="reviewForm.targetType !== 'reject'" class="form-hint">批量结评按各成员模板默认分发放，不支持统一调整分值</div>
-        </template>
+      </van-cell-group>
+      <template v-if="reviewForm.targetType !== 'reject' && reviewSlots.length > 1">
+        <div class="form-sec proxy-sec">
+          <span>结评时段（已选 {{ reviewForm.slotIds.length }}/{{ reviewSlots.length }}）</span>
+          <span class="sec-action" @click="toggleReviewSlotsAll">{{ reviewAllPicked ? "清空" : "全选" }}</span>
+        </div>
+        <div class="chips">
+          <span v-for="s in reviewSlots" :key="s.id" class="chip" :class="{ on: reviewForm.slotIds.includes(s.id) }" @click="toggleReviewSlot(s.id)">{{ s.timeSlot?.name ?? s.timeSlotId }}</span>
+        </div>
+        <div class="form-hint">每个所选时段各记一条状态记录并独立发分（按各成员模板）；全部时段处理完毕后日程自动完成</div>
+      </template>
+      <van-cell-group v-if="reviewForm.targetType !== 'reject'" inset>
+        <van-field v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 模板默认分" />
+      </van-cell-group>
+      <div v-if="reviewForm.targetType !== 'reject' && reviewTargets.length > 1" class="form-hint">调整分值对每名成员生效，需在各成员模板范围内，超限成员将跳过并提示</div>
+      <van-cell-group inset>
         <van-field v-model="reviewForm.content" label="原因/备注" type="textarea" rows="2" autosize maxlength="100" :placeholder="reviewForm.targetType === 'reject' ? '驳回原因（建议填写，成员可见）' : reviewForm.targetType === 'failed' ? '标记失败必填' : '选填'" />
       </van-cell-group>
       <div v-if="reviewForm.targetType === 'reject'" class="form-hint">驳回后日程保持待完成，成员可补充材料后重新提交；日程状态与积分不变</div>
@@ -1101,9 +1331,12 @@ onMounted(async () => {
 .chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
 .chip-empty { font-size: 12px; color: #c8c9cc; }
 .form-hint { font-size: 12px; color: #969799; padding: 10px 18px; }
-.slot-checks { display: flex; flex-direction: column; gap: 6px; width: 100%; }
-.slot-checks :deep(.van-checkbox-group) { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-.slot-hint { font-size: 11px; color: #c8c9cc; }
+.seg { display: flex; gap: 8px; padding: 4px 18px 8px; }
+.seg-item { flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 9px 0; border-radius: 8px; background: #fff; font-size: 13px; color: #646566; border: 1px solid #ebedf0; }
+.seg-item.active { background: #e8f3ff; color: #1989fa; border-color: #1989fa; }
+.tpl-hint { font-size: 12px; color: #969799; padding: 0 18px 8px; }
+.foot-row { display: flex; gap: 12px; }
+.foot-row .van-button { flex: 1; }
 .ev-title { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .ev-note { color: #969799; margin-top: 2px; }
 .ev-meta { color: #969799; }

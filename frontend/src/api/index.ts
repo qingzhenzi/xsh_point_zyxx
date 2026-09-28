@@ -1322,8 +1322,21 @@ export const orgApi = {
     archive: (id: string, active: boolean, archiveReason?: string) =>
       request<Schedule>({ method: "PATCH", url: `/org/manage/schedule/${id}/archive`, data: { active, archiveReason } }),
     /** 管理者直接标记完成/失败；若有待审申请则回写结论并关闭（closedRequests） */
-    review: (id: string, data: { targetType: "done" | "failed"; point?: number; content?: string; timeSlotIds?: string[] }) =>
-      request<{ schedule: Schedule; issuedPoint: number | null; closedRequests?: number }>({
+    review: (
+      id: string,
+      data: { targetType: "done" | "failed"; point?: number; content?: string; timeSlotIds?: string[] }
+    ) =>
+      request<{
+        schedule: Schedule;
+        issuedPoint: number | null;
+        closedRequests?: number;
+        /** 整条结评时：已有时段级发分 → 不再重复发分 */
+        skippedPoints?: boolean;
+        /** 时段级结评：所选时段全部处理完毕后日程自动完成 */
+        autoCompleted?: boolean;
+        /** 时段级结评：已发放过分值而被跳过的时段名 */
+        skippedSlotNames?: string[];
+      }>({
         method: "POST",
         url: `/org/manage/schedule/${id}/review`,
         data,
