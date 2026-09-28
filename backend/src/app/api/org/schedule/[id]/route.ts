@@ -33,6 +33,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           where: { active: true },
           orderBy: { createdAt: "desc" },
           include: {
+            scheduleSlot: { include: { timeSlot: { select: { id: true, name: true } } } },
             events: {
               where: { active: true },
               orderBy: { createdAt: "asc" },

@@ -25,10 +25,17 @@ const detail = ref<
 const loading = ref(true);
 const error = ref("");
 
-/** 已有 open 申请（审核中/被驳回待重提） */
-const openRequest = computed(() => detail.value?.changeRequests?.find((r) => r.status === "open") ?? null);
+/** 所有 open 申请的事件（每时段一条独立申请，可能有多个时段同时审核中） */
+const openEvents = computed(() =>
+  (detail.value?.changeRequests ?? []).filter((r) => r.status === "open").flatMap((r) => r.events ?? [])
+);
 /** 是否有未审核提交 */
-const openAwaiting = computed(() => !!openRequest.value?.events?.some((e) => e.getActive == null));
+const openAwaiting = computed(() => openEvents.value.some((e) => e.getActive == null));
+/** 有被驳回待重提的申请（open 且无待审事件） */
+const rejectedWaiting = computed(
+  () => !openAwaiting.value && (detail.value?.changeRequests ?? []).some((r) => r.status === "open")
+);
+
 /** 多时段日程：仍有可选时段时，其他时段可单独打卡（锁粒度为时段而非整日程） */
 const hasOpenSlot = computed(() => (detail.value?.slots ?? []).some((s) => !slotBlocked(s)));
 const canSubmit = computed(
@@ -40,14 +47,14 @@ const canSubmit = computed(
 );
 /** 代打卡模式：我被授权代此日程提交（后端 detail.canProxy 仅在非本人时为 true） */
 const isProxyMode = computed(() => detail.value?.canProxy === true);
-/** 审核中的提交对应时段（用于提示） */
+/** 审核中的提交对应时段（用于提示；多个取最近一条） */
 const pendingSlotName = computed(() => {
-  const ev = openRequest.value?.events?.find((e) => e.getActive == null);
+  const ev = openEvents.value.filter((e) => e.getActive == null).pop();
   return ev?.scheduleSlot?.timeSlot?.name ?? "";
 });
 /** 待审核提交的目标类型（用于提示） */
 const pendingTypeText = computed(() => {
-  const ev = openRequest.value?.events?.find((e) => e.getActive == null);
+  const ev = openEvents.value.find((e) => e.getActive == null);
   return ev?.putActive === "failed" ? "失败申请" : "完成申请";
 });
 
@@ -55,7 +62,7 @@ const pendingTypeText = computed(() => {
 function slotBlocked(s: ScheduleSlotInfo): string | null {
   if (s.rewardIssuedAt) return "已发奖励";
   if (s.punishIssuedAt) return "已发负奖励";
-  const ev = openRequest.value?.events?.find((e) => e.getActive == null && e.scheduleSlotId === s.id);
+  const ev = openEvents.value.find((e) => e.getActive == null && e.scheduleSlotId === s.id);
   if (ev) return "审核中";
   return null;
 }
@@ -140,8 +147,9 @@ function previewAtt(att: { id: string; mimeType: string; fileName: string }) {
   }
 }
 
-/** 申请针对的时段名（取提交事件上的 scheduleSlot） */
+/** 申请针对的时段名（优先申请单上的 scheduleSlot，兑底提交事件上的 scheduleSlot） */
 function crSlotName(cr: ScheduleChangeRequest) {
+  if (cr.scheduleSlot?.timeSlot?.name) return cr.scheduleSlot.timeSlot.name;
   const ev = cr.events?.find((e) => e.scheduleSlot?.timeSlot?.name);
   return ev?.scheduleSlot?.timeSlot?.name ?? "";
 }
@@ -402,7 +410,7 @@ async function confirmSubmit() {
               : '已有申请在审核中，请等待审核结果'
         "
       />
-      <van-notice-bar v-else-if="openRequest" wrapable :scrollable="false" :text="isProxyMode ? '该成员上一次申请被驳回，可代为重新提交' : '上一次申请被驳回，可重新提交申请'" />
+      <van-notice-bar v-else-if="rejectedWaiting" wrapable :scrollable="false" :text="isProxyMode ? '该成员上一次申请被驳回，可代为重新提交' : '上一次申请被驳回，可重新提交申请'" />
 
       <!-- 提交入口 -->
       <div v-if="detail.active && detail.status === 'pending'" class="submit-bar">

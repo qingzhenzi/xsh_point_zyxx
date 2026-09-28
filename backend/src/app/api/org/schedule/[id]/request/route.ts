@@ -151,9 +151,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     // 受理中的申请：存在则追加事件；同一时段/日程有未审核提交时拒绝（避免重复提交刷屏）。
-    // 多时段日程按“时段”为锁粒度：时段 A 审核中不阻塞时段 B 单独打卡。
+    // 申请按时段隔离：每时段一条独立申请记录（含无时段日程 scheduleSlotId=null 一条）；
+    // 时段 A 审核中不阻塞时段 B 单独打卡，且各时段记录互不合并。
     const openRequest = await prisma.scheduleChangeRequest.findFirst({
-      where: { scheduleId: id, status: "open", active: true },
+      where: { scheduleId: id, status: "open", active: true, scheduleSlotId: targetSlot?.id ?? null },
       orderBy: { createdAt: "desc" },
     });
     if (openRequest) {
@@ -175,7 +176,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const req0 =
         openRequest ??
         (await tx.scheduleChangeRequest.create({
-          data: { orgId: schedule.orgId, scheduleId: id, status: "open" },
+          data: { orgId: schedule.orgId, scheduleId: id, scheduleSlotId: targetSlot?.id ?? null, status: "open" },
         }));
       await tx.scheduleChangeEvent.create({
         data: {

@@ -67,9 +67,13 @@ const slotIssuedText = (s: ScheduleSlotInfo) => {
 };
 
 /* ---------- 申请展示（按事件推导，对齐成员端） ---------- */
-/** 受理中的申请（open） */
-const openRequest = computed(() => detail.value?.changeRequests?.find((r) => r.status === "open") ?? null);
-const openAwaiting = computed(() => !!openRequest.value?.events?.some((e) => e.getActive == null));
+/** 所有 open 申请的事件（每时段一条独立申请，可能有多个时段同时审核中） */
+const openEvents = computed(() =>
+  (detail.value?.changeRequests ?? []).filter((r) => r.status === "open").flatMap((r) => r.events ?? [])
+);
+const openAwaiting = computed(() => openEvents.value.some((e) => e.getActive == null));
+/** 受理中的申请列表（恰好一条时，弹层可提供整单「驳回申请」快捷操作） */
+const openRequests = computed(() => (detail.value?.changeRequests ?? []).filter((r) => r.status === "open"));
 const pendingEventOf = (cr: ScheduleChangeRequest) => cr.events?.find((e) => e.getActive == null) ?? null;
 const crLastSubmit = (cr: ScheduleChangeRequest) => cr.events?.find((e) => e.getActive == null) ?? cr.events?.[cr.events.length - 1] ?? null;
 const crTypeText = (cr: ScheduleChangeRequest) => (cr.events?.find((e) => e.putActive)?.putActive === "failed" ? "失败申请" : "完成申请");
@@ -177,11 +181,13 @@ async function doReview() {
   saving.value = true;
   try {
     if (reviewForm.targetType === "reject") {
-      if (!openRequest.value) {
+      // 驳回对象：受理中的申请（仅一条时直接驳；多条时不提供该快捷入口，逐条用卡片「审核此申请」）
+      const target = openRequests.value[0];
+      if (!target || openRequests.value.length > 1) {
         saving.value = false;
-        return showToast("该日程没有受理中的申请，无法驳回");
+        return showToast(openRequests.value.length > 1 ? "多个时段均有受理中申请，请在下方申请记录中逐条驳回" : "该日程没有受理中的申请，无法驳回");
       }
-      await orgApi.scheduleRequest.review(openRequest.value.id, { result: "failed", content: reviewForm.content.trim() || "驳回" });
+      await orgApi.scheduleRequest.review(target.id, { result: "failed", content: reviewForm.content.trim() || "驳回" });
       showToast({ type: "success", message: "已驳回，申请保持受理中，成员可补充后重新提交" });
     } else {
       await orgApi.schedule.review(s.id, {
@@ -223,7 +229,7 @@ const allowCustomPoint = computed(() => !!activeTpl.value && !fixedTpl.value);
 function slotBlocked(s: ScheduleSlotInfo): string | null {
   if (s.rewardIssuedAt) return "已发奖励";
   if (s.punishIssuedAt) return "已发负奖励";
-  const ev = openRequest.value?.events?.find((e) => e.getActive == null && e.scheduleSlotId === s.id);
+  const ev = openEvents.value.find((e) => e.getActive == null && e.scheduleSlotId === s.id);
   if (ev) return "审核中";
   return null;
 }
@@ -642,7 +648,7 @@ async function doRestore() {
           <div class="seg-item" :class="{ active: reviewForm.targetType === 'failed' }" @click="reviewForm.targetType = 'failed'">
             <van-icon name="close" /> 失败
           </div>
-          <div v-if="openRequest" class="seg-item" :class="{ active: reviewForm.targetType === 'reject' }" @click="reviewForm.targetType = 'reject'">
+          <div v-if="openRequests.length === 1 && openAwaiting" class="seg-item" :class="{ active: reviewForm.targetType === 'reject' }" @click="reviewForm.targetType = 'reject'">
             <van-icon name="replay" /> 驳回申请
           </div>
         </div>

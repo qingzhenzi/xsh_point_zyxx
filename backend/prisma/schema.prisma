@@ -598,10 +598,11 @@ model ScheduleSlot {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  schedule       Schedule              @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
-  timeSlot       TimeSlot              @relation(fields: [timeSlotId], references: [id], onDelete: Cascade)
+  schedule       Schedule                @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  timeSlot       TimeSlot                @relation(fields: [timeSlotId], references: [id], onDelete: Cascade)
   requestEvents  ScheduleChangeEvent[]
   scheduleEvents ScheduleEvent[]
+  changeRequests ScheduleChangeRequest[]
 
   @@unique([scheduleId, timeSlotId])
   @@map("schedule_slot")
@@ -684,21 +685,25 @@ model ScheduleEvent {
 
 // ===== 日程状态变化申请表（open 受理中 / closed 已关闭；归档用 active 模式） =====
 model ScheduleChangeRequest {
-  id            String   @id @default(cuid())
-  orgId         String   @map("org_id")
-  scheduleId    String   @map("schedule_id")
+  id             String   @id @default(cuid())
+  orgId          String   @map("org_id")
+  scheduleId     String   @map("schedule_id")
+  /// 申请针对的时段（多时段日程每时段一条独立申请；空 = 日程无时段）
+  scheduleSlotId String?  @map("schedule_slot_id")
   /// open 受理中 / closed 已关闭（组织成员不可再提交，管理者不受限）
-  status        String   @default("open")
-  active        Boolean  @default(true)
-  archiveReason String?  @map("archive_reason")
-  createdAt     DateTime @default(now()) @map("created_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
+  status         String   @default("open")
+  active         Boolean  @default(true)
+  archiveReason  String?  @map("archive_reason")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
 
-  schedule Schedule              @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
-  events   ScheduleChangeEvent[]
+  schedule     Schedule              @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  scheduleSlot ScheduleSlot?         @relation(fields: [scheduleSlotId], references: [id], onDelete: SetNull)
+  events       ScheduleChangeEvent[]
 
   @@index([scheduleId])
   @@index([orgId, status])
+  @@index([scheduleSlotId])
   @@map("schedule_change_request")
 }
 

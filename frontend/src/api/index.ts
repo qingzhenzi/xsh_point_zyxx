@@ -551,6 +551,9 @@ export interface ScheduleChangeRequest {
   id: string;
   orgId: string;
   scheduleId: string;
+  /** 申请针对的时段（多时段日程每时段一条独立申请；空 = 日程无时段） */
+  scheduleSlotId?: string | null;
+  scheduleSlot?: { id: string; timeSlot?: { id: string; name: string } | null } | null;
   status: "open" | "closed";
   active: boolean;
   archiveReason: string | null;
