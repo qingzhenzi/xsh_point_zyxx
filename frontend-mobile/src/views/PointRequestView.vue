@@ -65,11 +65,11 @@ async function onCancel(row: PointRequest) {
 /* ---------- 新建申请 ---------- */
 const showCreate = ref(false);
 usePopupBack(showCreate);
-usePopupBack(showMemberPick); // 全屏选人弹层：侧滑/返回键只关弹层
 const templates = ref<PointTemplate[]>([]);
 const members = ref<{ id: string; name: string }[]>([]);
 const memberQ = ref("");
 const showMemberPick = ref(false);
+usePopupBack(showMemberPick); // 全屏选人弹层：侧滑/返回键只关弹层（必须在声明后调用，否则运行时 TDZ 报错白屏）
 
 const form = reactive({
   targetId: "",

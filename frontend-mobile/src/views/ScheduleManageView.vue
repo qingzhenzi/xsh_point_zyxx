@@ -10,17 +10,6 @@ import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
 
-/* 弹层返回拦截：侧滑/浏览器返回只关当前弹层（guardStack 支持嵌套 LIFO） */
-usePopupBack(showBatch);
-usePopupBack(showForm);
-usePopupBack(showProxyPick);
-usePopupBack(showMemberPick);
-usePopupBack(showEdit);
-usePopupBack(showArchive);
-usePopupBack(showReview);
-usePopupBack(showAdd);
-usePopupBack(allEventsShow);
-
 const onBack = useSafeBack();
 
 const router = useRouter();
@@ -644,6 +633,16 @@ interface AllEventItem {
   prev?: ScheduleEvent;
 }
 const allEventsShow = ref(false);
+/* 弹层返回拦截：侧滑/浏览器返回只关当前弹层（guardStack 支持嵌套 LIFO；须在全部声明后调用，避免 TDZ 运行时错误） */
+usePopupBack(showBatch);
+usePopupBack(showForm);
+usePopupBack(showProxyPick);
+usePopupBack(showMemberPick);
+usePopupBack(showEdit);
+usePopupBack(showArchive);
+usePopupBack(showReview);
+usePopupBack(showAdd);
+usePopupBack(allEventsShow);
 const allEventsLoading = ref(false);
 const allEventsProgress = ref(0);
 const allEventsTotal = ref(0);
