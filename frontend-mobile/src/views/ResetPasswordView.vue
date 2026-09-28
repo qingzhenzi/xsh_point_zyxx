@@ -5,6 +5,9 @@ import { useRouter } from "vue-router";
 import { showToast } from "vant";
 import AltchaWidget from "@/components/AltchaWidget.vue";
 import { authApi } from "@/api";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 
@@ -79,7 +82,7 @@ async function resend() {
 
 <template>
   <div class="reset-page">
-    <van-nav-bar :title="step === 1 ? '重置密码' : '设置新密码'" left-arrow @click-left="step === 1 ? router.back() : (step = 1)" />
+    <van-nav-bar :title="step === 1 ? '重置密码' : '设置新密码'" left-arrow @click-left="step === 1 ? onBack() : (step = 1)" />
 
     <div class="reset-card">
       <template v-if="step === 1">

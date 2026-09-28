@@ -8,6 +8,9 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -681,7 +684,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar title="日程管理" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="日程管理" left-arrow fixed placeholder @click-left="onBack" />
     <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="filter-row">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage()" />

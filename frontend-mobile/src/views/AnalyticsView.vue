@@ -6,6 +6,9 @@ import { showToast } from "vant";
 import { orgApi, type AnalyzeResult } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import RangeChips from "@app/components/RangeChips.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -160,7 +163,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar v-if="!fullscreen" title="流水分析" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar v-if="!fullscreen" title="流水分析" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
         <van-icon name="expand-o" size="18" @click="fullscreen = true" />
       </template>

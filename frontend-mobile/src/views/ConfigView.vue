@@ -7,6 +7,9 @@ import { orgApi, type GroupPreset, type PointTemplate, type TimeSlot, type WorkT
 import { useOrgCtx } from "@app/stores/orgctx";
 import RangeChips from "@app/components/RangeChips.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -529,7 +532,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <van-nav-bar title="组织配置" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="组织配置" left-arrow fixed placeholder @click-left="onBack" />
     <div class="cfg-top">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="switchActive(active)" />
     </div>

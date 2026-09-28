@@ -5,6 +5,9 @@ import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, systemApi, type OrgUser, type PermissionCatalog } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -152,7 +155,7 @@ onMounted(load);
 
 <template>
   <div>
-    <van-nav-bar title="组织用户" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="组织用户" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
         <span class="nav-add" @click="openInvite">邀请</span>
       </template>

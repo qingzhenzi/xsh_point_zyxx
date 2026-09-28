@@ -5,6 +5,9 @@ import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type OrgMember, type PointTemplate, type TimeSlot } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -199,7 +202,7 @@ async function submit() {
 
 <template>
   <div>
-    <van-nav-bar title="快速发分" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="快速发分" left-arrow fixed placeholder @click-left="onBack" />
 
     <van-steps :active="step" active-color="#1989fa">
       <van-step v-for="s in STEP" :key="s.title">{{ s.title }}<br /><span class="step-desc">{{ s.desc }}</span></van-step>

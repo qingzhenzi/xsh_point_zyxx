@@ -7,6 +7,9 @@ const scheduleAttachmentUrlOf = (id: string, download = false) => orgApi.schedul
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -218,7 +221,7 @@ function reviewFromDetail(mode: "done" | "failed") {
 
 <template>
   <div>
-    <van-nav-bar title="申请审核" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="申请审核" left-arrow fixed placeholder @click-left="onBack" />
 
     <div class="tab-chips">
       <van-badge :content="tab === 'open' ? total : undefined" max="99">

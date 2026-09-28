@@ -7,6 +7,9 @@ import { orgApi, alertApi, type Alert, type AlertAttachment, type AlertReadStats
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const route = useRoute();
@@ -267,7 +270,7 @@ onMounted(() => (tab.value === "system" ? loadSystem(true) : loadPage(true)));
 
 <template>
   <div>
-    <van-nav-bar title="公告" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="公告" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
         <span v-if="tab === 'org' && canManage" class="nav-add" @click="showPublish = true">发布</span>
       </template>

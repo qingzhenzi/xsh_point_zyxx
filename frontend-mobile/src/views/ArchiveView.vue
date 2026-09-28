@@ -5,6 +5,9 @@ import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type OrgMember, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset, type Schedule, type ScheduleChangeRequest, type ScheduledTask } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -156,7 +159,7 @@ onMounted(() => loadSection(tab.value));
 
 <template>
   <div>
-    <van-nav-bar title="归档数据" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="归档数据" left-arrow fixed placeholder @click-left="onBack" />
     <van-tabs v-model:active="tab" shrink sticky @change="(k: string | number) => switchTab(k as Kind)">
       <van-tab v-for="k in KINDS" :key="k.key" :title="k.label" :name="k.key" />
     </van-tabs>

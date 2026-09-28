@@ -5,6 +5,9 @@ import { showToast } from "vant";
 import AltchaWidget from "@/components/AltchaWidget.vue";
 import { userApi } from "@/api";
 import { useAuthStore } from "@/stores/auth";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -198,7 +201,7 @@ function clearQuiet() {
 
 <template>
   <div>
-    <van-nav-bar title="个人设置" left-arrow left-text="返回" @click-left="router.back()" />
+    <van-nav-bar title="个人设置" left-arrow left-text="返回" @click-left="onBack" />
     <div class="page">
       <!-- 账号信息（只读） -->
       <div class="m-card user-card">

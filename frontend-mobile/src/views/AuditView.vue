@@ -6,6 +6,9 @@ import { showToast } from "vant";
 import { auditApi, download, type AuditLog, type AuditActorSummary } from "@/api";
 import { formatAuditDetailZh, formatAuditRaw } from "@/api/auditdict";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -199,7 +202,7 @@ function fmt(iso: string) {
 
 <template>
   <div>
-    <van-nav-bar title="操作审计" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="操作审计" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
         <van-loading v-if="exporting" size="16" />
         <van-icon v-else name="description" size="18" @click="exportCsv" />

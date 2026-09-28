@@ -7,6 +7,9 @@ import { orgApi, type ScheduledTask, type ScheduledTaskRun, type TimeSlot, type 
 import { useOrgCtx } from "@app/stores/orgctx";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -426,7 +429,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar title="定时任务" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="定时任务" left-arrow fixed placeholder @click-left="onBack" />
     <div class="switch-row">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage(true)" />
     </div>

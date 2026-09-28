@@ -9,6 +9,9 @@ import PointAttaches from "@app/components/PointAttaches.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { dayKey } from "@app/utils/day";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const route = useRoute();
@@ -302,7 +305,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar title="积分流水" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="积分流水" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
         <van-icon name="description" size="18" @click="exportCsv" />
       </template>

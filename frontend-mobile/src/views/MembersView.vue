@@ -7,6 +7,9 @@ import { orgApi, type GroupPreset, type OrgMember, type PointTemplate, type Time
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -539,7 +542,7 @@ onMounted(() => loadPage(true));
       left-arrow
       fixed
       placeholder
-      @click-left="batchMode ? toggleBatchMode() : router.back()"
+      @click-left="batchMode ? toggleBatchMode() : onBack()"
     >
       <template #right>
         <span class="nav-batch" @click="toggleBatchMode">{{ batchMode ? "取消" : "批量" }}</span>

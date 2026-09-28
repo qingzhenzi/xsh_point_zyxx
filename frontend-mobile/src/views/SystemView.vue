@@ -9,6 +9,9 @@ import { fmtDateTime } from "@app/utils/datetime";
 import PermEditor from "@app/components/PermEditor.vue";
 import RangeChips from "@app/components/RangeChips.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -859,7 +862,7 @@ function confirmOrgPick() {
 onMounted(() => {
   if (!isSuper.value) {
     showToast("需要超级管理员权限");
-    router.back();
+    onBack();
     return;
   }
   loadStatus();
@@ -868,7 +871,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <van-nav-bar title="系统管理" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="系统管理" left-arrow fixed placeholder @click-left="onBack" />
     <van-empty v-if="!canAccess" description="无权访问系统管理（需要管理员角色或「用户管理」权限）" image="search" />
     <template v-else>
     <van-tabs v-model:active="tab" sticky @change="onTabChange">

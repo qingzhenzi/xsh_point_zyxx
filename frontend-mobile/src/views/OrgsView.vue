@@ -7,6 +7,9 @@ import { orgApi, type Org } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -218,7 +221,7 @@ onMounted(load);
 
 <template>
   <div>
-    <van-nav-bar title="组织管理" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="组织管理" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
         <span class="nav-txt" @click="batchMode ? exitBatch() : (batchMode = true)">{{ batchMode ? "取消" : "批量" }}</span>
       </template>

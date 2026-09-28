@@ -9,6 +9,9 @@ import FilesUpload from "@app/components/FilesUpload.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import TrendBars from "@app/components/TrendBars.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import { useSafeBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack();
 
 const route = useRoute();
 const router = useRouter();
@@ -339,7 +342,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <van-nav-bar title="成员详情" left-arrow fixed placeholder @click-left="router.back()">
+    <van-nav-bar title="成员详情" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
         <van-icon name="edit" size="18" @click="openEdit" />
       </template>
