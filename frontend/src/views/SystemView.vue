@@ -477,7 +477,7 @@ async function mailQueueAct(action: "retry" | "delete" | "clearSent" | "clearDea
             title="设置项优先存数据库，未设置时回退 .env 环境变量。密码类留空 = 不修改。"
             style="margin-bottom: 16px"
           />
-          <template v-for="g in ['site', 'mail', 'security', 'notify', 'report']" :key="g">
+          <template v-for="g in ['site', 'mail', 'security', 'notify', 'report', 'monitor']" :key="g">
             <div class="set-group">{{ GROUP_LABELS[g] }}</div>
             <el-form label-width="150px" style="max-width: 760px">
               <template v-for="it in settingItems.filter((x) => x.group === g)" :key="it.key">

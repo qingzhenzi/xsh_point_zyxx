@@ -1152,7 +1152,7 @@ onMounted(() => {
       </van-tab>
       <van-tab title="设置">
         <div class="set-tip">设置优先存数据库，未设置时回退 .env 环境变量；密码留空 = 不修改</div>
-        <template v-for="g in ['site', 'mail', 'security']" :key="g">
+        <template v-for="g in ['site', 'mail', 'security', 'notify', 'report', 'monitor']" :key="g">
           <div class="sec-title">{{ GROUP_LABELS[g] }}</div>
           <div class="set-group">
             <template v-for="it in settingItems.filter((x) => x.group === g)" :key="it.key">

@@ -65,6 +65,7 @@ async function onCancel(row: PointRequest) {
 /* ---------- 新建申请 ---------- */
 const showCreate = ref(false);
 usePopupBack(showCreate);
+usePopupBack(showMemberPick); // 全屏选人弹层：侧滑/返回键只关弹层
 const templates = ref<PointTemplate[]>([]);
 const members = ref<{ id: string; name: string }[]>([]);
 const memberQ = ref("");
@@ -91,20 +92,22 @@ function openCreate() {
   loadMembers();
 }
 
+/** 全量拉取成员（后端上限 500），搜索在本地做：命中置顶、其余灰显跟随 */
 async function loadMembers() {
   try {
-    const data = await pointRequestApi.members(ctx.orgId!, memberQ.value ? { q: memberQ.value } : undefined);
+    const data = await pointRequestApi.members(ctx.orgId!);
     members.value = data.list;
   } catch {
     members.value = [];
   }
 }
 
-let memberTimer: ReturnType<typeof setTimeout> | undefined;
-function onMemberSearch() {
-  clearTimeout(memberTimer);
-  memberTimer = setTimeout(loadMembers, 300);
-}
+/** 搜索过滤：命中成员置顶，未命中的按原顺序跟在后面（灰显） */
+const memberHits = computed(() => {
+  const q = memberQ.value.trim().toLowerCase();
+  const rows = members.value.map((m) => ({ m, hit: !q || m.name.toLowerCase().includes(q) }));
+  return rows.sort((a, b) => Number(b.hit) - Number(a.hit));
+});
 
 function pickMember(m: { id: string; name: string }) {
   form.targetId = m.id;
@@ -130,7 +133,7 @@ const upFiles = ref<UploaderFileListItem[]>([]);
 const submitting = ref(false);
 async function submit() {
   if (!form.targetId) return showToast("请选择积分对象成员");
-  if (!form.point) return showToast("请填写申请分值");
+  if (form.point == null) return showToast("请填写申请分值");
   if (!form.content.trim()) return showToast("请填写申请事由");
   const files = upFiles.value.map((f) => f.file).filter((f): f is File => !!f);
   submitting.value = true;
@@ -216,7 +219,7 @@ function previewFiles(row: PointRequest) {
           <span v-if="!templates.length" class="tpl-empty">无可用模板，直接填分值即可</span>
         </div>
 
-        <div class="field-label">申请分值（正数加分，负数扣分）</div>
+        <div class="field-label">申请分值（0 分仅记录，正数加分，负数扣分）</div>
         <van-stepper v-model="form.point" :min="stepMin" :max="stepMax" :disabled="fixedTpl" input-width="72px" button-size="30px" />
         <div v-if="curTpl" class="field-hint">受模板「{{ curTpl.name }}」{{ fixedTpl ? "固定分值约束，不可调整" : `范围约束：${curTpl.minPoint ?? "无下限"} ~ ${curTpl.maxPoint ?? "无上限"}` }}</div>
 
@@ -232,19 +235,22 @@ function previewFiles(row: PointRequest) {
     </van-popup>
 
     <!-- 成员单选弹层 -->
-    <van-popup :show="showMemberPick" position="bottom" round :style="{ maxHeight: '80vh' }" class="create-popup" @update:show="(v: boolean) => (showMemberPick = v)">
+    <van-popup :show="showMemberPick" position="bottom" :style="{ height: '100vh' }" class="create-popup" @update:show="(v: boolean) => (showMemberPick = v)">
       <div class="popup-head">
+        <van-icon name="arrow-left" size="20" @click="showMemberPick = false" />
         <span class="popup-title">选择积分对象</span>
-        <van-icon name="cross" size="20" @click="showMemberPick = false" />
+        <span class="popup-head-space"></span>
       </div>
-      <van-search v-model="memberQ" placeholder="搜索成员姓名" @update:model-value="onMemberSearch" />
+      <!-- 全屏弹层：搜索框固定在视口顶部，输入法弹起不会遮挡 -->
+      <van-search v-model="memberQ" placeholder="搜索成员姓名（命中的排在最上面）" />
       <div class="member-list">
-        <div v-for="m in members" :key="m.id" class="member-item" :class="{ on: form.targetId === m.id }" @click="pickMember(m)">
+        <div v-for="row in memberHits" :key="row.m.id" class="member-item" :class="{ on: form.targetId === row.m.id, dim: !row.hit }" @click="pickMember(row.m)">
           <van-icon name="manager" size="18" />
-          <span>{{ m.name }}</span>
-          <van-icon v-if="form.targetId === m.id" name="success" color="#1989fa" />
+          <span>{{ row.m.name }}</span>
+          <van-icon v-if="form.targetId === row.m.id" name="success" color="#1989fa" />
         </div>
-        <div v-if="!members.length" class="tpl-empty">未找到成员</div>
+        <div v-if="!members.length" class="tpl-empty">暂无可选成员</div>
+        <div v-else-if="!memberHits.some((r) => r.hit)" class="tpl-empty">没有匹配「{{ memberQ }}」的成员，其余成员在下方</div>
       </div>
     </van-popup>
   </div>
@@ -267,6 +273,8 @@ function previewFiles(row: PointRequest) {
 .req-att { font-size: 12px; color: #1989fa; }
 .create-popup { display: flex; flex-direction: column; }
 .popup-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; }
+.popup-head-space { width: 20px; }
+.popup-head .popup-title { flex: 1; text-align: center; }
 .popup-title { font-weight: 600; font-size: 16px; }
 .popup-body { overflow-y: auto; padding: 0 16px 12px; flex: 1; }
 .popup-foot { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
@@ -277,8 +285,9 @@ function previewFiles(row: PointRequest) {
 .tpl-chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
 .tpl-chip em { font-style: normal; color: #969799; margin-left: 4px; font-size: 12px; }
 .tpl-empty { font-size: 12px; color: #969799; padding: 4px 0; }
-.member-list { max-height: 56vh; overflow-y: auto; padding: 4px 16px 16px; }
+.member-list { flex: 1; overflow-y: auto; padding: 4px 16px calc(16px + env(safe-area-inset-bottom)); }
 .member-item { display: flex; align-items: center; gap: 8px; padding: 11px 10px; border-bottom: 1px solid #f2f3f5; font-size: 14px; }
 .member-item.on { color: #1989fa; }
+.member-item.dim { opacity: 0.4; }
 .member-item span { flex: 1; }
 </style>

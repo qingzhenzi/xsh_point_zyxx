@@ -21,8 +21,8 @@ const submitSchema = z.object({
   /** 申请模板（可空 = 自定义申请） */
   pointTemplateId: z.string().optional().nullable(),
   /** 申请分值（>0；有模板时受模板约束） */
-  /** 申请分值：非 0 整数（正=加分，负=扣分）；选了模板时须在模板 min/max 范围内 */
-  point: z.number().int().refine((v) => v !== 0, "申请分值不能为 0").min(-100000, "分值不能低于 -100000").max(100000, "分值不能超过 100000"),
+  /** 申请分值：整数，0 也可（仅记录不加分）；选了模板时须在模板 min/max 范围内 */
+  point: z.number().int().min(-100000, "分值不能低于 -100000").max(100000, "分值不能超过 100000"),
   /** 申请事由 */
   content: z.string().trim().max(2000, "事由最多 2000 字").optional(),
   /** 已独立上传的暂存附件 id 列表（先传后提） */
@@ -173,13 +173,18 @@ export async function GET(req: Request) {
       const rr = await canReadOrg(auth.user, orgId, ["org.point.request", "org.point.review"]);
       if (!rr) return fail("无积分申请/审核权限", 403);
       const q = url.searchParams.get("q") ?? "";
-      const rows = await prisma.orgMember.findMany({
-        where: { orgId, active: true, ...(q ? { name: { contains: q } } : {}) },
-        select: { id: true, name: true, user: { select: { id: true } } },
-        orderBy: { name: "asc" },
-        take: 50,
-      });
-      return ok({ list: rows, total: rows.length });
+      // 默认全量（上限 500）供前端本地搜索/置顶；pageSize 由前端显式传参控制
+      const take = Math.min(Math.max(Number(url.searchParams.get("pageSize")) || 500, 1), 500);
+      const [rows, total] = await Promise.all([
+        prisma.orgMember.findMany({
+          where: { orgId, active: true, ...(q ? { name: { contains: q } } : {}) },
+          select: { id: true, name: true, user: { select: { id: true } } },
+          orderBy: { name: "asc" },
+          take,
+        }),
+        prisma.orgMember.count({ where: { orgId, active: true, ...(q ? { name: { contains: q } } : {}) } }),
+      ]);
+      return ok({ list: rows, total });
     }
 
     if (scope === "pending" || scope === "reviewed") {
