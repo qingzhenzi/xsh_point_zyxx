@@ -402,7 +402,7 @@ onMounted(() => {
     <div v-if="needVerify" class="denied">
       <div class="denied-icon">🛡️</div>
       <h2>访问验证</h2>
-      <p>本公示页已开启防刷验证，完成下方校验后即可查看内容（30 分钟内无需重复验证）。</p>
+      <p>本公示页已开启防刷验证，完成下方校验后即可查看内容。</p>
       <div class="gate-widget">
         <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
       </div>

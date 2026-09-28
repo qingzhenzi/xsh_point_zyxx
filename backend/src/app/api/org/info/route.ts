@@ -121,6 +121,7 @@ const updateSchema = z.object({
   publicStats: z.boolean().optional(), // 是否公开完整分析页（公示）
   /** 公示页人机验证难度（1-5；null = 跟随系统设置 altcha_difficulty） */
   altchaStrength: z.number().int().min(1).max(5).nullable().optional(),
+  publicVerifyTtlMin: z.number().int().min(5).max(1440).nullable().optional(),
 });
 
 /** 更新组织（owner / superadmin） */
@@ -138,7 +139,7 @@ export async function PATCH(req: Request) {
     const body = await req.json().catch(() => null);
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { name, description, active, archiveReason, publicStats, altchaStrength } = parsed.data;
+    const { name, description, active, archiveReason, publicStats, altchaStrength, publicVerifyTtlMin } = parsed.data;
 
     // 归档/还原语义：active=false 必填归档原因；还原自动清除
     const archiving = active === false;
@@ -153,6 +154,7 @@ export async function PATCH(req: Request) {
         ...(active !== undefined && { archiveReason: active ? null : archiveReason! }),
         ...(publicStats !== undefined && { publicStats }),
         ...(altchaStrength !== undefined && { altchaStrength }),
+        ...(publicVerifyTtlMin !== undefined && { publicVerifyTtlMin }),
       },
     });
 
@@ -171,6 +173,7 @@ export async function PATCH(req: Request) {
         archiveReason: active === true ? null : archiveReason ?? null,
         ...(publicStats !== undefined && { publicStats }),
         ...(altchaStrength !== undefined && { altchaStrength }),
+        ...(publicVerifyTtlMin !== undefined && { publicVerifyTtlMin }),
       }),
     });
 

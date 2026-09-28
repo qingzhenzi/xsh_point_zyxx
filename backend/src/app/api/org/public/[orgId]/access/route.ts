@@ -4,6 +4,7 @@ import { verifyAltcha } from "@/lib/altcha";
 import { issuePublicToken } from "@/lib/publicToken";
 import { guardPublic, clientIp, hit } from "@/lib/ratelimit";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { getSetting } from "@/lib/settings";
 
 const schema = z.object({
   altcha: z.string().min(1, "缺少人机验证数据"),
@@ -11,7 +12,7 @@ const schema = z.object({
 
 /**
  * 公示页人机验证：访客完成 altcha 工作量证明后，凭 payload 换取短时访问令牌。
- * 令牌通过请求头 x-public-token 访问 /org/public/* 接口，30 分钟有效。
+ * 令牌通过请求头 x-public-token 访问 /org/public/* 接口，有效期可分组织设置（组织覆盖 > 系统设置，默认 30 分钟）。
  * 难度由 challenge 发放端决定（?org= → 组织覆盖 > 系统设置），此处只校验解。
  */
 export async function POST(req: Request, { params }: { params: Promise<{ orgId: string }> }) {
@@ -26,7 +27,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ orgId: 
     const { orgId } = await params;
     const org = await prisma.org.findUnique({
       where: { id: orgId },
-      select: { active: true, publicStats: true },
+      select: { active: true, publicStats: true, publicVerifyTtlMin: true },
     });
     if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
 
@@ -38,7 +39,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ orgId: 
       return fail("人机验证失败，请重试", 401);
     }
 
-    return ok(issuePublicToken(orgId));
+    // 验证有效期：组织覆盖 > 系统设置 > 默认（设置层已做范围与默认值校验）
+    const rawSys = await getSetting("public_verify_ttl_min");
+    const sysMin = rawSys === "" ? 30 : Number(rawSys);
+    return ok(issuePublicToken(orgId, org.publicVerifyTtlMin ?? (Number.isFinite(sysMin) ? sysMin : 30)));
   } catch (e) {
     return handleError(e, "org/public/access");
   }

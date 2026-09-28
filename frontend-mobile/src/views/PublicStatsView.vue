@@ -453,7 +453,7 @@ onMounted(() => {
     <div v-else-if="needVerify" class="gate">
       <div class="gate-icon">🛡️</div>
       <div class="gate-title">访问验证</div>
-      <div class="gate-desc">本公示页已开启防刷验证，完成下方校验后即可查看内容（本次浏览 30 分钟内无需重复验证）</div>
+      <div class="gate-desc">本公示页已开启防刷验证，完成下方校验后即可查看内容</div>
       <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
       <div v-if="verifying" class="gate-tip">校验中…</div>
       <div v-else-if="gateFailed" class="gate-tip gate-err">验证未通过，请重试</div>

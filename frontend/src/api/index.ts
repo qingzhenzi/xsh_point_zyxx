@@ -170,6 +170,8 @@ export interface Org {
   publicStats: boolean;
   /** 公示页人机验证难度（1-5；null = 跟随系统设置） */
   altchaStrength: number | null;
+  /** 公示页验证有效期（分钟，null = 跟随系统设置） */
+  publicVerifyTtlMin: number | null;
   createdAt: string;
   updatedAt: string;
   owner?: { id: string; name: string; email: string };
@@ -822,7 +824,7 @@ export const orgApi = {
   detail: (id: string) => request<Org>({ method: "GET", url: "/org/info", params: { id } }),
   create: (name: string, description?: string) =>
     request<Org>({ method: "POST", url: "/org/info", data: { name, description } }),
-  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; archiveReason?: string; publicStats?: boolean; altchaStrength?: number | null }) =>
+  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; archiveReason?: string; publicStats?: boolean; altchaStrength?: number | null; publicVerifyTtlMin?: number | null }) =>
     request<Org>({ method: "PATCH", url: "/org/info", params: { id }, data }),
   /** 公示页：人机验证通过后凭 altcha payload 换取短时访问令牌（x-public-token） */
   publicAccess: (orgId: string, altcha: string) =>

@@ -108,6 +108,34 @@ async function saveStrength() {
     orgSaving.value = false;
   }
 }
+/* 公示页验证有效期（组织级覆盖系统设置；0 = 跟随系统） */
+const TTL_COLUMNS = [{ text: "跟随系统设置", value: 0 }, ...[5, 15, 30, 60, 120, 360, 720, 1440].map((v) => ({ text: v >= 60 && v % 60 === 0 ? `${v / 60} 小时` : `${v} 分钟`, value: v }))];
+const showTtl = ref(false);
+const ttlPick = ref<number[]>([0]);
+function ttlLabel(v: number | null | undefined) {
+  if (!v) return "跟随系统设置";
+  return v >= 60 && v % 60 === 0 ? `${v / 60} 小时` : `${v} 分钟`;
+}
+function openTtl() {
+  ttlPick.value = [ctx.org?.publicVerifyTtlMin ?? 0];
+  showTtl.value = true;
+}
+async function saveTtl() {
+  if (orgSaving.value) return;
+  orgSaving.value = true;
+  try {
+    const v = ttlPick.value[0] ?? 0;
+    await orgApi.update(ctx.orgId!, { publicVerifyTtlMin: v });
+    if (ctx.org) ctx.org.publicVerifyTtlMin = v;
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已保存" });
+    showTtl.value = false;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    orgSaving.value = false;
+  }
+}
 function openPublicPage() {
   window.open(publicUrl(), "_blank");
 }
@@ -518,8 +546,12 @@ onMounted(() => {
       </van-cell>
       <template v-if="ctx.org.publicStats">
         <van-cell title="公示页验证强度" is-link @click="openStrength">
-          <template #label>防刷验证工作量，访客完成一次后 30 分钟内免重复</template>
+          <template #label>防刷验证工作量，访客完成一次后免重复验证</template>
           <template #value>{{ strengthLabel(ctx.org.altchaStrength) }}</template>
+        </van-cell>
+        <van-cell title="验证有效期" is-link @click="openTtl">
+          <template #label>免重复验证的时长，过期后需重新验证</template>
+          <template #value>{{ ttlLabel(ctx.org.publicVerifyTtlMin) }}</template>
         </van-cell>
         <van-cell title="复制公示链接" :label="publicUrl()" is-link @click="copyPublicLink" />
         <van-cell title="打开公示页" is-link @click="openPublicPage" />
@@ -660,6 +692,18 @@ onMounted(() => {
         :visible-item-count="6"
         @confirm="saveStrength"
         @cancel="showStrength = false"
+      />
+    </van-popup>
+
+    <!-- 公示页验证有效期 -->
+    <van-popup v-model:show="showTtl" position="bottom" round>
+      <van-picker
+        v-model="ttlPick"
+        title="验证有效期"
+        :columns="TTL_COLUMNS"
+        :visible-item-count="6"
+        @confirm="saveTtl"
+        @cancel="showTtl = false"
       />
     </van-popup>
 

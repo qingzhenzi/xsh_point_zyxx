@@ -1,0 +1,98 @@
+import { onBeforeUnmount, watch, type Ref } from "vue";
+import { useRouter } from "vue-router";
+
+/**
+ * 移动端导航兜底工具：
+ * - 直接输入链接/分享进入的页面 history 里没有上一页，router.back() 会毫无反应（表现为"没有返回"）；
+ * - 弹层打开时按浏览器返回/手势，默认直接退出整个页面（表现为"点返回直接退出日程"）。
+ * 这里统一修：safeBack 兜底跳转；usePopupBack 让弹层吃掉一次返回（关闭弹层而非退出页面）。
+ */
+
+/** 返回上一页；无历史可退（state.back 为空，直接进入的页面）时替换到 fallback 路由。
+ * 组合式：在 setup 里调用一次得到回调，供模板 @click-left 使用 */
+export function useSafeBack(fallback = "/") {
+  const router = useRouter();
+  return () => {
+    // vue-router 4 在 history.state.back 记录来源路径；直接进入/新开标签时为 null
+    if (window.history.state?.back) router.back();
+    else router.replace(fallback);
+  };
+}
+
+/* ---------- 弹层返回拦截（模块级哨兵栈，支持嵌套：后开先关） ---------- */
+
+interface GuardEntry {
+  show: Ref<boolean>;
+  armed: boolean;
+}
+const guardStack: GuardEntry[] = [];
+
+function pushGuard(entry: GuardEntry) {
+  entry.armed = true;
+  guardStack.push(entry);
+  // 保留 vue-router 自身 state 字段（current/back 等），返回时 router 恢复同一路由，页面不动
+  window.history.pushState({ ...(window.history.state ?? {}), __popupGuard: true }, "");
+}
+
+function popGuard(entry: GuardEntry) {
+  if (!entry.armed) return;
+  entry.armed = false;
+  const i = guardStack.indexOf(entry);
+  if (i >= 0) guardStack.splice(i, 1);
+  // 主动弹掉哨兵；popstate 里 popping 标记防止重复处理
+  popping = true;
+  window.history.back();
+}
+
+/** 卸载清理：当前 history 条目就是哨兵（弹层开着时离开页面），用 replaceState 抹掉标记——
+ * 不能 history.back()：路由返回本身也是 back，再来一次会连退两层 */
+function disarmSilently(entry: GuardEntry) {
+  if (!entry.armed) return;
+  entry.armed = false;
+  const i = guardStack.indexOf(entry);
+  if (i >= 0) guardStack.splice(i, 1);
+  const st = window.history.state as Record<string, unknown> | null;
+  if (st?.__popupGuard) window.history.replaceState({ ...st, __popupGuard: undefined }, "");
+}
+
+let popping = false;
+
+function onPopState() {
+  if (popping) {
+    popping = false;
+    return;
+  }
+  // 用户按返回：只处理栈顶（最后打开的哨兵），关闭对应弹层
+  const top = guardStack[guardStack.length - 1];
+  if (top) {
+    top.armed = false;
+    guardStack.pop();
+    top.show.value = false;
+  }
+}
+
+/** popstate 监听全局只挂一次（多弹层实例共享，避免重复消费 popping 标志） */
+let listenerBound = false;
+function ensureListener() {
+  if (listenerBound) return;
+  listenerBound = true;
+  window.addEventListener("popstate", onPopState);
+}
+
+/**
+ * 弹层返回拦截：show 为 true 时压入哨兵，此时按浏览器返回/手势 = 关闭弹层（不再退出页面）；
+ * show 变回 false（点遮罩/点取消/程序关闭）时自动弹掉哨兵；组件卸载时兜底清理。
+ * 用法：const show = ref(false); usePopupBack(show);
+ */
+export function usePopupBack(show: Ref<boolean>) {
+  const entry: GuardEntry = { show, armed: false };
+  ensureListener();
+  const stop = watch(show, (v) => {
+    if (v && !entry.armed) pushGuard(entry);
+    else if (!v && entry.armed) popGuard(entry);
+  });
+  onBeforeUnmount(() => {
+    stop();
+    disarmSilently(entry);
+  });
+}

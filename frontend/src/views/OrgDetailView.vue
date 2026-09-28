@@ -87,8 +87,9 @@ watch(
 /* 编辑组织 */
 const editVisible = ref(false);
 const editRef = ref<FormInstance>();
-const editForm = reactive({ name: "", description: "", active: true, publicStats: false, archiveReason: "", altchaStrength: null as number | null });
+const editForm = reactive({ name: "", description: "", active: true, publicStats: false, archiveReason: "", altchaStrength: null as number | null, publicVerifyTtlMin: null as number | null });
 const STRENGTH_LABELS = ["1 · 极低（≈16次哈希，几乎无门槛）", "2 · 低（≈256次，瞬时）", "3 · 中（≈4千次，约半秒到2秒）", "4 · 高（≈6.5万次，约10-30秒）", "5 · 极高（≈100万次，分钟级）"];
+const TTL_OPTIONS = [5, 15, 30, 60, 120, 360, 720, 1440];
 
 async function load() {
   loading.value = true;
@@ -126,6 +127,7 @@ function openEdit() {
   editForm.archiveReason = "";
   editForm.publicStats = org.value.publicStats;
   editForm.altchaStrength = org.value.altchaStrength ?? null;
+  editForm.publicVerifyTtlMin = org.value.publicVerifyTtlMin ?? null;
   editVisible.value = true;
 }
 
@@ -145,6 +147,7 @@ async function saveEdit() {
       ...(editForm.active === false && org.value?.active ? { archiveReason: editForm.archiveReason.trim() } : {}),
       publicStats: editForm.publicStats,
       altchaStrength: editForm.altchaStrength,
+      publicVerifyTtlMin: editForm.publicVerifyTtlMin,
     });
     ElMessage.success("已保存");
     editVisible.value = false;
@@ -312,7 +315,16 @@ onMounted(load);
               <el-option label="跟随系统设置" :value="null" />
               <el-option v-for="n in 5" :key="n" :value="n" :label="STRENGTH_LABELS[n - 1]" />
             </el-select>
-            <el-text type="info" size="small">公示页防刷验证的工作量强度：访客需完成一次验证后才能查看（30 分钟内免重复）</el-text>
+            <el-text type="info" size="small">公示页防刷验证的工作量强度：访客需完成一次验证后才能查看</el-text>
+          </div>
+        </el-form-item>
+        <el-form-item label="验证有效期">
+          <div class="public-switch-box">
+            <el-select v-model="editForm.publicVerifyTtlMin" style="width: 220px" :disabled="!editForm.publicStats">
+              <el-option label="跟随系统设置" :value="null" />
+              <el-option v-for="m in TTL_OPTIONS" :key="m" :value="m" :label="m >= 60 && m % 60 === 0 ? `${m / 60} 小时` : `${m} 分钟`" />
+            </el-select>
+            <el-text type="info" size="small">访客完成一次验证后的免重复验证时长，过期后需重新验证</el-text>
           </div>
         </el-form-item>
       </el-form>

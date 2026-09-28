@@ -9,6 +9,9 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
+import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack("/schedule-manage");
 import {
   orgApi,
   uploadAttachment,
@@ -115,6 +118,7 @@ function toggleEv(id: string) {
 
 /* ---------- 申请审核（per-request） ---------- */
 const showCrReview = ref(false);
+usePopupBack(showCrReview);
 const reviewCr = ref<ScheduleChangeRequest | null>(null);
 const crForm = reactive({ result: "done" as "done" | "failed" | "close", point: undefined as number | undefined, content: "" });
 function openCrReview(cr: ScheduleChangeRequest) {
@@ -150,6 +154,7 @@ async function doCrReview() {
 
 /* ---------- 日程级结评 ---------- */
 const showReview = ref(false);
+usePopupBack(showReview);
 const reviewForm = reactive({
   targetType: "done" as "done" | "failed" | "reject",
   point: undefined as number | undefined,
@@ -199,6 +204,7 @@ async function doReview() {
 
 /* ---------- 代提交（代打卡） ---------- */
 const showProxy = ref(false);
+usePopupBack(showProxy);
 const submitting = ref(false);
 const proxyForm = ref({
   targetType: "done" as "done" | "failed",
@@ -333,6 +339,7 @@ async function doProxySubmit() {
 
 /* ---------- 代打卡人设置（日程级授权：被授权成员可在成员端“我代打卡”代提交，无需管理权限） ---------- */
 const showProxySet = ref(false);
+usePopupBack(showProxySet);
 const proxySaving = ref(false);
 const proxyPicked = ref<{ id: string; name: string }[]>([]);
 const proxyPreset = ref<{ id: string; name: string }[]>([]);
@@ -365,6 +372,7 @@ async function saveProxySet() {
 
 /* ---------- 归档 / 恢复 ---------- */
 const showArchive = ref(false);
+usePopupBack(showArchive);
 const archiveReason = ref("");
 function askArchive() {
   archiveReason.value = "";
@@ -408,7 +416,7 @@ async function doRestore() {
 
 <template>
   <div>
-    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder @click-left="onBack" />
 
     <van-skeleton v-if="loading" style="margin: 16px" :row="8" title />
 

@@ -2,6 +2,9 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
+import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+
+const onBack = useSafeBack("/schedule");
 import { orgApi, systemApi, uploadAttachment, deleteStagingAttachment, type Schedule, type ScheduleEvent, type ScheduleSlotInfo, type ScheduleChangeRequest } from "@/api";
 import { fmtDateTime } from "@app/utils/datetime";
 import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
@@ -169,6 +172,7 @@ const crPoint = (cr: ScheduleChangeRequest) => crLastSubmit(cr)?.point ?? null;
 
 /* ---------- 提交申请 ---------- */
 const showSubmit = ref(false);
+usePopupBack(showSubmit);
 const submitting = ref(false);
 const form = ref({
   targetType: "done" as "done" | "failed",
@@ -340,7 +344,7 @@ async function confirmSubmit() {
 
 <template>
   <div>
-    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder @click-left="onBack" />
 
     <van-skeleton v-if="loading" style="margin: 16px" :row="8" title />
 

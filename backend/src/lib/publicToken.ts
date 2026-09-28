@@ -7,8 +7,8 @@ import { fail } from "@/lib/response";
  * 无状态设计：签名 + 过期时间自校验，服务端不存会话；多实例部署同样适用。
  */
 
-/** 令牌有效期：覆盖一次浏览公示页的典型时长，过期后重新验证 */
-const TOKEN_TTL_MS = 30 * 60_000;
+/** 令牌有效期回退默认（分钟）：组织/系统设置均未配置时使用 */
+const TOKEN_TTL_MIN_DEFAULT = 30;
 
 /** 签名密钥：与登录会话同源（SESSION_SECRET），未配置时用开发兜底值 */
 function signingKey(): string {
@@ -29,9 +29,10 @@ export interface PublicToken {
   expiresAt: string;
 }
 
-/** 为组织签发公示访问令牌 */
-export function issuePublicToken(orgId: string): PublicToken {
-  const exp = Date.now() + TOKEN_TTL_MS;
+/** 为组织签发公示访问令牌（ttlMin：组织覆盖 > 系统设置 > 默认 30） */
+export function issuePublicToken(orgId: string, ttlMin?: number | null): PublicToken {
+  const min = Number.isFinite(ttlMin) && (ttlMin as number) > 0 ? Math.floor(ttlMin as number) : TOKEN_TTL_MIN_DEFAULT;
+  const exp = Date.now() + min * 60_000;
   const payload = b64url(JSON.stringify({ orgId, exp }));
   return { token: `${payload}.${hmac(payload)}`, expiresAt: new Date(exp).toISOString() };
 }
