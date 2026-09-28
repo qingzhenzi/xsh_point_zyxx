@@ -264,6 +264,8 @@ model OrgMember {
   point            Point?
   pointLogs        PointLog[]
   pointRequests    PointRequest[]
+  /// 被审核的积分申请（PointRequest.reviewerOrgMemberId 的反向；供列表 include reviewer.name）
+  pointRequestsReviewed PointRequest[] @relation("PointRequestReviewer")
   groupMembers     GroupMember[]
   schedules        Schedule[]
   scheduledTasks   ScheduledTask[]          @relation("taskTargetUser")
@@ -497,6 +499,8 @@ model PointRequest {
   pointTemplate PointTemplate?           @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
   pointLog      PointLog?                @relation(fields: [pointLogId], references: [id], onDelete: SetNull)
   attachments   PointRequestAttachment[]
+  /// 审核人关系（供列表 include reviewer.name；列早已存在，此处仅补 FK 关系定义）
+  reviewer      OrgMember?               @relation("PointRequestReviewer", fields: [reviewerOrgMemberId], references: [id], onDelete: SetNull)
 
   @@index([orgId, status])
   @@index([orgMemberId, createdAt])
