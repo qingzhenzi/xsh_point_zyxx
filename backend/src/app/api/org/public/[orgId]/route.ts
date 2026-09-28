@@ -31,7 +31,7 @@ export async function GET(
   { params }: { params: Promise<{ orgId: string }> }
 ) {
   try {
-    const blocked = guardPublic(req);
+    const blocked = await guardPublic(req);
     if (blocked) return blocked;
     const { orgId } = await params;
     // 公示页防刷：需持有 altcha 验证后签发的访问令牌

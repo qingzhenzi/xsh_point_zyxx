@@ -23,7 +23,7 @@ export async function POST(req: Request) {
 
     // 限流：验证码尝试是针对「单个邮箱」的爆破 → 账号维度 10 次/10 分钟（跨 IP 也拦得住）；
     // IP 维度放宽到 30 次/10 分钟（同一出口 IP 后多人同时找回密码不误伤）
-    if (!hit(`reset-c:${clientIp(req)}`, 30, 10 * 60_000) || !hit(`reset-c-acct:${email.toLowerCase()}`, 10, 10 * 60_000))
+    if (!(await hit(`reset-c:${clientIp(req)}`, 30, 10 * 60_000)) || !(await hit(`reset-c-acct:${email.toLowerCase()}`, 10, 10 * 60_000)))
       return fail("尝试过于频繁，请稍后再试", 429);
 
     const record = await prisma.config.findUnique({ where: { key: `reset:${email}` } });

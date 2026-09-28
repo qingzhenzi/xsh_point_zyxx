@@ -1,25 +1,10 @@
 import { createChallenge, verifySolution, sha } from "altcha/lib";
+import { prisma } from "@/lib/prisma";
 import { getSetting } from "@/lib/settings";
 
 /** 可选摘要算法与各默认值（widget worker 注册表仅支持标准名：SHA-256/SHA-384/SHA-512） */
 type AltchaAlgorithm = "SHA-256" | "SHA-384" | "SHA-512";
 const DEFAULTS = { algorithm: "SHA-256" as AltchaAlgorithm, cost: 100, difficulty: 3, ttlMin: 10 };
-
-/** 已消费的 solution 指纹（防同一 challenge 窗口内重放） */
-const usedSolutions = new Set<string>();
-let lastSweep = Date.now();
-function markUsed(fingerprint: string) {
-  const now = Date.now();
-  if (now - lastSweep > 60_000) {
-    // 周期性重建，防止无限膨胀（TTL 10 分钟内最多积压窗口内提交量，量级可控）
-    usedSolutions.clear();
-    lastSweep = now;
-  }
-  usedSolutions.add(fingerprint);
-}
-function isUsed(fingerprint: string) {
-  return usedSolutions.has(fingerprint);
-}
 
 /**
  * 强度模型：实际强度 = 难度（试探次数，×16/级） × 成本（每次试探的级联摘要轮数）。
@@ -119,9 +104,7 @@ export async function verifyAltcha(payloadRaw: string | null | undefined): Promi
 
     if (!payload.challenge || !payload.solution) return false;
 
-    // 一次性消费：同一 solution 只能用一次（ challenge 指纹 = 挑战签名 + 解值）
     const fingerprint = `${payload.challenge.signature ?? ""}:${payload.solution.counter}:${payload.solution.derivedKey}`;
-    if (isUsed(fingerprint)) return false;
 
     const result = await verifySolution({
       challenge: payload.challenge as never,
@@ -131,10 +114,31 @@ export async function verifyAltcha(payloadRaw: string | null | undefined): Promi
     });
 
     if (result.verified !== true) return false;
-    markUsed(fingerprint);
+
+    // 一次性消费（验证通过后）：DB 原子计数，多实例/并发下同一 solution 只有一个通过（防重放）
+    if (!(await consumeSolution(fingerprint))) return false;
     return true;
   } catch (e) {
     console.error("[altcha] 校验失败", e);
     return false;
+  }
+}
+
+/**
+ * 原子消费 solution 指纹（防重放，多实例安全）：返回 true 表示首次使用。
+ * 利用 RateCounter 表单条 INSERT ON CONFLICT 计数；DB 故障时放行（fail-open，
+ * 重放防线是补充性的，主防线是 HMAC 签名 + TTL + PoW 成本）。
+ */
+async function consumeSolution(fingerprint: string): Promise<boolean> {
+  try {
+    const rows = await prisma.$queryRaw<{ count: number }[]>`
+      INSERT INTO "rate_counter" ("key", "window", "count", "updated_at")
+      VALUES (${"ac:" + fingerprint}, 1, 1, now())
+      ON CONFLICT ("key") DO UPDATE SET "count" = "rate_counter"."count" + 1, "updated_at" = now()
+      RETURNING "count"`;
+    return Number(rows[0]?.count ?? 1) === 1;
+  } catch (e) {
+    console.error("[altcha] 重放检查失败，放行（fail-open）", e);
+    return true;
   }
 }

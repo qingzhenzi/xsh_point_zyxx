@@ -1,66 +1,100 @@
 /**
- * 简易内存滑动窗口限流（单实例部署足够；多实例请换 Redis）。
+ * 多实例安全的固定窗口限流（DB 原子计数，水平扩展无需 Redis）。
+ * 为什么固定窗口：单条 INSERT ON CONFLICT 原子计数，多实例并发正确；
+ * 边界处瞬时吞吐最多 2×limit，对防刷场景可接受。
+ * 失败策略 fail-open：DB 故障时放行——库不可用时全站本就不可用，保住可用性语义。
  * hit(key, limit, windowMs)：窗口内第 limit+1 次起返回 false。
- * bump/count：只计数不拒绝（用于失败导向限流）；hitUndo：成功后退还一次额度；resetBucket：清空。
+ * bump(key, windowMs)：计数 +1 并返回窗口内次数（失败导向限流：调用方自行判断阈值）。
+ * hitUndo：成功后退还一次额度；resetBucket：清空；count：只读当前窗口计数。
  */
-const buckets = new Map<string, number[]>();
+import { prisma } from "@/lib/prisma";
 
-/** 周期清理，防 Map 无限膨胀（保留窗口取最大限流窗口 30 分钟） */
+/** 过期行周期清理：最大窗口 10 分钟 + ALTCHA 重放窗口 10 分钟，统一留 31 分钟 */
+const RETAIN_MS = 31 * 60_000;
 let lastSweep = Date.now();
-function sweep(now: number) {
+
+/** 进程内 60s 节流的后台清理（不阻塞请求，失败忽略） */
+function maybeSweep(now: number) {
   if (now - lastSweep < 60_000) return;
   lastSweep = now;
-  for (const [k, arr] of buckets) {
-    const alive = arr.filter((t) => now - t < 1_800_000);
-    if (alive.length === 0) buckets.delete(k);
-    else buckets.set(k, alive);
+  prisma.rateCounter
+    .deleteMany({ where: { updatedAt: { lt: new Date(now - RETAIN_MS) } } })
+    .catch(() => {});
+}
+
+/** 窗口号（BigInt：now/windowMs 超出 int4 范围） */
+function windowOf(now: number, windowMs: number) {
+  return BigInt(Math.floor(now / windowMs));
+}
+
+/**
+ * 原子自增并返回窗口内计数（多实例并发下 count 精确，无丢失更新）。
+ * 窗口翻新（同键跨窗口首次访问）时重置为 1。
+ */
+async function bumpWindow(key: string, windowMs: number): Promise<number> {
+  const now = Date.now();
+  maybeSweep(now);
+  const window = windowOf(now, windowMs);
+  const rows = await prisma.$queryRaw<{ count: number }[]>`
+    INSERT INTO "rate_counter" ("key", "window", "count", "updated_at")
+    VALUES (${key}, ${window}, 1, now())
+    ON CONFLICT ("key") DO UPDATE SET
+      "count" = CASE WHEN "rate_counter"."window" = ${window} THEN "rate_counter"."count" + 1 ELSE 1 END,
+      "window" = ${window},
+      "updated_at" = now()
+    RETURNING "count"`;
+  return Number(rows[0]?.count ?? 1);
+}
+
+export async function hit(key: string, limit: number, windowMs: number): Promise<boolean> {
+  try {
+    return (await bumpWindow(key, windowMs)) <= limit;
+  } catch (e) {
+    console.error("[ratelimit] 计数失败，放行（fail-open）", e);
+    return true;
   }
 }
 
-function push(key: string, now: number) {
-  const arr = buckets.get(key) ?? [];
-  arr.push(now);
-  buckets.set(key, arr);
-}
-
-export function hit(key: string, limit: number, windowMs: number): boolean {
-  const now = Date.now();
-  sweep(now);
-  const arr = (buckets.get(key) ?? []).filter((t) => now - t < windowMs);
-  if (arr.length >= limit) {
-    buckets.set(key, arr);
-    return false;
+/** 失败导向限流：计数 +1 返回窗口内次数（调用方自行与阈值比较），失败不阻断主流程 */
+export async function bump(key: string, windowMs: number): Promise<number> {
+  try {
+    return await bumpWindow(key, windowMs);
+  } catch (e) {
+    console.error("[ratelimit] 计数失败（fail-open）", e);
+    return 0;
   }
-  arr.push(now);
-  buckets.set(key, arr);
-  return true;
 }
 
-/** 只计数不拒绝（失败导向限流用） */
-export function bump(key: string): void {
-  const now = Date.now();
-  sweep(now);
-  push(key, now);
-}
-
-/** 窗口内已计数次数 */
-export function count(key: string, windowMs: number): number {
-  const now = Date.now();
-  return (buckets.get(key) ?? []).filter((t) => now - t < windowMs).length;
+/** 窗口内已计数次数（只读） */
+export async function count(key: string, windowMs: number): Promise<number> {
+  try {
+    const window = windowOf(Date.now(), windowMs);
+    const row = await prisma.rateCounter.findUnique({ where: { key }, select: { count: true, window: true } });
+    return row && row.window === window ? row.count : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** 退还最近一次计数（登录成功后调用，避免正常多人共用出口 IP 被误伤） */
-export function hitUndo(key: string): void {
-  const arr = buckets.get(key);
-  if (arr?.length) {
-    arr.pop();
-    if (!arr.length) buckets.delete(key);
+export async function hitUndo(key: string): Promise<void> {
+  try {
+    await prisma.rateCounter.updateMany({
+      where: { key, count: { gt: 0 } },
+      data: { count: { decrement: 1 } },
+    });
+  } catch (e) {
+    console.error("[ratelimit] 退还失败（忽略）", e);
   }
 }
 
 /** 清空某个桶（如登录成功后重置失败计数） */
-export function resetBucket(key: string): void {
-  buckets.delete(key);
+export async function resetBucket(key: string): Promise<void> {
+  try {
+    await prisma.rateCounter.deleteMany({ where: { key } });
+  } catch (e) {
+    console.error("[ratelimit] 清空失败（忽略）", e);
+  }
 }
 
 /**
@@ -79,9 +113,9 @@ export function clientIp(req: Request): string {
 /**
  * 公开接口守卫（免登录接口防刷）：同 IP 每分钟 300 次（正常一群人共用出口 IP 浏览公示页也够），
  * 超出返回 429 响应，否则返回 null 放行。
- * 用法：const blocked = guardPublic(req); if (blocked) return blocked;
+ * 用法：const blocked = await guardPublic(req); if (blocked) return blocked;
  */
-export function guardPublic(req: Request): Response | null {
-  if (hit(`pub:${clientIp(req)}`, 300, 60_000)) return null;
+export async function guardPublic(req: Request): Promise<Response | null> {
+  if (await hit(`pub:${clientIp(req)}`, 300, 60_000)) return null;
   return Response.json({ ok: false, error: "请求过于频繁，请稍后再试" }, { status: 429 });
 }

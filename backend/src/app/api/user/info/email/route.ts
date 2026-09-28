@@ -28,7 +28,7 @@ export async function POST(req: Request) {
     const { email, code } = parsed.data;
 
     // 验证码尝试是针对单个账号的爆破 → 用户维度限流 10 次/10 分钟
-    if (!hit(`emailchg-c:${auth.user.id}`, 10, 10 * 60_000)) {
+    if (!(await hit(`emailchg-c:${auth.user.id}`, 10, 10 * 60_000))) {
       return fail("尝试过于频繁，请稍后再试", 429);
     }
 

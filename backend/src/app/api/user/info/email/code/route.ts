@@ -51,7 +51,7 @@ export async function POST(req: Request) {
     if (dup) return fail("该邮箱已被其他账号使用", 409);
 
     // 限流：单用户 10 分钟 5 次 + 同一新邮箱 10 分钟 3 次（防邮件轰炸）
-    if (!hit(`emailchg-send:${auth.user.id}`, 5, 10 * 60_000) || !hit(`emailchg-send-acct:${email}`, 3, 10 * 60_000)) {
+    if (!(await hit(`emailchg-send:${auth.user.id}`, 5, 10 * 60_000)) || !(await hit(`emailchg-send-acct:${email}`, 3, 10 * 60_000))) {
       return fail("发送过于频繁，请稍后再试", 429);
     }
 

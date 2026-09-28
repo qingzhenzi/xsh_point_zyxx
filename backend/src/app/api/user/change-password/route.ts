@@ -17,7 +17,7 @@ export async function POST(req: Request) {
     const auth = await requireUser();
     if (!auth.ok) return fail(auth.error, auth.status);
     // 限流：单账号 10 分钟 10 次（防暴力试旧密码）
-    if (!hit(`chpwd:${auth.user.id}`, 10, 10 * 60_000)) return fail("操作过于频繁，请稍后再试", 429);
+    if (!(await hit(`chpwd:${auth.user.id}`, 10, 10 * 60_000))) return fail("操作过于频繁，请稍后再试", 429);
 
     const parsed = schema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));

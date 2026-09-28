@@ -11,7 +11,7 @@ import { NextResponse } from "next/server";
  */
 export async function GET(req: Request) {
   try {
-    if (!hit(`altcha-c:${clientIp(req)}`, 300, 5 * 60_000)) {
+    if (!(await hit(`altcha-c:${clientIp(req)}`, 300, 5 * 60_000))) {
       return fail("请求过于频繁，请稍后再试", 429);
     }
 

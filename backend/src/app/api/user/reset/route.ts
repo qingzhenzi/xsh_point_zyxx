@@ -20,7 +20,7 @@ export async function POST(req: Request) {
 
     const { email, altcha } = parsed.data;
     // 限流：IP 10 分钟 20 次（同一出口 IP 后多人找回密码不误伤）+ 同邮箱 10 分钟 5 次（防邮件轰炸）
-    if (!hit(`reset:${clientIp(req)}`, 20, 10 * 60_000) || !hit(`reset-acct:${email.toLowerCase()}`, 5, 10 * 60_000))
+    if (!(await hit(`reset:${clientIp(req)}`, 20, 10 * 60_000)) || !(await hit(`reset-acct:${email.toLowerCase()}`, 5, 10 * 60_000)))
       return fail("发送过于频繁，请稍后再试", 429);
     if (!(await verifyAltcha(altcha))) return fail("人机验证失败，请重试", 400);
 

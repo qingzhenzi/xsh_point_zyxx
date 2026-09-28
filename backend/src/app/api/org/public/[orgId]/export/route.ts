@@ -213,7 +213,7 @@ async function ensureFreshXlsx(orgId: string, orgName: string): Promise<{ buf: B
 
 export async function GET(req: Request, { params }: { params: Promise<{ orgId: string }> }) {
   try {
-    const blocked = guardPublic(req);
+    const blocked = await guardPublic(req);
     if (blocked) return blocked;
     const { orgId } = await params;
     const gated = publicAccessGuard(req, orgId);

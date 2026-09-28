@@ -25,7 +25,7 @@ export async function POST(req: Request) {
     const emailKey = email.toLowerCase();
 
     // 限流①：IP 级防资源耗尽（成功登录后退还额度 → 公司/校园等同一出口 IP 后的多人正常登录不会被误伤）
-    if (!hit(`login-ip:${ip}`, 60, 5 * 60_000)) {
+    if (!(await hit(`login-ip:${ip}`, 60, 5 * 60_000))) {
       noteLogin(false);
       return fail("尝试过于频繁，请 5 分钟后再试", 429);
     }
@@ -41,10 +41,11 @@ export async function POST(req: Request) {
     if (!user || !user.active || !(await verifyPassword(password, user.passwordHash))) {
       noteLogin(false);
       // 限流②：同 IP+邮箱失败 10 次/5 分钟（单点爆破）
-      const burstBlocked = !hit(`login:${ip}:${emailKey}`, 10, 5 * 60_000);
+      const burstBlocked = !(await hit(`login:${ip}:${emailKey}`, 10, 5 * 60_000));
       // 限流③：同邮箱全局失败 10 次/15 分钟（跨 IP 换代理池撞库也拦得住；只计失败，永不影响输对密码的人）
-      bump(`login-fail:${emailKey}`);
-      const acctLocked = count(`login-fail:${emailKey}`, 15 * 60_000) >= 10;
+      // 失败导向限流③：同邮箱全局失败计数（原子自增并取窗口计数；跨 IP 换代理池撞库也拦得住）
+      const failCount = await bump(`login-fail:${emailKey}`, 15 * 60_000);
+      const acctLocked = failCount >= 10;
       if (burstBlocked || acctLocked) {
         return fail("尝试过于频繁，请 15 分钟后再试", 429);
       }
@@ -52,9 +53,9 @@ export async function POST(req: Request) {
     }
 
     // 成功：重置该账号失败计数 + 退还 IP 额度
-    resetBucket(`login-fail:${emailKey}`);
-    resetBucket(`login:${ip}:${emailKey}`);
-    hitUndo(`login-ip:${ip}`);
+    await resetBucket(`login-fail:${emailKey}`);
+    await resetBucket(`login:${ip}:${emailKey}`);
+    await hitUndo(`login-ip:${ip}`);
 
     const token = await createSessionToken({ userId: user.id, prems: user.prems, tokenVersion: user.tokenVersion });
     await setSessionCookie(token);

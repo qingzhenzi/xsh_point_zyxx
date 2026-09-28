@@ -11,7 +11,7 @@ import { ok, fail, handleError } from "@/lib/response";
  */
 export async function GET(req: Request, { params }: { params: Promise<{ orgId: string }> }) {
   try {
-    const blocked = guardPublic(req);
+    const blocked = await guardPublic(req);
     if (blocked) return blocked;
     const { orgId } = await params;
     const gated = publicAccessGuard(req, orgId);

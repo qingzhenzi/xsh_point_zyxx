@@ -11,7 +11,7 @@ import { ok, fail, handleError } from "@/lib/response";
  */
 export async function GET(req: Request, { params }: { params: Promise<{ orgId: string; logId: string }> }) {
   try {
-    const blocked = guardPublic(req);
+    const blocked = await guardPublic(req);
     if (blocked) return blocked;
     const { orgId, logId } = await params;
     // 公示页防刷：需持有 altcha 验证后签发的访问令牌

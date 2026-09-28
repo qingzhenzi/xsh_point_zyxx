@@ -16,10 +16,10 @@ const schema = z.object({
  */
 export async function POST(req: Request, { params }: { params: Promise<{ orgId: string }> }) {
   try {
-    const blocked = guardPublic(req);
+    const blocked = await guardPublic(req);
     if (blocked) return blocked;
     // 防止拿验证端点刷 verifySolution（轻量但也没必要放任）：同 IP 5 分钟 60 次
-    if (!hit(`altcha-a:${clientIp(req)}`, 60, 5 * 60_000)) {
+    if (!(await hit(`altcha-a:${clientIp(req)}`, 60, 5 * 60_000))) {
       return fail("请求过于频繁，请稍后再试", 429);
     }
 

@@ -8,7 +8,7 @@ import { getMaxAttachmentSize, getMaxAttachmentsPerLog } from "@/lib/storage";
  */
 export async function GET(req: Request) {
   try {
-    const blocked = guardPublic(req);
+    const blocked = await guardPublic(req);
     if (blocked) return blocked;
     const [maxSize, maxCount] = await Promise.all([getMaxAttachmentSize(), getMaxAttachmentsPerLog()]);
     return ok({ maxSizeMb: Math.round(maxSize / 1024 / 1024), maxCount });

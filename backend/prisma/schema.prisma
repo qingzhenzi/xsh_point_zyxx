@@ -840,3 +840,14 @@ model AuditActor {
   @@index([ip])
   @@map("audit_actor")
 }
+
+// ===== 多实例安全：限流/防重放的原子固定窗口计数器（水平扩展共享态，替代进程内 Map，无需 Redis） =====
+model RateCounter {
+  key       String   @id // 桶键（限流键 / "ac:"+ALTCHA 指纹）
+  window    BigInt // 窗口号 floor(now/windowMs)；ALTCHA 重放键恒为 1
+  count     Int      @default(1)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([updatedAt])
+  @@map("rate_counter")
+}
