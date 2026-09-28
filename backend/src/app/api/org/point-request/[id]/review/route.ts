@@ -20,7 +20,7 @@ type Client = Prisma.TransactionClient | PrismaClient;
 const reviewSchema = z.object({
   result: z.enum(["approved", "rejected"]),
   /** 实际发放分值（仅通过时可传；空 = 按申请分值） */
-  point: z.number().int().positive().max(100000).optional(),
+  point: z.number().int().refine((v) => v !== 0, "发放分值不能为 0").min(-100000, "分值不能低于 -100000").max(100000, "分值不能超过 100000").optional(),
   /** 审核意见（驳回建议必填，方便申请人理解原因） */
   reviewContent: z.string().trim().max(500, "审核意见最多 500 字").optional(),
 });

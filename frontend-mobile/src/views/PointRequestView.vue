@@ -115,8 +115,8 @@ function pickMember(m: { id: string; name: string }) {
 /** 当前选中模板；null = 自定义 */
 const curTpl = computed(() => templates.value.find((t) => t.id === form.templateId) ?? null);
 /** 分值步进范围：固定分模板锁定；范围模板取 min/max；自定义 1~10000 */
-const stepMin = computed(() => (curTpl.value ? (curTpl.value.minPoint ?? curTpl.value.maxPoint ?? curTpl.value.point) : 1));
-const stepMax = computed(() => (curTpl.value ? (curTpl.value.maxPoint ?? curTpl.value.minPoint ?? curTpl.value.point) : 10000));
+const stepMin = computed(() => (curTpl.value ? (curTpl.value.minPoint ?? curTpl.value.maxPoint ?? curTpl.value.point) : -99999));
+const stepMax = computed(() => (curTpl.value ? (curTpl.value.maxPoint ?? curTpl.value.minPoint ?? curTpl.value.point) : 100000));
 const fixedTpl = computed(() => !!curTpl.value && curTpl.value.minPoint == null && curTpl.value.maxPoint == null);
 
 function pickTemplate(t: PointTemplate | null) {
@@ -216,9 +216,9 @@ function previewFiles(row: PointRequest) {
           <span v-if="!templates.length" class="tpl-empty">无可用模板，直接填分值即可</span>
         </div>
 
-        <div class="field-label">申请分值</div>
+        <div class="field-label">申请分值（正数加分，负数扣分）</div>
         <van-stepper v-model="form.point" :min="stepMin" :max="stepMax" :disabled="fixedTpl" input-width="72px" button-size="30px" />
-        <div v-if="fixedTpl" class="field-hint">固定分模板，分值不可调整</div>
+        <div v-if="curTpl" class="field-hint">受模板「{{ curTpl.name }}」{{ fixedTpl ? "固定分值约束，不可调整" : `范围约束：${curTpl.minPoint ?? "无下限"} ~ ${curTpl.maxPoint ?? "无上限"}` }}</div>
 
         <div class="field-label">申请事由</div>
         <van-field v-model="form.content" type="textarea" rows="3" autosize maxlength="2000" show-word-limit placeholder="做了什么工作、为什么申请（必填）" />

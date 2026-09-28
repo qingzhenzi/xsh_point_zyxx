@@ -87,8 +87,8 @@ const REVIEWING = ref(false);
 
 /** 当前申请的模板约束（审核弹层里重新拉模板列表按 id 匹配） */
 const curTpl = computed(() => templates.value.find((t) => t.id === detail.value?.pointTemplateId) ?? null);
-const stepMin = computed(() => (curTpl.value ? (curTpl.value.minPoint ?? curTpl.value.maxPoint ?? curTpl.value.point) : 1));
-const stepMax = computed(() => (curTpl.value ? (curTpl.value.maxPoint ?? curTpl.value.minPoint ?? curTpl.value.point) : 10000));
+const stepMin = computed(() => (curTpl.value ? (curTpl.value.minPoint ?? curTpl.value.maxPoint ?? curTpl.value.point) : -99999));
+const stepMax = computed(() => (curTpl.value ? (curTpl.value.maxPoint ?? curTpl.value.minPoint ?? curTpl.value.point) : 100000));
 const fixedTpl = computed(() => !!curTpl.value && curTpl.value.minPoint == null && curTpl.value.maxPoint == null);
 const canAdjust = computed(() => !fixedTpl.value && !!curTpl.value);
 
@@ -217,7 +217,7 @@ async function doReview(result: "approved" | "rejected") {
         </div>
 
         <!-- 分值调整 -->
-        <div class="field-label">实际发放分值{{ canAdjust ? "（可调整）" : "" }}</div>
+        <div class="field-label">实际发放分值{{ canAdjust ? "（可调整，负数即扣分）" : "" }}</div>
         <van-stepper v-model="reviewForm.point" :min="stepMin" :max="stepMax" :disabled="fixedTpl" input-width="72px" button-size="30px" />
         <div v-if="fixedTpl" class="field-hint">固定分模板，分值不可调整</div>
 

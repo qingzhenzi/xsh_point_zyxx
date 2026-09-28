@@ -8,7 +8,18 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
-import { useSafeBack } from "@app/composables/navigation";
+import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+
+/* 弹层返回拦截：侧滑/浏览器返回只关当前弹层（guardStack 支持嵌套 LIFO） */
+usePopupBack(showBatch);
+usePopupBack(showForm);
+usePopupBack(showProxyPick);
+usePopupBack(showMemberPick);
+usePopupBack(showEdit);
+usePopupBack(showArchive);
+usePopupBack(showReview);
+usePopupBack(showAdd);
+usePopupBack(allEventsShow);
 
 const onBack = useSafeBack();
 
@@ -792,7 +803,10 @@ onMounted(async () => {
     <!-- 组日程详情：成员列表 + 批量处理 -->
     <van-popup :show="showBatch" position="bottom" round :style="{ height: '92vh' }" @update:show="(v: boolean) => !v && (showBatch = false)">
       <template v-if="batch">
-        <div class="popup-title">{{ batch.title }} · {{ batch.total }} 名成员</div>
+        <div class="popup-title popup-title-row">
+          <span>{{ batch.title }} · {{ batch.total }} 名成员</span>
+          <van-icon name="cross" size="20" color="#c8c9cc" @click="showBatch = false" />
+        </div>
         <div class="form-scroll">
           <van-cell-group inset>
             <van-cell title="进度" :value="`已完成 ${batch.done} · 失败 ${batch.failed} · 待完成 ${batch.pending}`" />
@@ -853,7 +867,7 @@ onMounted(async () => {
 
     <!-- 动态添加成员 -->
     <van-popup :show="showAdd" position="bottom" round :style="{ height: '92vh' }" @update:show="(v: boolean) => !v && (addBatch = null)">
-      <div class="popup-title">添加成员 · {{ addBatch?.title }}</div>
+      <div class="popup-title popup-title-row"><span>添加成员 · {{ addBatch?.title }}</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showAdd = false" /></div>
       <div class="form-scroll">
         <div class="form-hint">勾选成员（可多组展开）后确认，将按本组日程的时段与模板创建；已在组内的成员自动跳过。</div>
         <div class="pad-h">
@@ -869,7 +883,7 @@ onMounted(async () => {
 
     <!-- 组日程完整事件时间线 -->
     <van-popup :show="allEventsShow" position="bottom" round :style="{ height: '88vh' }" @update:show="(v: boolean) => !v && (allEventsShow = false)">
-      <div class="popup-title">完整事件 · {{ batch?.title }}</div>
+      <div class="popup-title popup-title-row"><span>完整事件 · {{ batch?.title }}</span><van-icon name="cross" size="20" color="#c8c9cc" @click="allEventsShow = false" /></div>
       <div class="form-scroll">
         <div v-if="allEventsLoading" class="pg-pad" style="text-align: center; color: #969799; font-size: 13px; padding: 16px 0">
           正在加载事件（{{ allEventsProgress }}/{{ allEventsTotal }}）…
@@ -913,7 +927,7 @@ onMounted(async () => {
 
     <!-- 归档原因（单条/批量共用） -->
     <van-popup :show="showArchive" position="bottom" round @update:show="(v: boolean) => !v && (archiveTargets = [])">
-      <div class="popup-title">归档日程 · {{ archiveNames }}</div>
+      <div class="popup-title popup-title-row"><span>归档日程 · {{ archiveNames }}</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showArchive = false" /></div>
       <van-cell-group inset>
         <van-field v-model="archiveReason" label="归档原因" type="textarea" rows="2" autosize maxlength="100" placeholder="必填，如：活动结束" />
       </van-cell-group>
@@ -925,7 +939,7 @@ onMounted(async () => {
 
     <!-- 创建表单 -->
     <van-popup v-model:show="showForm" position="bottom" round :style="{ height: '92vh' }">
-      <div class="popup-title">新建日程</div>
+      <div class="popup-title popup-title-row"><span>新建日程</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showForm = false" /></div>
       <div class="form-scroll">
         <van-cell-group inset>
           <van-field v-model="form.title" label="标题" placeholder="日程标题" maxlength="50" />
@@ -974,7 +988,7 @@ onMounted(async () => {
 
     <!-- 编辑表单（单条/组批量共用） -->
     <van-popup :show="showEdit" position="bottom" round :style="{ height: '85vh' }" @update:show="(v: boolean) => !v && (editTargets = [])">
-      <div class="popup-title">{{ editTargets.length > 1 ? `批量编辑 · ${editTargets.length} 名成员` : "编辑日程" }}</div>
+      <div class="popup-title popup-title-row"><span>{{ editTargets.length > 1 ? `批量编辑 · ${editTargets.length} 名成员` : "编辑日程" }}</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showEdit = false" /></div>
       <div class="form-scroll">
         <van-cell-group inset>
           <van-field v-model="editForm.title" label="标题" maxlength="50" />
@@ -1008,7 +1022,7 @@ onMounted(async () => {
 
     <!-- 结评（单条/批量共用） -->
     <van-popup :show="showReview" position="bottom" round @update:show="(v: boolean) => !v && (reviewTargets = [])">
-      <div class="popup-title">{{ reviewTitle }}</div>
+      <div class="popup-title popup-title-row"><span>{{ reviewTitle }}</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showReview = false" /></div>
       <van-cell-group inset>
         <van-field label="结论">
           <template #input>
@@ -1044,7 +1058,7 @@ onMounted(async () => {
 
     <!-- 成员选择（编辑换人） -->
     <van-popup :show="showMemberPick" position="bottom" round @update:show="(v: boolean) => (showMemberPick = v)">
-      <div class="popup-title">选择负责成员</div>
+      <div class="popup-title popup-title-row"><span>选择负责成员</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showProxyPick = false" /></div>
       <van-picker :columns="memberColumns" @confirm="onMemberConfirm" @cancel="showMemberPick = false" />
       <div style="height: calc(12px + var(--safe-bottom))" />
     </van-popup>
@@ -1075,6 +1089,8 @@ onMounted(async () => {
 .batch-progress { margin: 2px 0; }
 .overdue-text { color: #ee0a24; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.popup-title-row { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 10px; }
+.popup-title-row span { flex: 1; text-align: center; }
 .form-scroll { overflow-y: auto; max-height: calc(92vh - 130px); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
 .proxy-sec { display: flex; align-items: center; gap: 8px; }
