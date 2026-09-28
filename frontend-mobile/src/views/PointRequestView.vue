@@ -1,0 +1,284 @@
+<script setup lang="ts">
+/**
+ * 积分申请（移动端；权限点 org.point.request 授权后入口可见）
+ * - 我提交的申请列表（分页；受理中可撤销）
+ * - 新建申请：选积分对象（可给自己/他人）、选模板或自定义、分值、事由、附件
+ */
+import { computed, reactive, ref } from "vue";
+import { showConfirmDialog, showToast, type UploaderFileListItem } from "vant";
+import { useOrgCtx } from "@app/stores/orgctx";
+import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
+
+const onBack = useSafeBack("/profile");
+const ctx = useOrgCtx();
+
+/* ---------- 列表（我提交的申请） ---------- */
+const rows = ref<PointRequest[]>([]);
+const page = ref(1);
+const loading = ref(false);
+const finished = ref(false);
+const refreshing = ref(false);
+
+const STATUS_TEXT: Record<string, string> = { open: "受理中", approved: "已通过", rejected: "已驳回", cancelled: "已撤销" };
+const STATUS_TAG: Record<string, string> = { open: "warning", approved: "success", rejected: "danger", cancelled: "default" };
+
+async function loadPage() {
+  if (!ctx.orgId) return;
+  try {
+    const data = await pointRequestApi.mine(ctx.orgId, { page: page.value, pageSize: 20 });
+    rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
+    finished.value = rows.value.length >= data.total;
+    page.value += 1;
+  } catch {
+    finished.value = true;
+  } finally {
+    loading.value = false;
+    refreshing.value = false;
+  }
+}
+
+function onRefresh() {
+  page.value = 1;
+  finished.value = false;
+  loading.value = true;
+  loadPage();
+}
+
+onRefresh();
+
+async function onCancel(row: PointRequest) {
+  try {
+    await showConfirmDialog({ title: "撤销申请", message: `撤销「${row.orgMember?.name ?? ""}」的 ${row.point} 分申请？撤销后不可恢复。` });
+  } catch {
+    return;
+  }
+  try {
+    await pointRequestApi.cancel(row.id);
+    showToast("已撤销");
+    onRefresh();
+  } catch (e) {
+    showToast((e as Error)?.message || "撤销失败");
+  }
+}
+
+/* ---------- 新建申请 ---------- */
+const showCreate = ref(false);
+usePopupBack(showCreate);
+const templates = ref<PointTemplate[]>([]);
+const members = ref<{ id: string; name: string }[]>([]);
+const memberQ = ref("");
+const showMemberPick = ref(false);
+
+const form = reactive({
+  targetId: "",
+  targetName: "",
+  templateId: "", // 空 = 自定义
+  point: 0,
+  content: "",
+});
+
+function openCreate() {
+  form.targetId = "";
+  form.targetName = "";
+  form.templateId = "";
+  form.point = 1;
+  form.content = "";
+  memberQ.value = "";
+  showCreate.value = true;
+  // 并行拉模板与成员列表（失败不阻断表单）
+  orgApi.listTemplates(ctx.orgId!, { page: 1, pageSize: 100, active: true }).then((d) => (templates.value = d.list)).catch(() => {});
+  loadMembers();
+}
+
+async function loadMembers() {
+  try {
+    const data = await pointRequestApi.members(ctx.orgId!, memberQ.value ? { q: memberQ.value } : undefined);
+    members.value = data.list;
+  } catch {
+    members.value = [];
+  }
+}
+
+let memberTimer: ReturnType<typeof setTimeout> | undefined;
+function onMemberSearch() {
+  clearTimeout(memberTimer);
+  memberTimer = setTimeout(loadMembers, 300);
+}
+
+function pickMember(m: { id: string; name: string }) {
+  form.targetId = m.id;
+  form.targetName = m.name;
+  showMemberPick.value = false;
+}
+
+/** 当前选中模板；null = 自定义 */
+const curTpl = computed(() => templates.value.find((t) => t.id === form.templateId) ?? null);
+/** 分值步进范围：固定分模板锁定；范围模板取 min/max；自定义 1~10000 */
+const stepMin = computed(() => (curTpl.value ? (curTpl.value.minPoint ?? curTpl.value.maxPoint ?? curTpl.value.point) : 1));
+const stepMax = computed(() => (curTpl.value ? (curTpl.value.maxPoint ?? curTpl.value.minPoint ?? curTpl.value.point) : 10000));
+const fixedTpl = computed(() => !!curTpl.value && curTpl.value.minPoint == null && curTpl.value.maxPoint == null);
+
+function pickTemplate(t: PointTemplate | null) {
+  form.templateId = t?.id ?? "";
+  form.point = t ? (t.minPoint == null && t.maxPoint == null ? t.point : (t.minPoint ?? t.maxPoint ?? t.point)) : 1;
+}
+
+/* ---------- 附件（van-uploader fileList；提交时 multipart 直传） ---------- */
+const upFiles = ref<UploaderFileListItem[]>([]);
+
+const submitting = ref(false);
+async function submit() {
+  if (!form.targetId) return showToast("请选择积分对象成员");
+  if (!form.point) return showToast("请填写申请分值");
+  if (!form.content.trim()) return showToast("请填写申请事由");
+  const files = upFiles.value.map((f) => f.file).filter((f): f is File => !!f);
+  submitting.value = true;
+  try {
+    await pointRequestApi.submit(
+      {
+        orgId: ctx.orgId!,
+        targetOrgMemberId: form.targetId,
+        pointTemplateId: form.templateId || null,
+        point: form.point,
+        content: form.content.trim(),
+      },
+      files
+    );
+    showToast("已提交，等待审核");
+    showCreate.value = false;
+    upFiles.value = [];
+    onRefresh();
+  } catch (e) {
+    showToast((e as Error)?.message || "提交失败");
+  } finally {
+    submitting.value = false;
+  }
+}
+
+/* ---------- 附件预览（图片新窗口打开） ---------- */
+function previewFiles(row: PointRequest) {
+  const urls = row.attachments.filter((a) => a.mimeType.startsWith("image/")).map((a) => pointRequestApi.attachmentUrl(a.id));
+  if (urls.length) window.open(urls[0], "_blank");
+  else showToast("暂无可预览的图片附件");
+}
+</script>
+
+<template>
+  <div class="page">
+    <van-nav-bar title="积分申请" left-arrow fixed placeholder @click-left="onBack">
+      <template #right>
+        <span class="nav-add" @click="openCreate">＋ 新建</span>
+      </template>
+    </van-nav-bar>
+
+    <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
+      <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadPage()">
+        <van-empty v-if="!rows.length && finished" description="暂无申请记录，点右上角「＋ 新建」发起申请" />
+        <div v-for="r in rows" :key="r.id" class="req-card">
+          <div class="req-head">
+            <div class="req-title">
+              <span class="req-member">{{ r.orgMember?.name ?? "成员" }}</span>
+              <van-tag :type="(STATUS_TAG[r.status] as 'success' | 'danger' | 'warning' | 'default')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
+            </div>
+            <div class="req-point">{{ r.point > 0 ? "+" : "" }}{{ r.point }} 分</div>
+          </div>
+          <div class="req-tpl">{{ r.pointTemplate?.name ? `模板「${r.pointTemplate.name}」` : "自定义申请" }}</div>
+          <div v-if="r.content" class="req-content">{{ r.content }}</div>
+          <div v-if="r.reviewContent" class="req-review" :class="{ bad: r.status === 'rejected' }">审核意见：{{ r.reviewContent }}</div>
+          <div class="req-foot">
+            <span class="req-time">{{ (r.createdAt || "").slice(0, 16).replace("T", " ") }}</span>
+            <span v-if="r.attachments?.length" class="req-att" @click="previewFiles(r)">
+              <van-icon name="description-o" /> 附件 {{ r.attachments.length }}
+            </span>
+            <van-button v-if="r.status === 'open'" size="small" plain type="danger" @click="onCancel(r)">撤销</van-button>
+          </div>
+        </div>
+      </van-list>
+    </van-pull-refresh>
+
+    <!-- 新建申请弹层 -->
+    <van-popup :show="showCreate" position="bottom" round :style="{ maxHeight: '92vh' }" class="create-popup" @update:show="(v: boolean) => (showCreate = v)">
+      <div class="popup-head">
+        <span class="popup-title">新建积分申请</span>
+        <van-icon name="cross" size="20" @click="showCreate = false" />
+      </div>
+      <div class="popup-body">
+        <div class="field-label">积分对象（可给自己或他人申请）</div>
+        <van-field v-model="form.targetName" is-link readonly placeholder="点击选择成员" @click="showMemberPick = true" />
+
+        <div class="field-label">选择模板（或自定义）</div>
+        <div class="tpl-chips">
+          <span class="tpl-chip" :class="{ on: !form.templateId }" @click="pickTemplate(null)">自定义</span>
+          <span v-for="t in templates" :key="t.id" class="tpl-chip" :class="{ on: form.templateId === t.id }" @click="pickTemplate(t)">
+            {{ t.name }}<em class="tpl-pt">{{ t.minPoint == null && t.maxPoint == null ? t.point : `${t.minPoint ?? "−"}~${t.maxPoint ?? "+"}` }}</em>
+          </span>
+          <span v-if="!templates.length" class="tpl-empty">无可用模板，直接填分值即可</span>
+        </div>
+
+        <div class="field-label">申请分值</div>
+        <van-stepper v-model="form.point" :min="stepMin" :max="stepMax" :disabled="fixedTpl" input-width="72px" button-size="30px" />
+        <div v-if="fixedTpl" class="field-hint">固定分模板，分值不可调整</div>
+
+        <div class="field-label">申请事由</div>
+        <van-field v-model="form.content" type="textarea" rows="3" autosize maxlength="2000" show-word-limit placeholder="做了什么工作、为什么申请（必填）" />
+
+        <div class="field-label">附件（选填，最多 5 个）</div>
+        <van-uploader v-model="upFiles" :max-count="5" accept="*" />
+      </div>
+      <div class="popup-foot">
+        <van-button block round type="primary" :loading="submitting" @click="submit">提交申请</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 成员单选弹层 -->
+    <van-popup :show="showMemberPick" position="bottom" round :style="{ maxHeight: '80vh' }" class="create-popup" @update:show="(v: boolean) => (showMemberPick = v)">
+      <div class="popup-head">
+        <span class="popup-title">选择积分对象</span>
+        <van-icon name="cross" size="20" @click="showMemberPick = false" />
+      </div>
+      <van-search v-model="memberQ" placeholder="搜索成员姓名" @update:model-value="onMemberSearch" />
+      <div class="member-list">
+        <div v-for="m in members" :key="m.id" class="member-item" :class="{ on: form.targetId === m.id }" @click="pickMember(m)">
+          <van-icon name="manager" size="18" />
+          <span>{{ m.name }}</span>
+          <van-icon v-if="form.targetId === m.id" name="success" color="#1989fa" />
+        </div>
+        <div v-if="!members.length" class="tpl-empty">未找到成员</div>
+      </div>
+    </van-popup>
+  </div>
+</template>
+
+<style scoped>
+.page { min-height: 100vh; background: #f7f8fa; padding-bottom: 40px; }
+.nav-add { color: #1989fa; font-size: 14px; }
+.req-card { margin: 12px 16px 0; background: #fff; border-radius: 10px; padding: 14px; }
+.req-head { display: flex; justify-content: space-between; align-items: center; }
+.req-title { display: flex; align-items: center; gap: 8px; }
+.req-member { font-weight: 600; font-size: 15px; }
+.req-point { font-weight: 700; color: #ee0a24; font-size: 16px; }
+.req-tpl { margin-top: 6px; font-size: 12px; color: #969799; }
+.req-content { margin-top: 6px; font-size: 13px; color: #323233; white-space: pre-wrap; word-break: break-all; }
+.req-review { margin-top: 6px; font-size: 12px; color: #07c160; background: #f0fff4; border-radius: 6px; padding: 6px 8px; }
+.req-review.bad { color: #ee0a24; background: #fff1f0; }
+.req-foot { margin-top: 10px; display: flex; align-items: center; gap: 12px; }
+.req-time { font-size: 12px; color: #c8c9cc; flex: 1; }
+.req-att { font-size: 12px; color: #1989fa; }
+.create-popup { display: flex; flex-direction: column; }
+.popup-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; }
+.popup-title { font-weight: 600; font-size: 16px; }
+.popup-body { overflow-y: auto; padding: 0 16px 12px; flex: 1; }
+.popup-foot { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
+.field-label { margin: 12px 0 6px; font-size: 13px; color: #646566; }
+.field-hint { margin-top: 4px; font-size: 12px; color: #969799; }
+.tpl-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.tpl-chip { border: 1px solid #dcdee0; border-radius: 8px; padding: 6px 10px; font-size: 13px; color: #323233; }
+.tpl-chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.tpl-chip em { font-style: normal; color: #969799; margin-left: 4px; font-size: 12px; }
+.tpl-empty { font-size: 12px; color: #969799; padding: 4px 0; }
+.member-list { max-height: 56vh; overflow-y: auto; padding: 4px 16px 16px; }
+.member-item { display: flex; align-items: center; gap: 8px; padding: 11px 10px; border-bottom: 1px solid #f2f3f5; font-size: 14px; }
+.member-item.on { color: #1989fa; }
+.member-item span { flex: 1; }
+</style>

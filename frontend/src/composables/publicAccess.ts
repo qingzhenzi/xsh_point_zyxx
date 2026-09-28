@@ -13,6 +13,8 @@ export function usePublicAccess(orgId: string) {
   const needVerify = ref(false); // 展示人机验证 UI
   const verifying = ref(false); // payload 换令牌中
   const passed = ref(false); // 本轮已通过（用于页面区分「等待验证」与「验证通过加载中」）
+  const needCode = ref(false); // 组织开启了访问密码：需先输入密码
+  const accessHint = ref(""); // 访客端自定义提示文案（组织设置；空 = 默认文案）
 
   const TOKEN_KEY = `public-token:${orgId}`;
 
@@ -30,17 +32,25 @@ export function usePublicAccess(orgId: string) {
     return false;
   }
 
-  /** AltchaWidget @verified：payload 换令牌；成功返回 true（页面随后重新加载） */
-  async function onAltchaVerified(payload: string): Promise<boolean> {
+  /** AltchaWidget @verified：payload 换令牌；成功返回 true（页面随后重新加载）。
+   * 组织开启访问密码时需带 code；服务端 401 needCode 时进入密码输入状态 */
+  async function onAltchaVerified(payload: string, code?: string): Promise<boolean> {
     verifying.value = true;
     try {
-      const { token } = await orgApi.publicAccess(orgId, payload);
+      const { token } = await orgApi.publicAccess(orgId, payload, code);
       sessionStorage.setItem(TOKEN_KEY, token);
       needVerify.value = false;
+      needCode.value = false;
       passed.value = true;
       return true;
-    } catch {
-      // 换取失败（payload 无效/过期）：返回 false，页面重置 widget 让访客重试
+    } catch (e) {
+      // 需要访问密码 / 密码错误：展示密码输入（401 响应携带 needCode 与组织自定义提示）
+      const data = (e instanceof ApiError ? e.data : undefined) ?? {};
+      if (data.needCode) {
+        needCode.value = true;
+        if (typeof data.hint === "string" && data.hint) accessHint.value = data.hint;
+      }
+      // 换取失败（payload 无效/过期/密码错）：返回 false，页面重置 widget 让访客重试
       return false;
     } finally {
       verifying.value = false;
@@ -58,7 +68,7 @@ export function usePublicAccess(orgId: string) {
   onMounted(() => window.addEventListener("public-auth-required", onAuthRequired));
   onBeforeUnmount(() => window.removeEventListener("public-auth-required", onAuthRequired));
 
-  return { needVerify, verifying, passed, ensure, onAltchaVerified };
+  return { needVerify, verifying, passed, needCode, accessHint, ensure, onAltchaVerified };
 }
 
 /** 判断错误是否为公示接口 401（用于页面区分「需要验证」与「组织未公开」等其他失败） */

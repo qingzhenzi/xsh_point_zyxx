@@ -109,6 +109,8 @@ async function logout() {
         <van-cell v-if="ctx.perm('org.point.log')" title="积分流水" icon="bill-o" is-link to="/org-logs" />
         <van-cell v-if="ctx.perm('org.stats.view')" title="流水分析" icon="chart-trending-o" is-link to="/analytics" />
         <van-cell v-if="ctx.perm('org.schedule.manage') || ctx.perm('org.schedule.submit')" title="日程管理" icon="tosend" is-link to="/schedule-manage" />
+        <van-cell v-if="ctx.perm('org.point.request')" title="积分申请" icon="edit" is-link to="/point-request" />
+        <van-cell v-if="ctx.perm('org.point.review')" title="积分审核" icon="checked" is-link to="/point-review" />
         <van-cell v-if="ctx.perm('org.task.manage')" title="定时任务" icon="clock-o" is-link to="/tasks" />
         <van-cell v-if="cfgPerm" title="组织配置" icon="setting-o" is-link to="/config" />
         <van-cell v-if="ctx.perm('org.audit.view')" title="操作审计" icon="shield-o" is-link to="/audit" />

@@ -172,6 +172,10 @@ export interface Org {
   altchaStrength: number | null;
   /** 公示页验证有效期（分钟，null = 跟随系统设置） */
   publicVerifyTtlMin: number | null;
+  /** 公开页是否已设置访问密码（服务端不回传哈希） */
+  publicAccessCodeSet?: boolean;
+  /** 公开页访问提示文案（访客端验证门展示；null = 默认文案） */
+  publicAccessHint?: string | null;
   createdAt: string;
   updatedAt: string;
   owner?: { id: string; name: string; email: string };
@@ -824,11 +828,11 @@ export const orgApi = {
   detail: (id: string) => request<Org>({ method: "GET", url: "/org/info", params: { id } }),
   create: (name: string, description?: string) =>
     request<Org>({ method: "POST", url: "/org/info", data: { name, description } }),
-  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; archiveReason?: string; publicStats?: boolean; altchaStrength?: number | null; publicVerifyTtlMin?: number | null }) =>
+  update: (id: string, data: { name?: string; description?: string | null; active?: boolean; archiveReason?: string; publicStats?: boolean; altchaStrength?: number | null; publicVerifyTtlMin?: number | null; /** 访问密码明文（服务端哈希存储；null = 清除；不传 = 不变） */ publicAccessCode?: string | null; /** 访问提示文案（null = 恢复默认） */ publicAccessHint?: string | null }) =>
     request<Org>({ method: "PATCH", url: "/org/info", params: { id }, data }),
   /** 公示页：人机验证通过后凭 altcha payload 换取短时访问令牌（x-public-token） */
-  publicAccess: (orgId: string, altcha: string) =>
-    request<PublicAccess>({ method: "POST", url: `/org/public/${orgId}/access`, data: { altcha } }),
+  publicAccess: (orgId: string, altcha: string, code?: string) =>
+    request<PublicAccess>({ method: "POST", url: `/org/public/${orgId}/access`, data: { altcha, ...(code ? { code } : {}) } }),
   /** 公示分析页（免登录，仅当组织开启 publicStats）；startDate/endDate 可选（不传 = 全部） */
   publicStats: (orgId: string, params?: { startDate?: string; endDate?: string }) =>
     request<PublicOrgStatsData>({ method: "GET", url: `/org/public/${orgId}`, params }),
@@ -1753,4 +1757,88 @@ export const auditApi = {
   /** 导出 CSV（与 list 同筛选；后端上限 10000 条） */
   exportCsv: (params: { orgId?: string; scope?: string; operatorType?: string; q?: string; startDate?: string; endDate?: string; operatorActorId?: string } = {}) =>
     download("/audit/export", params),
+};
+
+// ===== 积分申请（部长/管理员代成员提交，审核通过落地积分流水） =====
+
+/** 积分申请状态：open 受理中 / approved 已通过 / rejected 已驳回 / cancelled 已撤销 */
+export type PointRequestStatus = "open" | "approved" | "rejected" | "cancelled";
+
+export interface PointRequest {
+  id: string;
+  orgId: string;
+  /** 积分对象成员（积分落到该成员头上） */
+  orgMember: { id: string; name: string; user?: { id?: string; name?: string } | null };
+  status: PointRequestStatus;
+  pointTemplateId: string | null;
+  pointTemplate?: { id: string; name: string } | null;
+  /** 申请分值 */
+  point: number;
+  content: string | null;
+  /** 审核意见 */
+  reviewContent: string | null;
+  /** 实际发放分值（通过后回写） */
+  issuedPoint: number | null;
+  /** 落地流水 */
+  pointLog?: { id: string } | null;
+  /** 审核人 */
+  reviewer?: { name: string } | null;
+  reviewedAt: string | null;
+  submitter?: { id: string; name: string } | null;
+  createdAt: string;
+  updatedAt: string;
+  attachments: { id: string; fileName: string; fileSize: number; mimeType: string }[];
+}
+
+export interface PointRequestSubmitInput {
+  orgId: string;
+  /** 积分对象成员（给谁申请） */
+  targetOrgMemberId: string;
+  pointTemplateId?: string | null;
+  point: number;
+  content?: string;
+  /** 暂存附件 id（JSON 提交时） */
+  attachmentIds?: string[];
+}
+
+export const pointRequestApi = {
+  /** 我提交的申请（分页） */
+  mine: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+    request<Paged<PointRequest>>({ method: "GET", url: "/org/point-request", params: { orgId, scope: "mine", ...params } }),
+  /** 待审列表（需 org.point.review；分页） */
+  pending: (orgId: string, params?: { page?: number; pageSize?: number }) =>
+    request<Paged<PointRequest>>({ method: "GET", url: "/org/point-request", params: { orgId, scope: "pending", ...params } }),
+  /** 已审历史（需 org.point.review；分页） */
+  reviewed: (orgId: string, params?: { page?: number; pageSize?: number; status?: "approved" | "rejected" }) =>
+    request<Paged<PointRequest>>({ method: "GET", url: "/org/point-request", params: { orgId, scope: "reviewed", ...params } }),
+  /** 可申请成员（申请页选人用；申请/审核权限均可读） */
+  members: (orgId: string, params?: { q?: string }) =>
+    request<Paged<{ id: string; name: string; user?: { id: string } | null }>>({
+      method: "GET",
+      url: "/org/point-request",
+      params: { orgId, scope: "members", ...params },
+    }),
+  /** 详情（提交人 / 积分对象 / 审核者） */
+  detail: (id: string) => request<PointRequest>({ method: "GET", url: `/org/point-request/${id}` }),
+  /** 提交申请（multipart 附件走 data 字段 + files） */
+  submit: (input: PointRequestSubmitInput, files?: File[]) => {
+    if (files?.length) {
+      const form = new FormData();
+      form.append("data", JSON.stringify(input));
+      for (const f of files) form.append("files", f);
+      return request<{ id: string }>({ method: "POST", url: "/org/point-request", data: form });
+    }
+    return request<{ id: string }>({ method: "POST", url: "/org/point-request", data: input });
+  },
+  /** 撤销（提交人本人，仅受理中） */
+  cancel: (id: string) => request<{ id: string }>({ method: "PATCH", url: `/org/point-request/${id}`, data: {} }),
+  /** 审核（需 org.point.review；通过可调整发放分值） */
+  review: (id: string, input: { result: "approved" | "rejected"; point?: number; reviewContent?: string }) =>
+    request<{ id: string; result: string; issuedPoint: number | null; balanceAfter: number | null }>({
+      method: "POST",
+      url: `/org/point-request/${id}/review`,
+      data: input,
+    }),
+  /** 附件地址（移动端 image 预览直接用；下载加 download=1） */
+  attachmentUrl: (id: string, download = false) => `/api/org/point-request/attachment/${id}${download ? "?download=1" : ""}`,
 };

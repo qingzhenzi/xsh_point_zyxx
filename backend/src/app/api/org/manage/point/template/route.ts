@@ -16,8 +16,8 @@ export async function GET(req: Request) {
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少组织 id", 400);
 
-    // 读权限放宽给日程角色：创建/编辑日程需读积分模板做选择器（写操作仍仅 point.template）
-    if (!(await canReadOrg(auth.user, orgId, ["org.point.template", "org.schedule.manage", "org.schedule.review", "org.schedule.submit"])))
+    // 读权限放宽给日程/积分申请角色：创建日程、提交积分申请均需读模板做选择器（写操作仍仅 point.template）
+    if (!(await canReadOrg(auth.user, orgId, ["org.point.template", "org.schedule.manage", "org.schedule.review", "org.schedule.submit", "org.point.request"])))
       return fail("无权操作该组织", 403);
 
     const archivedOnly = searchParams.get("active") === "false"; // 归档数据页传 active=false

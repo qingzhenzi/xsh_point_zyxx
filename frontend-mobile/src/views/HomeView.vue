@@ -94,6 +94,8 @@ const manageItems = computed<GridItem[]>(() => [
   { icon: "bill-o", text: "积分流水", to: "/org-logs", show: ctx.perm("org.point.log") },
   { icon: "chart-trending-o", text: "流水分析", to: "/analytics", show: ctx.perm("org.stats.view") },
   { icon: "tosend", text: "日程管理", to: "/schedule-manage", show: ctx.perm("org.schedule.manage") || ctx.perm("org.schedule.submit") },
+  { icon: "edit", text: "积分申请", to: "/point-request", show: ctx.perm("org.point.request") },
+  { icon: "checked", text: "积分审核", to: "/point-review", show: ctx.perm("org.point.review") },
   { icon: "clock-o", text: "定时任务", to: "/tasks", show: ctx.perm("org.task.manage") },
   { icon: "setting-o", text: "组织配置", to: "/config", show: ctx.perm("org.timeslot.manage") || ctx.perm("org.point.template") || ctx.perm("org.work.manage") || ctx.perm("org.group.manage") },
   { icon: "shield-o", text: "操作审计", to: "/audit", show: ctx.perm("org.audit.view") },

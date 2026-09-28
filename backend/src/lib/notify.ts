@@ -308,6 +308,33 @@ export async function notifyReviewResult(userId: string | null, scheduleTitle: s
   return enqueueNotify({ kind: "review", subtype: "result", userIds: [userId], subject, text, html: mailHtml(subject, text) });
 }
 
+/** 积分申请提交通知 → 有审核权限的绑定账号 */
+export async function notifyPointRequest(orgId: string, targetMemberName: string, templateName: string | null, point: number, content: string | null, submitterName?: string) {
+  const userIds = await orgUserIdsWithPerm(orgId, "org.point.review");
+  if (!userIds.length) return { queued: 0, skipped: 0 };
+  const subject = `【积分申请】${targetMemberName} 申请 ${point > 0 ? "+" : ""}${point} 分`;
+  const text = `收到一条积分申请：\n积分对象：${targetMemberName}\n${templateName ? `参考模板：${templateName}\n` : ""}申请分值：${point} 分\n事由：${content || "（未填写）"}\n请前往移动端「积分审核」处理。${submitterName ? `\n提交人：${submitterName}` : ""}`;
+  return enqueueNotify({ kind: "review", subtype: "pending", userIds, subject, text, html: mailHtml(subject, text), orgId });
+}
+
+/** 积分申请审核结果 → 积分对象绑定账号 + 提交人 */
+export async function notifyPointRequestResult(
+  userIds: (string | null | undefined)[],
+  approved: boolean,
+  point: number,
+  templateName: string | null,
+  content: string | null,
+  reviewContent: string | null,
+  operatorName: string
+) {
+  const ids = [...new Set(userIds.filter((v): v is string => !!v))];
+  if (!ids.length) return { queued: 0, skipped: 0 };
+  const title = templateName ? `「${templateName}」` : "积分";
+  const subject = `【积分申请】${title}申请已${approved ? "通过" : "驳回"}`;
+  const text = `积分申请（${point} 分${templateName ? `，模板「${templateName}」` : ""}）已被${approved ? "审核通过" : "驳回"}。\n${approved ? `实际发放：${point} 分，已计入积分。` : "如有异议请联系组织管理员，或调整后重新提交。"}${reviewContent ? `\n审核意见：${reviewContent}` : ""}\n审核人：${operatorName}`;
+  return enqueueNotify({ kind: "review", subtype: "result", userIds: ids, subject, text, html: mailHtml(subject, text) });
+}
+
 /** 系统公告（orgId 空 = 全体用户） / 组织公告（orgId 有值 = 该组织用户） */
 export async function notifyAlert(orgId: string | null, content: string, publisherName: string) {
   let userIds: string[];

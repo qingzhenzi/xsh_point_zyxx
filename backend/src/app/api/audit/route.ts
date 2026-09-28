@@ -32,7 +32,8 @@ export async function GET(req: Request) {
     const where: Prisma.AuditLogWhereInput = {
       ...(orgId ? { orgId } : {}),
       ...(sp.get("scope") && { scope: sp.get("scope")! }),
-      ...(sp.get("action") && { action: sp.get("action")! }),
+      // action 支持逗号分隔多值（如 alert,reconcile）
+      ...(sp.get("action") && { action: { in: sp.get("action")!.split(",").map((s) => s.trim()).filter(Boolean) } }),
       ...(sp.get("operatorType") && { operatorType: sp.get("operatorType")! }),
       ...(sp.get("operatorUserId") && { operatorUserId: sp.get("operatorUserId")! }),
       ...(sp.get("operatorActorId") && { operatorActorId: sp.get("operatorActorId")! }),

@@ -187,6 +187,22 @@ interface SettingItem {
   options?: string[];
 }
 const settingItems = ref<SettingItem[]>([]);
+
+/** 时区选项：常用置顶 + Intl 全量 IANA 时区；空值 = 跟随服务器 */
+const browserTz = (() => {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ""; }
+})();
+const TZ_COMMON = ["Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Singapore", "Asia/Tokyo", "Asia/Seoul", "Europe/London", "America/New_York", "America/Los_Angeles", "UTC"];
+const timezoneOptions = computed<{ value: string; label: string }[]>(() => {
+  let all: string[] = TZ_COMMON;
+  try {
+    const fn = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
+    if (fn) all = fn.call(Intl, "timeZone");
+  } catch { /* 回退常用列表 */ }
+  const common = TZ_COMMON.filter((z) => all.includes(z));
+  const rest = all.filter((z) => !common.includes(z));
+  return [...common, ...rest].map((z) => ({ value: z, label: z }));
+});
 const settingForm = reactive<Record<string, string>>({});
 const settingSaving = ref(false);
 const testMailTo = ref("");
@@ -493,6 +509,13 @@ async function mailQueueAct(action: "retry" | "delete" | "clearSent" | "clearDea
                     <el-option v-for="o in it.options" :key="o" :value="o" :label="o" />
                   </el-select>
                   <div class="set-desc">{{ it.description }}</div>
+                </el-form-item>
+                <!-- 时区选择（IANA 时区下拉搜索） -->
+                <el-form-item v-else-if="it.type === 'timezone'" :label="it.label">
+                  <el-select v-model="settingForm[it.key]" filterable clearable placeholder="跟随服务器系统时区" style="width: 320px">
+                    <el-option v-for="z in timezoneOptions" :key="z.value" :value="z.value" :label="z.label" />
+                  </el-select>
+                  <div class="set-desc">{{ it.description }}（本机时区：{{ browserTz || "未知" }}）</div>
                 </el-form-item>
                 <!-- 密码 -->
                 <el-form-item v-else-if="it.type === 'password'" :label="it.label">

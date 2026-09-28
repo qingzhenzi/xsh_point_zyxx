@@ -80,7 +80,9 @@ model Alert {
   @@map("alert")
 }
 
-/** 公告已读记录（弹窗公告/列表未读标记；按用户+公告唯一） */
+/**
+ * 公告已读记录（弹窗公告/列表未读标记；按用户+公告唯一）
+ */
 model AlertRead {
   id      String   @id @default(cuid())
   alertId String   @map("alert_id")
@@ -95,7 +97,9 @@ model AlertRead {
   @@map("alert_read")
 }
 
-/** 公告附件（系统/组织公告通用；存储于 uploads/{system|orgId}/） */
+/**
+ * 公告附件（系统/组织公告通用；存储于 uploads/{system|orgId}/）
+ */
 model AlertAttachment {
   id         String   @id @default(cuid())
   alertId    String   @map("alert_id")
@@ -103,7 +107,9 @@ model AlertAttachment {
   fileSize   Int      @map("file_size")
   mimeType   String   @map("mime_type")
   storageKey String   @map("storage_key")
-  /** 是否公开：false 时仅系统管理员 / 组织成员或组织所有者可下载 */
+  /**
+   * 是否公开：false 时仅系统管理员 / 组织成员或组织所有者可下载
+   */
   isPublic   Boolean  @default(false) @map("is_public")
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
@@ -131,32 +137,34 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  ownedOrgs Org[]
-  orgMembers  OrgMember[]
-  orgUsers    OrgUser[]
-  notifyPref  NotifyPref?
-  alertReads  AlertRead[]
+  ownedOrgs              Org[]
+  orgMembers             OrgMember[]
+  orgUsers               OrgUser[]
+  /// 积分申请提交记录（部长/管理员代成员提交）
+  pointRequestsSubmitted PointRequest[]
+  notifyPref             NotifyPref?
+  alertReads             AlertRead[]
 
   @@map("user")
 }
 
 // ===== 用户通知订阅（邮件通知开关，按类别 + 免打扰时段） =====
 model NotifyPref {
-  id            String  @id @default(cuid())
-  userId        String  @unique @map("user_id")
+  id            String   @id @default(cuid())
+  userId        String   @unique @map("user_id")
   /// 积分变动邮件："1"/"0"
-  pointChange   String  @default("1")
+  pointChange   String   @default("1")
   /// 日程通知（新指派/变更/完成/取消）
-  schedule      String  @default("1")
+  schedule      String   @default("1")
   /// 管理者：待审核申请提醒
-  reviewPending String  @default("1")
+  reviewPending String   @default("1")
   /// 申请人：审核结果通知
-  reviewResult  String  @default("1")
+  reviewResult  String   @default("1")
   /// 系统/组织公告
-  notice        String  @default("1")
+  notice        String   @default("1")
   /// 免打扰时段 "HH:MM"（期间的邮件推迟到时段结束发送；空 = 不启用）
-  quietStart    String? @map("quiet_start")
-  quietEnd      String? @map("quiet_end")
+  quietStart    String?  @map("quiet_start")
+  quietEnd      String?  @map("quiet_end")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -166,28 +174,28 @@ model NotifyPref {
 
 // ===== 邮件发送队列（所有通知类邮件一律入队，调度器批量投递） =====
 model MailJob {
-  id            String    @id @default(cuid())
-  to            String
-  subject       String
-  text          String
-  html          String?
+  id             String    @id @default(cuid())
+  to             String
+  subject        String
+  text           String
+  html           String?
   /// point | schedule | review | notice | test
-  kind          String    @default("generic")
-  orgId         String?
-  userId        String?
+  kind           String    @default("generic")
+  orgId          String?
+  userId         String?
   /// pending 待发 / sending 发送中 / sent 成功 / failed 待重试 / dead 死信
-  status        String    @default("pending")
-  attempts      Int       @default(0)
-  maxAttempts   Int       @default(3)
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(3)
   /// 下次尝试时间（重试退避 / 免打扰推迟）
-  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at")
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at")
   /// 附件文件名（定时备份导出等）
-  attachmentName String?  @map("attachment_name")
+  attachmentName String?   @map("attachment_name")
   /// 附件内容（base64；空 = 无附件）
-  attachmentB64  String?  @map("attachment_b64")
-  lastError     String?   @map("last_error")
-  sentAt        DateTime? @map("sent_at")
-  createdAt     DateTime  @default(now()) @map("created_at")
+  attachmentB64  String?   @map("attachment_b64")
+  lastError      String?   @map("last_error")
+  sentAt         DateTime? @map("sent_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
 
   @@index([status, nextAttemptAt])
   @@index([kind])
@@ -196,35 +204,40 @@ model MailJob {
 
 // ===== 组织 =====
 model Org {
-  id          String   @id @default(cuid())
-  name        String
-  description String?
-  ownerUserId String   @map("owner_user_id")
-  active      Boolean  @default(true)
-  archiveReason String? @map("archive_reason")
-  publicStats Boolean  @default(false) @map("public_stats")
+  id                 String   @id @default(cuid())
+  name               String
+  description        String?
+  ownerUserId        String   @map("owner_user_id")
+  active             Boolean  @default(true)
+  archiveReason      String?  @map("archive_reason")
+  publicStats        Boolean  @default(false) @map("public_stats")
   // 公示页人机验证难度（1-5；null = 跟随系统设置 altcha_difficulty）
-  altchaStrength Int?   @map("altcha_strength")
-  publicVerifyTtlMin Int? @map("public_verify_ttl_min")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  altchaStrength     Int?     @map("altcha_strength")
+  publicVerifyTtlMin Int?     @map("public_verify_ttl_min")
+  /// 公开页访问密码（sha256 加盐哈希；空 = 无密码），访客需输入匹配后才能换取访问令牌
+  publicAccessCode   String?  @map("public_access_code")
+  /// 访问提示文案（访客端验证门展示；空 = 默认文案）
+  publicAccessHint   String?  @map("public_access_hint")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
 
-  owner        User          @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
-  orgMembers     OrgMember[]
-  orgUsers       OrgUser[]
-  workTemplates WorkTemplate[]
-  groupPresets GroupPreset[]
-  groupMembers GroupMember[]
-  pointTemplates PointTemplate[]
-  timeSlots    TimeSlot[]
-  alerts       Alert[]
-  points       Point[]
-  pointLogs    PointLog[]
+  owner               User                 @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  orgMembers          OrgMember[]
+  orgUsers            OrgUser[]
+  workTemplates       WorkTemplate[]
+  groupPresets        GroupPreset[]
+  groupMembers        GroupMember[]
+  pointTemplates      PointTemplate[]
+  timeSlots           TimeSlot[]
+  alerts              Alert[]
+  points              Point[]
+  pointLogs           PointLog[]
   pointLogAttachments PointLogAttachment[]
-  schedules    Schedule[]
-  scheduledTasks ScheduledTask[]
-  auditLogs    AuditLog[]
-  mailTargets  MailTarget[]
+  pointRequests       PointRequest[]
+  schedules           Schedule[]
+  scheduledTasks      ScheduledTask[]
+  auditLogs           AuditLog[]
+  mailTargets         MailTarget[]
 
   @@map("org")
 }
@@ -246,14 +259,15 @@ model OrgMember {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  user  User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
-  org   Org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  point Point?
-  pointLogs   PointLog[]
-  groupMembers GroupMember[]
-  schedules     Schedule[]
-  scheduledTasks ScheduledTask[] @relation("taskTargetUser")
-  taskTargets   ScheduledTaskTarget[]
+  user             User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  org              Org                      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  point            Point?
+  pointLogs        PointLog[]
+  pointRequests    PointRequest[]
+  groupMembers     GroupMember[]
+  schedules        Schedule[]
+  scheduledTasks   ScheduledTask[]          @relation("taskTargetUser")
+  taskTargets      ScheduledTaskTarget[]
   /// 被授权代打卡的日程（ScheduleProxySubmitter）
   proxySubmissions ScheduleProxySubmitter[] @relation("ScheduleProxySubmitters")
 
@@ -308,8 +322,8 @@ model GroupPreset {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  groupMembers GroupMember[]
+  org            Org                   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  groupMembers   GroupMember[]
   scheduledTasks ScheduledTask[]
   taskTargets    ScheduledTaskTarget[]
 
@@ -320,14 +334,14 @@ model GroupPreset {
 model GroupMember {
   id             String   @id @default(cuid())
   orgId          String   @map("org_id")
-  orgMemberId      String   @map("org_member_id")
+  orgMemberId    String   @map("org_member_id")
   groupId        String   @map("group_id")
   workTemplateId String   @map("work_template_id")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
   org          Org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  orgMember      OrgMember      @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
+  orgMember    OrgMember    @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
   groupPreset  GroupPreset  @relation(fields: [groupId], references: [id], onDelete: Cascade)
   workTemplate WorkTemplate @relation(fields: [workTemplateId], references: [id], onDelete: Cascade)
 
@@ -349,27 +363,28 @@ model PointTemplate {
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
-  org          Org           @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  workTemplate WorkTemplate? @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
-  pointLogs    PointLog[]
-  schedules          Schedule[] @relation("schedulePointTemplate")
-  failSchedules      Schedule[] @relation("scheduleFailPointTemplate")
-  scheduledTasks     ScheduledTask[] @relation("taskPointTemplate")
-  taskFailSchedules  ScheduledTask[] @relation("taskFailPointTemplate")
+  org               Org             @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  workTemplate      WorkTemplate?   @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
+  pointLogs         PointLog[]
+  pointRequests     PointRequest[]
+  schedules         Schedule[]      @relation("schedulePointTemplate")
+  failSchedules     Schedule[]      @relation("scheduleFailPointTemplate")
+  scheduledTasks    ScheduledTask[] @relation("taskPointTemplate")
+  taskFailSchedules ScheduledTask[] @relation("taskFailPointTemplate")
 
   @@map("point_template")
 }
 
 // ===== 积分（每组织用户一条余额） =====
 model Point {
-  id        String   @id @default(cuid())
-  orgId     String   @map("org_id")
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
   orgMemberId String   @unique @map("org_member_id")
-  point     Int      @default(0)
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  point       Int      @default(0)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
-  org     Org     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org       Org       @relation(fields: [orgId], references: [id], onDelete: Cascade)
   orgMember OrgMember @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
 
   @@map("point")
@@ -377,33 +392,37 @@ model Point {
 
 // ===== 积分流水（point 为变动值，正负；active=false 表示归档） =====
 model PointLog {
-  id        String   @id @default(cuid())
-  orgId     String   @map("org_id")
-  orgMemberId String   @map("org_member_id")
-  point     Int
-  note      String?
-  active    Boolean  @default(true)
+  id              String   @id @default(cuid())
+  orgId           String   @map("org_id")
+  orgMemberId     String   @map("org_member_id")
+  point           Int
+  note            String?
+  active          Boolean  @default(true)
   /// 归档原因（归档时必填，恢复时清空）
-  archiveReason String? @map("archive_reason")
+  archiveReason   String?  @map("archive_reason")
   /// 产生时的状态快照：成员名、所在组及组内工作、模板名/分值、时段、操作前后余额
-  snapshot Json? @map("snapshot")
-  pointTemplateId String? @map("point_template_id")
-  timeSlotId      String? @map("time_slot_id")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  snapshot        Json?    @map("snapshot")
+  pointTemplateId String?  @map("point_template_id")
+  timeSlotId      String?  @map("time_slot_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
 
-  org     Org     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  orgMember OrgMember @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
-  pointTemplate PointTemplate? @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
-  timeSlot      TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
+  org           Org                  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgMember     OrgMember            @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
+  pointTemplate PointTemplate?       @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
+  timeSlot      TimeSlot?            @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
   attachments   PointLogAttachment[]
+  /// 来源积分申请（通过积分申请落地时回写；空 = 其他途径）
+  pointRequest  PointRequest?
 
   @@index([orgId, active, createdAt])
   @@index([orgMemberId, active, createdAt])
   @@map("point_log")
 }
 
-/** 积分流水附件（发分时随流水上传，单个 ≤ 5MB） */
+/**
+ * 积分流水附件（发分时随流水上传，单个 ≤ 5MB）
+ */
 model PointLogAttachment {
   id         String   @id @default(cuid())
   orgId      String   @map("org_id")
@@ -433,14 +452,74 @@ model TimeSlot {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  org       Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  pointLogs PointLog[]
+  org            Org                 @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  pointLogs      PointLog[]
   schedules      Schedule[]
   scheduledTasks ScheduledTask[]
   scheduleSlots  ScheduleSlot[]
   taskSlots      ScheduledTaskSlot[]
 
   @@map("time_slot")
+}
+
+// ===== 积分申请（成员自助提交，权限点 org.point.request 授权后开放；审核通过落地积分流水） =====
+model PointRequest {
+  id                  String    @id @default(cuid())
+  orgId               String    @map("org_id")
+  /// 积分对象（组织成员身份；积分落到该成员头上）
+  orgMemberId         String    @map("org_member_id")
+  /// 提交人账号（有权限的部长/管理员；与积分对象可不同人）
+  submitterUserId     String    @map("submitter_user_id")
+  /// open 受理中 / approved 已通过 / rejected 已驳回 / cancelled 已撤销
+  status              String    @default("open")
+  /// 申请模板（空 = 自定义申请）
+  pointTemplateId     String?   @map("point_template_id")
+  /// 申请分值（有模板时须在 min/max 范围内；固定分模板须与模板一致）
+  point               Int
+  /// 申请事由
+  content             String?   @db.Text
+  /// 审核备注（驳回原因 / 通过说明；审核人可补充）
+  reviewContent       String?   @map("review_content")
+  /// 实际发放分值（通过后回写；可与申请分值不同）
+  issuedPoint         Int?      @map("issued_point")
+  /// 落地流水（通过后回写，可溯源；一条申请至多一条流水）
+  pointLogId          String?   @unique @map("point_log_id")
+  /// 审核人（组织成员身份）
+  reviewerOrgMemberId String?   @map("reviewer_org_member_id")
+  reviewedAt          DateTime? @map("reviewed_at")
+  active              Boolean   @default(true)
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  org           Org                      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgMember     OrgMember                @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
+  submitter     User                     @relation(fields: [submitterUserId], references: [id], onDelete: Cascade)
+  pointTemplate PointTemplate?           @relation(fields: [pointTemplateId], references: [id], onDelete: SetNull)
+  pointLog      PointLog?                @relation(fields: [pointLogId], references: [id], onDelete: SetNull)
+  attachments   PointRequestAttachment[]
+
+  @@index([orgId, status])
+  @@index([orgMemberId, createdAt])
+  @@index([submitterUserId, createdAt])
+  @@map("point_request")
+}
+
+// ===== 积分申请附件（先传后提：AttachmentStaging → 落到本表） =====
+model PointRequestAttachment {
+  id         String   @id @default(cuid())
+  orgId      String   @map("org_id")
+  requestId  String   @map("request_id")
+  fileName   String   @map("file_name")
+  fileSize   Int      @map("file_size")
+  mimeType   String   @map("mime_type")
+  storageKey String   @map("storage_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  request PointRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId])
+  @@map("point_request_attachment")
 }
 
 // ===== 日程总表（目标成员/组的一条日程，状态靠申请流或管理者推进） =====
@@ -457,7 +536,7 @@ model Schedule {
   /// 目标时段（标记/展示用，可空）
   timeSlotId          String?   @map("time_slot_id")
   /// 目标成员（组编排已展开为每人一条）
-  orgMemberId           String?   @map("org_member_id")
+  orgMemberId         String?   @map("org_member_id")
   /// 批次 id：同一次创建（多选池/组）产生的行共用，管理端按批次聚合为一张“组日程”卡片
   batchId             String?   @map("batch_id")
   workTemplateId      String?   @map("work_template_id")
@@ -470,16 +549,16 @@ model Schedule {
   createdAt           DateTime  @default(now()) @map("created_at")
   updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  org          Org            @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  timeSlot     TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
-  orgMember      OrgMember?       @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
-  workTemplate WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
-  pointTemplate       PointTemplate? @relation("schedulePointTemplate", fields: [pointTemplateId], references: [id], onDelete: SetNull)
-  failPointTemplate   PointTemplate? @relation("scheduleFailPointTemplate", fields: [failPointTemplateId], references: [id], onDelete: SetNull)
+  org               Org            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  timeSlot          TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
+  orgMember         OrgMember?     @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
+  workTemplate      WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
+  pointTemplate     PointTemplate? @relation("schedulePointTemplate", fields: [pointTemplateId], references: [id], onDelete: SetNull)
+  failPointTemplate PointTemplate? @relation("scheduleFailPointTemplate", fields: [failPointTemplateId], references: [id], onDelete: SetNull)
 
-  events         ScheduleEvent[]
-  slots          ScheduleSlot[]
-  changeRequests ScheduleChangeRequest[]
+  events          ScheduleEvent[]
+  slots           ScheduleSlot[]
+  changeRequests  ScheduleChangeRequest[]
   /// 代打卡授权：每个日程单独配置可代提交申请的组织成员
   proxySubmitters ScheduleProxySubmitter[] @relation("ScheduleProxySubmitters")
 
@@ -491,12 +570,12 @@ model Schedule {
 
 // ===== 日程代打卡授权（每个日程单独配置“谁可以代打卡”；代提交走独立审计 action=submitProxy） =====
 model ScheduleProxySubmitter {
-  id          String    @id @default(cuid())
-  orgId       String    @map("org_id")
-  scheduleId  String    @map("schedule_id")
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
+  scheduleId  String   @map("schedule_id")
   /// 被授权代打卡的组织成员（通常为组长等；成员身份即可，无需管理权限）
-  orgMemberId String    @map("org_member_id")
-  createdAt   DateTime  @default(now()) @map("created_at")
+  orgMemberId String   @map("org_member_id")
+  createdAt   DateTime @default(now()) @map("created_at")
 
   schedule  Schedule  @relation("ScheduleProxySubmitters", fields: [scheduleId], references: [id], onDelete: Cascade)
   orgMember OrgMember @relation("ScheduleProxySubmitters", fields: [orgMemberId], references: [id], onDelete: Cascade)
@@ -519,9 +598,9 @@ model ScheduleSlot {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  schedule Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
-  timeSlot TimeSlot @relation(fields: [timeSlotId], references: [id], onDelete: Cascade)
-  requestEvents ScheduleChangeEvent[]
+  schedule       Schedule              @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  timeSlot       TimeSlot              @relation(fields: [timeSlotId], references: [id], onDelete: Cascade)
+  requestEvents  ScheduleChangeEvent[]
   scheduleEvents ScheduleEvent[]
 
   @@unique([scheduleId, timeSlotId])
@@ -544,17 +623,17 @@ model ScheduledTaskSlot {
 
 // ===== 任务目标（定时任务可多选成员 + 组混合；组为动态节点，执行时展开组内 active 成员） =====
 model ScheduledTaskTarget {
-  id          String  @id @default(cuid())
-  taskId      String  @map("task_id")
+  id                  String   @id @default(cuid())
+  taskId              String   @map("task_id")
   /// "member" 固定成员 / "group" 动态组（执行时展开）
-  kind        String
-  orgMemberId String? @map("org_member_id")
-  groupId     String? @map("group_id")
+  kind                String
+  orgMemberId         String?  @map("org_member_id")
+  groupId             String?  @map("group_id")
   /// 逐目标模板覆盖（空 = 跟随任务全局配置）
-  workTemplateId      String? @map("work_template_id")
-  pointTemplateId     String? @map("point_template_id")
-  failPointTemplateId String? @map("fail_point_template_id")
-  createdAt   DateTime @default(now()) @map("created_at")
+  workTemplateId      String?  @map("work_template_id")
+  pointTemplateId     String?  @map("point_template_id")
+  failPointTemplateId String?  @map("fail_point_template_id")
+  createdAt           DateTime @default(now()) @map("created_at")
 
   task      ScheduledTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
   orgMember OrgMember?    @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
@@ -575,7 +654,7 @@ model ScheduleEvent {
   title               String
   content             String?
   timeSlotId          String?   @map("time_slot_id")
-  orgMemberId           String?   @map("org_member_id")
+  orgMemberId         String?   @map("org_member_id")
   workTemplateId      String?   @map("work_template_id")
   pointTemplateId     String?   @map("point_template_id")
   failPointTemplateId String?   @map("fail_point_template_id")
@@ -615,7 +694,7 @@ model ScheduleChangeRequest {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
-  schedule Schedule               @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  schedule Schedule              @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
   events   ScheduleChangeEvent[]
 
   @@index([scheduleId])
@@ -629,7 +708,7 @@ model ScheduleChangeEvent {
   orgId           String   @map("org_id")
   requestId       String   @map("request_id")
   /// 申请针对的日程时段（多时段日程提交时选择；空 = 不指定时段）
-  scheduleSlotId   String?  @map("schedule_slot_id")
+  scheduleSlotId  String?  @map("schedule_slot_id")
   /// 申请人主张（put_active）：done 完成 / failed 失败
   putActive       String   @map("put_active")
   /// 审核结论（get_active）：done 通过 / failed 驳回（保持开放）/ close 关闭；空 = 待审核
@@ -652,9 +731,9 @@ model ScheduleChangeEvent {
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  request     ScheduleChangeRequest           @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  request      ScheduleChangeRequest           @relation(fields: [requestId], references: [id], onDelete: Cascade)
   scheduleSlot ScheduleSlot?                   @relation(fields: [scheduleSlotId], references: [id], onDelete: SetNull)
-  attachments ScheduleChangeEventAttachment[]
+  attachments  ScheduleChangeEventAttachment[]
 
   @@index([requestId])
   @@map("schedule_change_event")
@@ -698,69 +777,69 @@ model AttachmentStaging {
 
 // ===== 定时触发任务（闹钟：到点创建日程或按模板发放积分） =====
 model ScheduledTask {
-  id          String    @id @default(cuid())
+  id                  String    @id @default(cuid())
   /// 组织级任务所属组织；空 = 系统级任务（仅超管可管理）
-  orgId       String?   @map("org_id")
-  name        String
+  orgId               String?   @map("org_id")
+  name                String
   /// once 特定时间 / daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 / member_created 条件：新成员加入时触发
-  triggerType String    @map("trigger_type")
+  triggerType         String    @map("trigger_type")
   /// 触发时刻 HH:MM（服务器本地时区；once 可空）
-  runTime     String?   @map("run_time")
+  runTime             String?   @map("run_time")
   /// weekly：0=周日 1=周一 … 6=周六
-  weekday     Int?
+  weekday             Int?
   /// monthly/yearly：几号（1-31，超出按当月最后一天）
-  dayOfMonth  Int?      @map("day_of_month")
+  dayOfMonth          Int?      @map("day_of_month")
   /// yearly：几月（1-12）
-  month       Int?
+  month               Int?
   /// once：具体触发时间
-  onceAt      DateTime? @map("once_at")
+  onceAt              DateTime? @map("once_at")
   /// schedule 创建日程 / point 发放积分 / backup 邮件备份导出
-  actionType  String    @map("action_type")
+  actionType          String    @map("action_type")
   /// 目标：user 指定成员 / group 指定组（展开为组员）/ all 全体 active 成员
-  targetType  String    @map("target_type")
-  targetUserId String?  @map("target_user_id")
-  targetGroupId String? @map("target_group_id")
+  targetType          String    @map("target_type")
+  targetUserId        String?   @map("target_user_id")
+  targetGroupId       String?   @map("target_group_id")
   // ---- 建日程内容（actionType=schedule）----
-  title       String?
-  content     String?
-  timeSlotId  String?   @map("time_slot_id")
-  workTemplateId      String? @map("work_template_id")
-  pointTemplateId     String? @map("point_template_id")
-  failPointTemplateId String? @map("fail_point_template_id")
+  title               String?
+  content             String?
+  timeSlotId          String?   @map("time_slot_id")
+  workTemplateId      String?   @map("work_template_id")
+  pointTemplateId     String?   @map("point_template_id")
+  failPointTemplateId String?   @map("fail_point_template_id")
   /// actionType=point：实际发放分值（空 = 模板默认分；执行时按所选模板范围强校验）
-  point               Int?    @map("point")
+  point               Int?      @map("point")
   /// 生成日程的过期时长（触发后 N 小时过期；空 = 不过期）
-  expireHours Int?      @map("expire_hours")
+  expireHours         Int?      @map("expire_hours")
   /// actionType=schedule：触发生成的日程统一写入的代打卡授权（org_member_id 列表；执行时失效成员静默跳过）
-  proxyMemberIds String[] @map("proxy_member_ids")
+  proxyMemberIds      String[]  @map("proxy_member_ids")
   // ---- 邮件备份内容（actionType=backup）----
   /// 备份范围：all 全部 / org 指定组织 / users 系统用户 / public 公共统计 / archive 存档
-  backupScope       String? @map("backup_scope")
+  backupScope         String?   @map("backup_scope")
   /// 备份文件格式：xlsx / json / csv
-  backupFormat      String? @map("backup_format")
+  backupFormat        String?   @map("backup_format")
   /// scope=org 时的目标组织 id
-  backupOrgId       String? @map("backup_org_id")
+  backupOrgId         String?   @map("backup_org_id")
   /// format=csv 时的数据集表名
-  backupDataset     String? @map("backup_dataset")
+  backupDataset       String?   @map("backup_dataset")
   /// 备份收件范围：system 系统邮箱 / org 组织邮箱 / both 两者（默认随任务级别）
-  backupTargetScope String? @map("backup_target_scope")
+  backupTargetScope   String?   @map("backup_target_scope")
   /// 下次触发时间（执行后滚动更新；once 执行后置空）
-  nextRunAt   DateTime? @map("next_run_at")
-  active      Boolean   @default(true)
-  archiveReason String? @map("archive_reason")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  nextRunAt           DateTime? @map("next_run_at")
+  active              Boolean   @default(true)
+  archiveReason       String?   @map("archive_reason")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  org          Org?          @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  targetUser   OrgMember?      @relation("taskTargetUser", fields: [targetUserId], references: [id], onDelete: Cascade)
-  targetGroup  GroupPreset?  @relation(fields: [targetGroupId], references: [id], onDelete: Cascade)
-  timeSlot     TimeSlot?     @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
-  workTemplate WorkTemplate? @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
-  pointTemplate       PointTemplate? @relation("taskPointTemplate", fields: [pointTemplateId], references: [id], onDelete: SetNull)
-  failPointTemplate   PointTemplate? @relation("taskFailPointTemplate", fields: [failPointTemplateId], references: [id], onDelete: SetNull)
+  org               Org?           @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  targetUser        OrgMember?     @relation("taskTargetUser", fields: [targetUserId], references: [id], onDelete: Cascade)
+  targetGroup       GroupPreset?   @relation(fields: [targetGroupId], references: [id], onDelete: Cascade)
+  timeSlot          TimeSlot?      @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
+  workTemplate      WorkTemplate?  @relation(fields: [workTemplateId], references: [id], onDelete: SetNull)
+  pointTemplate     PointTemplate? @relation("taskPointTemplate", fields: [pointTemplateId], references: [id], onDelete: SetNull)
+  failPointTemplate PointTemplate? @relation("taskFailPointTemplate", fields: [failPointTemplateId], references: [id], onDelete: SetNull)
 
-  runs ScheduledTaskRun[]
-  slots ScheduledTaskSlot[]
+  runs    ScheduledTaskRun[]
+  slots   ScheduledTaskSlot[]
   targets ScheduledTaskTarget[]
 
   @@index([nextRunAt])
@@ -795,19 +874,19 @@ model ScheduledTaskRun {
 
 // ===== 通用审计日志（覆盖所有变更操作，orgId 为空 = 全局/系统级） =====
 model AuditLog {
-  id             String   @id @default(cuid())
-  orgId          String?  @map("org_id")
-  scope          String // org|orgMember|point|pointLog|pointTemplate|pointAttachment|work|timeSlot|group|groupMember|schedule|scheduleRequest|task|alert|user|systemCfg
-  action         String // create|update|archive|restore|delete|exec|review|submit|run|system-run|password-reset
-  targetType     String   @map("target_type")
-  targetId       String   @map("target_id")
-  targetLabel    String?  @map("target_label") // 名称快照，对象被删/改名后仍可读
-  operatorType   String   @map("operator_type") // user | system
-  operatorUserId String?  @map("operator_user_id")
-  operatorName   String?  @map("operator_name")
-  operatorActorId String? @map("operator_actor_id") // 绑定操作主体（身份+IP+UA+设备），系统操作为空
-  detail         Json?
-  createdAt      DateTime @default(now()) @map("created_at")
+  id              String   @id @default(cuid())
+  orgId           String?  @map("org_id")
+  scope           String // org|orgMember|point|pointLog|pointTemplate|pointAttachment|work|timeSlot|group|groupMember|schedule|scheduleRequest|task|alert|user|systemCfg
+  action          String // create|update|archive|restore|delete|exec|review|submit|run|system-run|password-reset
+  targetType      String   @map("target_type")
+  targetId        String   @map("target_id")
+  targetLabel     String?  @map("target_label") // 名称快照，对象被删/改名后仍可读
+  operatorType    String   @map("operator_type") // user | system
+  operatorUserId  String?  @map("operator_user_id")
+  operatorName    String?  @map("operator_name")
+  operatorActorId String?  @map("operator_actor_id") // 绑定操作主体（身份+IP+UA+设备），系统操作为空
+  detail          Json?
+  createdAt       DateTime @default(now()) @map("created_at")
 
   org           Org?        @relation(fields: [orgId], references: [id], onDelete: Cascade)
   operatorActor AuditActor? @relation(fields: [operatorActorId], references: [id], onDelete: SetNull)

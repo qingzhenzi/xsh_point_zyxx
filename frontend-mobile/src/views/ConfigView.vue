@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 组织配置：时段 / 积分模板 / 工作模板 / 分组（含组员管理）——对齐桌面 OrgConfig 四个 tab */
-import { onMounted, ref } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type GroupPreset, type PointTemplate, type TimeSlot, type WorkTemplate, type OrgMember } from "@/api";
@@ -133,6 +133,51 @@ async function saveTtl() {
     navigator.vibrate?.(15);
     showToast({ type: "success", message: "已保存" });
     showTtl.value = false;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    orgSaving.value = false;
+  }
+}
+
+/* 公示页访问密码 + 访问提示（组织级；密码不回显，仅显示是否已设置） */
+const showAccessCode = ref(false);
+const accessCodeForm = reactive({ code: "", clear: false, hint: "" });
+function accessCodeLabel() {
+  return ctx.org?.publicAccessCodeSet ? "已设置" : "未设置";
+}
+function openAccessCode() {
+  accessCodeForm.code = "";
+  accessCodeForm.clear = false;
+  accessCodeForm.hint = ctx.org?.publicAccessHint ?? "";
+  showAccessCode.value = true;
+}
+async function saveAccessCode() {
+  if (orgSaving.value) return;
+  const code = accessCodeForm.code.trim();
+  if (code && accessCodeForm.clear) return showToast("已勾选清除密码，请清空新密码");
+  if (code && code.length < 4) return showToast("访问密码至少 4 位");
+  if (code && !accessCodeForm.clear) {
+    // 设置/修改密码前确认（防误触把公示页锁住）
+    try {
+      await showConfirmDialog({ title: "设置访问密码", message: "设置后访客需输入该密码才能查看公示内容，确定？" });
+    } catch {
+      return;
+    }
+  }
+  orgSaving.value = true;
+  try {
+    await orgApi.update(ctx.orgId!, {
+      ...(code && !accessCodeForm.clear ? { publicAccessCode: code } : accessCodeForm.clear || !ctx.org?.publicAccessCodeSet ? { publicAccessCode: null } : {}),
+      publicAccessHint: accessCodeForm.hint.trim() || null,
+    });
+    if (ctx.org) {
+      ctx.org.publicAccessCodeSet = !!(code && !accessCodeForm.clear);
+      ctx.org.publicAccessHint = accessCodeForm.hint.trim() || null;
+    }
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已保存" });
+    showAccessCode.value = false;
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
   } finally {
@@ -556,6 +601,10 @@ onMounted(() => {
           <template #label>免重复验证的时长，过期后需重新验证</template>
           <template #value>{{ ttlLabel(ctx.org.publicVerifyTtlMin) }}</template>
         </van-cell>
+        <van-cell title="访问密码" is-link @click="openAccessCode">
+          <template #label>访客需输入密码才能查看公示内容，并可自定义访问提示</template>
+          <template #value>{{ accessCodeLabel() }}</template>
+        </van-cell>
         <van-cell title="复制公示链接" :label="publicUrl()" is-link @click="copyPublicLink" />
         <van-cell title="打开公示页" is-link @click="openPublicPage" />
       </template>
@@ -708,6 +757,38 @@ onMounted(() => {
         @confirm="saveTtl"
         @cancel="showTtl = false"
       />
+    </van-popup>
+
+    <!-- 公示页访问密码 + 提示 -->
+    <van-popup :show="showAccessCode" position="bottom" round :style="{ minHeight: '44vh' }" @update:show="(v: boolean) => !v && (showAccessCode = false)">
+      <div class="popup-title">访问密码</div>
+      <div class="ox-block">
+        <van-field
+          v-model="accessCodeForm.code"
+          type="password"
+          label="密码"
+          placeholder="4-64 位；留空 = 不修改"
+          clearable
+        />
+        <van-cell v-if="ctx.org?.publicAccessCodeSet" title="清除密码" label="关闭后访客无需密码即可访问" center>
+          <template #right-icon>
+            <van-switch v-model="accessCodeForm.clear" size="22" />
+          </template>
+        </van-cell>
+        <div class="ox-label" style="padding-top: 12px">访问提示（访客端验证页展示；留空 = 默认文案）</div>
+        <van-field
+          v-model="accessCodeForm.hint"
+          type="textarea"
+          rows="2"
+          autosize
+          maxlength="200"
+          placeholder="如：密码请联系管理员获取"
+        />
+      </div>
+      <div class="popup-foot">
+        <van-button block round plain @click="showAccessCode = false">取消</van-button>
+        <van-button block round type="primary" :loading="orgSaving" @click="saveAccessCode">保存</van-button>
+      </div>
     </van-popup>
 
     <!-- 导出本组织数据 -->

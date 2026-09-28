@@ -28,6 +28,8 @@ export const ORG_PERMISSIONS: PermDef[] = [
   { key: "org.point.log", label: "流水管理", desc: "查看全部流水、归档/还原/删除流水" },
   { key: "org.point.log.export", label: "流水导出", desc: "导出积分流水 CSV" },
   { key: "org.point.template", label: "积分模板", desc: "积分模板的创建/编辑/删除" },
+  { key: "org.point.request", label: "积分申请", desc: "自助提交积分申请（默认未授予；授权后移动端显示申请入口）" },
+  { key: "org.point.review", label: "积分审核", desc: "审核成员提交的积分申请（通过与发放、驳回）" },
   { key: "org.schedule.manage", label: "日程管理", desc: "日程创建/编辑/删除/归档" },
   { key: "org.schedule.submit", label: "日程代提", desc: "为其他成员提交、创建日程申请" },
   { key: "org.schedule.review", label: "日程审核", desc: "直接审核、查看与审核成员申请" },

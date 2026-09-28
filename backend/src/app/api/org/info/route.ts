@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { requireUser, hasRole, ROLES } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
@@ -41,7 +42,7 @@ export async function GET(req: Request) {
       if (!hasRole(auth.user.prems, ROLES.superadmin) && !isOwner && !isMember && !isOrgUser) {
         return fail("无权查看该组织", 403);
       }
-      return ok(org);
+      return ok(stripCode(org));
     }
 
     // 我相关的组织（我是 owner / 成员 / 组织用户），分页
@@ -122,7 +123,23 @@ const updateSchema = z.object({
   /** 公示页人机验证难度（1-5；null = 跟随系统设置 altcha_difficulty） */
   altchaStrength: z.number().int().min(1).max(5).nullable().optional(),
   publicVerifyTtlMin: z.number().int().min(5).max(1440).nullable().optional(),
+  /** 公开页访问密码（明文入参，服务端哈希存储；null = 清除密码；不传 = 不变；4-64 位） */
+  publicAccessCode: z.string().trim().min(4, "访问密码至少 4 位").max(64, "访问密码最多 64 位").nullable().optional(),
+  /** 访问提示文案（访客端验证门展示；null = 恢复默认文案） */
+  publicAccessHint: z.string().trim().max(200, "访问提示最多 200 字").nullable().optional(),
 });
+
+/** 公开页密码哈希：组织 id 作盐，防彩虹表（与 access 接口一致） */
+function accessCodeHash(orgId: string, code: string): string {
+  return createHash("sha256").update(`pub:${orgId}:${code}`).digest("hex");
+}
+
+/** 返回前剥离密码哈希，仅回显是否已设置 */
+function stripCode<T extends { publicAccessCode?: string | null }>(org: T) {
+  const { publicAccessCode, ...rest } = org;
+  void publicAccessCode;
+  return { ...rest, publicAccessCodeSet: !!org.publicAccessCode };
+}
 
 /** 更新组织（owner / superadmin） */
 export async function PATCH(req: Request) {
@@ -139,7 +156,7 @@ export async function PATCH(req: Request) {
     const body = await req.json().catch(() => null);
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { name, description, active, archiveReason, publicStats, altchaStrength, publicVerifyTtlMin } = parsed.data;
+    const { name, description, active, archiveReason, publicStats, altchaStrength, publicVerifyTtlMin, publicAccessCode, publicAccessHint } = parsed.data;
 
     // 归档/还原语义：active=false 必填归档原因；还原自动清除
     const archiving = active === false;
@@ -155,6 +172,8 @@ export async function PATCH(req: Request) {
         ...(publicStats !== undefined && { publicStats }),
         ...(altchaStrength !== undefined && { altchaStrength }),
         ...(publicVerifyTtlMin !== undefined && { publicVerifyTtlMin }),
+        ...(publicAccessCode !== undefined && { publicAccessCode: publicAccessCode === null ? null : accessCodeHash(id, publicAccessCode) }),
+        ...(publicAccessHint !== undefined && { publicAccessHint }),
       },
     });
 
@@ -174,10 +193,13 @@ export async function PATCH(req: Request) {
         ...(publicStats !== undefined && { publicStats }),
         ...(altchaStrength !== undefined && { altchaStrength }),
         ...(publicVerifyTtlMin !== undefined && { publicVerifyTtlMin }),
+        // 访问密码仅记录设置/清除动作，不记明文（哈希也不入库审计，防止离线爆破）
+        ...(publicAccessCode !== undefined && { publicAccessCodeSet: publicAccessCode !== null }),
+        ...(publicAccessHint !== undefined && { publicAccessHint }),
       }),
     });
 
-    return ok(org);
+    return ok(stripCode(org));
   } catch (e) {
     return handleError(e, "org/info");
   }

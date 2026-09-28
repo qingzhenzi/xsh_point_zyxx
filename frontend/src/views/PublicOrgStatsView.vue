@@ -21,7 +21,8 @@ const data = ref<Stats | null>(null);
 const granularity = ref<"day" | "month">("day");
 
 /* ---------- 防刷人机验证门：无有效令牌时先完成 altcha，再拉数据 ---------- */
-const { needVerify, verifying, ensure, onAltchaVerified } = usePublicAccess(orgId);
+const { needVerify, verifying, ensure, needCode, accessHint, onAltchaVerified } = usePublicAccess(orgId);
+const gateCode = ref("");
 const gateRef = ref<InstanceType<typeof AltchaWidget>>();
 const gateFailed = ref(false);
 const gateChallengeUrl = `/api/altcha/challenge?org=${encodeURIComponent(orgId)}`;
@@ -71,7 +72,7 @@ async function downloadExport() {
 }
 async function onGateVerified(payload: string) {
   gateFailed.value = false;
-  const ok = await onAltchaVerified(payload);
+  const ok = await onAltchaVerified(payload, gateCode.value.trim() || undefined);
   if (ok) loadAll();
   else {
     gateFailed.value = true;
@@ -402,12 +403,16 @@ onMounted(() => {
     <div v-if="needVerify" class="denied">
       <div class="denied-icon">🛡️</div>
       <h2>访问验证</h2>
-      <p>本公示页已开启防刷验证，完成下方校验后即可查看内容。</p>
+      <p>{{ accessHint || "本公示页已开启防刷验证，完成下方校验后即可查看内容。" }}</p>
+      <div v-if="needCode" class="gate-code">
+        <input v-model="gateCode" type="password" class="gate-code-input" placeholder="请输入访问密码" autocomplete="off" />
+        <div class="gate-code-tip">输入密码后，完成下方校验即可进入</div>
+      </div>
       <div class="gate-widget">
         <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
       </div>
       <p v-if="verifying" class="gate-tip">校验中…</p>
-      <p v-else-if="gateFailed" class="gate-tip gate-err">验证未通过，请重试</p>
+      <p v-else-if="gateFailed" class="gate-tip gate-err">{{ needCode && gateCode ? "密码或验证未通过，请重试" : "验证未通过，请重试" }}</p>
     </div>
 
     <div v-else-if="denied" class="denied">
@@ -746,6 +751,10 @@ onMounted(() => {
   color: var(--app-text);
 }
 /* 验证门扩展 */
+.gate-code { margin: 10px 0 6px; }
+.gate-code-input { width: 280px; padding: 9px 12px; border: 1px solid #dcdfe6; border-radius: 6px; font-size: 14px; outline: none; }
+.gate-code-input:focus { border-color: #409eff; }
+.gate-code-tip { font-size: 12px; color: #909399; margin-top: 6px; }
 .gate-widget { margin-top: 14px; }
 .gate-tip { margin-top: 12px; font-size: 13px; color: var(--app-text-muted, #969799); }
 .gate-tip.gate-err { color: #e5484d; }

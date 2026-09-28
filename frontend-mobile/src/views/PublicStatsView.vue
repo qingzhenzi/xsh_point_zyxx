@@ -25,14 +25,15 @@ const sortBy = ref<"rangeNet" | "balance">("balance");
 const rankOrder = ref<"desc" | "asc">("desc");
 const loading = ref(true);
 
-/* ---------- 防刷人机验证门：无有效令牌时先完成 altcha，再拉数据 ---------- */
-const { needVerify, verifying, ensure, onAltchaVerified } = usePublicAccess(orgId);
+/* ---------- 防刷人机验证门：无有效令牌时先完成 altcha，再拉数据；组织开启密码时额外输入访问密码 ---------- */
+const { needVerify, verifying, ensure, needCode, accessHint, onAltchaVerified } = usePublicAccess(orgId);
 const gateRef = ref<InstanceType<typeof AltchaWidget>>();
 const gateFailed = ref(false);
+const gateCode = ref("");
 const gateChallengeUrl = `/api/altcha/challenge?org=${encodeURIComponent(orgId)}`;
 async function onGateVerified(payload: string) {
   gateFailed.value = false;
-  const ok = await onAltchaVerified(payload);
+  const ok = await onAltchaVerified(payload, gateCode.value.trim() || undefined);
   if (ok) {
     loadAll();
   } else {
@@ -449,14 +450,18 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 防刷人机验证门 -->
+    <!-- 防刷人机验证门（+ 可选访问密码） -->
     <div v-else-if="needVerify" class="gate">
       <div class="gate-icon">🛡️</div>
       <div class="gate-title">访问验证</div>
-      <div class="gate-desc">本公示页已开启防刷验证，完成下方校验后即可查看内容</div>
+      <div class="gate-desc">{{ accessHint || "本公示页已开启防刷验证，完成下方校验后即可查看内容" }}</div>
+      <div v-if="needCode" class="gate-code">
+        <van-field v-model="gateCode" type="password" label="访问密码" placeholder="请输入访问密码" clearable />
+        <div class="gate-code-tip">输入密码后，完成下方校验即可进入</div>
+      </div>
       <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
       <div v-if="verifying" class="gate-tip">校验中…</div>
-      <div v-else-if="gateFailed" class="gate-tip gate-err">验证未通过，请重试</div>
+      <div v-else-if="gateFailed" class="gate-tip gate-err">{{ needCode && gateCode ? "密码或验证未通过，请重试" : "验证未通过，请重试" }}</div>
     </div>
 
     <template v-else-if="data">
@@ -868,6 +873,8 @@ onMounted(() => {
 .log-time { font-size: 11px; color: #c8c9cc; }
 /* 防刷人机验证门 */
 .gate { min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 24px; text-align: center; }
+.gate-code { width: 100%; max-width: 320px; margin-bottom: 14px; border: 1px solid #ebedf0; border-radius: 8px; overflow: hidden; }
+.gate-code-tip { font-size: 12px; color: #969799; padding: 6px 12px; background: #f7f8fa; }
 .gate-icon { font-size: 44px; margin-bottom: 10px; }
 .gate-title { font-size: 18px; font-weight: 700; color: #323233; margin-bottom: 8px; }
 .gate-desc { font-size: 13px; color: #969799; line-height: 1.6; max-width: 300px; margin-bottom: 20px; }

@@ -18,9 +18,12 @@ export const http = axios.create({
 /** 请求失败（业务错误或 HTTP 错误）时抛出带 message 的 Error */
 export class ApiError extends Error {
   status?: number;
-  constructor(message: string, status?: number) {
+  /** 服务端 fail(message, status, extra) 附加字段（如公示页 needCode/hint） */
+  data?: Record<string, unknown>;
+  constructor(message: string, status?: number, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -29,7 +32,7 @@ http.interceptors.response.use(
     const body = res.data as ApiEnvelope<unknown>;
     if (body && typeof body === "object" && "ok" in body) {
       if (body.ok) return res;
-      throw new ApiError(body.error || "请求失败", res.status);
+      throw new ApiError(body.error || "请求失败", res.status, body as Record<string, unknown>);
     }
     return res;
   },
@@ -44,7 +47,7 @@ http.interceptors.response.use(
         window.dispatchEvent(new CustomEvent("public-auth-required", { detail: { orgId: orgMatch[1] } }));
       }
     }
-    throw new ApiError(message, status);
+    throw new ApiError(message, status, (err.response?.data ?? undefined) as Record<string, unknown> | undefined);
   }
 );
 

@@ -3,7 +3,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { systemApi, alertApi, userApi, orgApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp, type MailTarget, type ScheduledTask, type ScheduledTaskRun, type LoadSnapshot } from "@/api";
+import { systemApi, alertApi, userApi, orgApi, auditApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp, type MailTarget, type ScheduledTask, type ScheduledTaskRun, type LoadSnapshot, type AuditLog } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { fmtDateTime } from "@app/utils/datetime";
 import PermEditor from "@app/components/PermEditor.vue";
@@ -467,6 +467,111 @@ function onTabChange() {
   } else if (tab.value === 7) loadQueue();
   else if (tab.value === 8) loadMailTargets();
   else if (tab.value === 9) loadSysTasks();
+  else if (tab.value === 10) loadSysAlerts(true);
+}
+
+/* ============================== 系统告警（scope=task 的 alert/reconcile 审计） ============================== */
+const sysAlerts = ref<AuditLog[]>([]);
+const saPage = ref(1);
+const saLoading = ref(false);
+const saFinished = ref(false);
+const saRefreshing = ref(false);
+const saExpanded = ref<string>("");
+const SA_TAG: Record<string, { text: string; color: "danger" | "warning" | "primary" }> = {
+  "服务器负载": { text: "负载告警", color: "danger" },
+  "定时任务": { text: "任务失败", color: "danger" },
+  "积分对账": { text: "对账", color: "warning" },
+  "告警投递兜底": { text: "投递兜底", color: "primary" },
+  "告警投递失败": { text: "投递失败", color: "danger" },
+};
+
+async function loadSysAlerts(reset = false) {
+  if (reset) {
+    saPage.value = 1;
+    saFinished.value = false;
+    sysAlerts.value = [];
+  }
+  saLoading.value = true;
+  try {
+    const d = await auditApi.list({ scope: "task", action: "alert,reconcile", operatorType: "system", page: saPage.value, pageSize: 20 });
+    sysAlerts.value = saPage.value === 1 ? d.list : [...sysAlerts.value, ...d.list];
+    saFinished.value = sysAlerts.value.length >= d.total;
+    saPage.value += 1;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载失败");
+    saFinished.value = true;
+  } finally {
+    saLoading.value = false;
+    saRefreshing.value = false;
+  }
+}
+
+function saTag(a: AuditLog) {
+  return SA_TAG[a.targetType] ?? { text: a.action === "reconcile" ? "对账" : "告警", color: "warning" as const };
+}
+
+/** 告警详情摘要：优先关键字段，兜底 JSON 截断 */
+function saBrief(a: AuditLog): string {
+  const d = a.detail as Record<string, unknown> | null | undefined;
+  if (!d) return "";
+  const parts: string[] = [];
+  if (typeof d.error === "string") parts.push(`错误：${d.error}`);
+  if (typeof d.kind === "string") parts.push(`资源：${d.kind}`);
+  if (d.usage != null) parts.push(`当前：${String(d.usage)}`);
+  if (typeof d.date === "string") parts.push(`对账日期：${d.date}`);
+  if (d.checkedMembers != null) parts.push(`核对成员：${String(d.checkedMembers)}`);
+  if (Array.isArray(d.drifts)) parts.push(`偏差条目：${d.drifts.length}`);
+  if (typeof d.subject === "string") parts.push(`主题：${d.subject}`);
+  const s = parts.join("；");
+  return s || JSON.stringify(d).slice(0, 160);
+}
+
+/** 展开行：detail 全量格式化 */
+function saDetailText(a: AuditLog): string {
+  const d = a.detail;
+  if (!d || !Object.keys(d).length) return "（无详情）";
+  return JSON.stringify(d, null, 2);
+}
+
+/* ============================== 时区选择（task_timezone 等 timezone 类型设置） ============================== */
+const TZ_COMMON = [
+  "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Singapore", "Asia/Tokyo", "Asia/Seoul",
+  "Asia/Bangkok", "Asia/Dubai", "Asia/Kolkata", "Europe/London", "Europe/Paris", "Europe/Berlin",
+  "Europe/Moscow", "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
+  "America/Sao_Paulo", "Australia/Sydney", "Pacific/Auckland", "UTC",
+];
+/** Intl 全量 IANA 时区（浏览器不支持时回退常用列表） */
+const allTimezones: string[] = (() => {
+  try {
+    const fn = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
+    if (fn) return fn.call(Intl, "timeZone");
+  } catch { /* ignore */ }
+  return TZ_COMMON;
+})();
+const showTz = ref(false);
+const tzSearch = ref("");
+const tzKey = ref("");
+const browserTz = (() => {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ""; }
+})();
+const tzList = computed(() => {
+  const q = tzSearch.value.trim().toLowerCase();
+  const all = q ? allTimezones.filter((z) => z.toLowerCase().includes(q)) : allTimezones;
+  // 常用时区（且未被搜索过滤）排前面
+  const common = TZ_COMMON.filter((z) => all.includes(z));
+  return [...common, ...all.filter((z) => !common.includes(z))];
+});
+function tzDisplay(v: string | undefined) {
+  return v ? v : "跟随服务器系统时区";
+}
+function openTz(key: string) {
+  tzKey.value = key;
+  tzSearch.value = "";
+  showTz.value = true;
+}
+function pickTz(z: string) {
+  settingForm.value[tzKey.value] = z;
+  showTz.value = false;
 }
 
 /* ---------- 邮件投递目标（系统级） ---------- */
@@ -1069,6 +1174,13 @@ onMounted(() => {
                   </div>
                 </template>
               </van-cell>
+              <!-- 时区选择（IANA 时区列表搜索选择） -->
+              <van-cell v-else-if="it.type === 'timezone'" is-link center :title="it.label" @click="openTz(it.key)">
+                <template #label>{{ it.description }}</template>
+                <template #value>
+                  <span class="tz-value">{{ tzDisplay(settingForm[it.key]) }}</span>
+                </template>
+              </van-cell>
               <!-- 密码 -->
               <van-field
                 v-else-if="it.type === 'password'"
@@ -1208,7 +1320,44 @@ onMounted(() => {
           <van-button block round plain :loading="stLoading" @click="stMore">加载更多（{{ stList.length }}/{{ stTotal }}）</van-button>
         </div>
       </van-tab>
+      <van-tab title="系统告警">
+        <div class="sa-tip">看门狗与定时任务产生的系统级异常：负载超标、任务连续失败、每日对账偏差等（同时会邮件通知订阅者）</div>
+        <van-pull-refresh v-model="saRefreshing" @refresh="loadSysAlerts(true)">
+          <van-list v-model:loading="saLoading" :finished="saFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadSysAlerts()">
+            <van-empty v-if="!sysAlerts.length && saFinished" description="暂无系统告警，一切正常" image="search" />
+            <div v-for="a in sysAlerts" :key="a.id" class="m-card sa-card" @click="saExpanded = saExpanded === a.id ? '' : a.id">
+              <div class="sa-head">
+                <van-tag :type="saTag(a).color" plain>{{ saTag(a).text }}</van-tag>
+                <span class="sa-title">{{ a.targetLabel || a.targetType }}</span>
+                <span class="sa-time">{{ fmtDateTime(a.createdAt) }}</span>
+              </div>
+              <div class="sa-brief">{{ saBrief(a) || a.targetType }}</div>
+              <pre v-if="saExpanded === a.id" class="sa-detail">{{ saDetailText(a) }}</pre>
+            </div>
+          </van-list>
+        </van-pull-refresh>
+      </van-tab>
     </van-tabs>
+
+    <!-- 时区选择弹层 -->
+    <van-popup :show="showTz" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showTz = false)">
+      <div class="tz-head">
+        <span class="popup-title">选择时区</span>
+        <van-icon name="cross" size="20" @click="showTz = false" />
+      </div>
+      <van-search v-model="tzSearch" placeholder="搜索时区（如 Shanghai / Tokyo）" />
+      <div class="tz-list">
+        <div class="tz-cell" :class="{ on: !settingForm[tzKey] }" @click="pickTz('')">
+          <span>跟随服务器系统时区</span>
+          <span class="tz-sub">{{ browserTz ? `本机：${browserTz}` : "" }}</span>
+        </div>
+        <div v-for="z in tzList" :key="z" class="tz-cell" :class="{ on: settingForm[tzKey] === z }" @click="pickTz(z)">
+          <span>{{ z }}</span>
+          <van-icon v-if="settingForm[tzKey] === z" name="success" color="#1989fa" />
+        </div>
+        <van-empty v-if="!tzList.length" description="没有匹配的时区" image-size="60" />
+      </div>
+    </van-popup>
 
     <!-- 首页公开组织选择弹层 -->
     <van-popup :show="showOrgPicker" position="bottom" round :style="{ height: '60vh' }" @update:show="(v: boolean) => !v && (showOrgPicker = false)">
@@ -1490,6 +1639,20 @@ onMounted(() => {
 .kv-row .k { font-size: 13px; color: #323233; font-family: monospace; }
 .kv-row .v { font-size: 12px; color: #969799; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .alert-row { display: flex; flex-direction: column; gap: 6px; }
+.tz-value { font-size: 13px; color: #1989fa; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.tz-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 16px 4px; }
+.tz-list { overflow-y: auto; height: calc(70vh - 110px); padding-bottom: 20px; }
+.tz-cell { display: flex; justify-content: space-between; align-items: center; padding: 11px 18px; font-size: 14px; color: #323233; }
+.tz-cell:active { background: #f2f3f5; }
+.tz-cell.on { color: #1989fa; font-weight: 600; }
+.tz-sub { font-size: 11px; color: #c8c9cc; }
+.sa-tip { font-size: 12px; color: #969799; padding: 10px 16px 0; }
+.sa-card { display: flex; flex-direction: column; gap: 6px; }
+.sa-head { display: flex; align-items: center; gap: 8px; }
+.sa-title { flex: 1; font-size: 14px; font-weight: 500; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-time { font-size: 11px; color: #c8c9cc; flex-shrink: 0; }
+.sa-brief { font-size: 12px; color: #969799; word-break: break-all; }
+.sa-detail { margin: 0; padding: 10px; background: #f7f8fa; border-radius: 8px; font-size: 11px; color: #646566; max-height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .alert-content { font-size: 14px; color: #323233; white-space: pre-wrap; }
 .alert-meta { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #969799; }
 .alert-meta .van-button { margin-left: auto; }

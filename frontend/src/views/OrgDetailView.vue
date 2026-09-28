@@ -87,9 +87,10 @@ watch(
 /* 编辑组织 */
 const editVisible = ref(false);
 const editRef = ref<FormInstance>();
-const editForm = reactive({ name: "", description: "", active: true, publicStats: false, archiveReason: "", altchaStrength: null as number | null, publicVerifyTtlMin: null as number | null });
+const editForm = reactive({ name: "", description: "", active: true, publicStats: false, archiveReason: "", altchaStrength: null as number | null, publicVerifyTtlMin: null as number | null, accessCode: "" as string, accessCodeSet: false, accessHint: "" as string });
 const STRENGTH_LABELS = ["1 · 极低（≈16次哈希，几乎无门槛）", "2 · 低（≈256次，瞬时）", "3 · 中（≈4千次，约半秒到2秒）", "4 · 高（≈6.5万次，约10-30秒）", "5 · 极高（≈100万次，分钟级）"];
 const TTL_OPTIONS = [5, 15, 30, 60, 120, 360, 720, 1440];
+const accessCodeClear = ref(false);
 
 async function load() {
   loading.value = true;
@@ -128,6 +129,9 @@ function openEdit() {
   editForm.publicStats = org.value.publicStats;
   editForm.altchaStrength = org.value.altchaStrength ?? null;
   editForm.publicVerifyTtlMin = org.value.publicVerifyTtlMin ?? null;
+  editForm.accessCode = "";
+  editForm.accessCodeSet = !!org.value.publicAccessCodeSet;
+  editForm.accessHint = org.value.publicAccessHint ?? "";
   editVisible.value = true;
 }
 
@@ -148,6 +152,8 @@ async function saveEdit() {
       publicStats: editForm.publicStats,
       altchaStrength: editForm.altchaStrength,
       publicVerifyTtlMin: editForm.publicVerifyTtlMin,
+      ...(editForm.accessCode.trim() && !accessCodeClear.value ? { publicAccessCode: editForm.accessCode.trim() } : accessCodeClear.value || !editForm.accessCodeSet ? { publicAccessCode: null } : {}),
+      publicAccessHint: editForm.accessHint.trim() || null,
     });
     ElMessage.success("已保存");
     editVisible.value = false;
@@ -327,6 +333,38 @@ onMounted(load);
             <el-text type="info" size="small">访客完成一次验证后的免重复验证时长，过期后需重新验证</el-text>
           </div>
         </el-form-item>
+        <el-form-item label="访问密码">
+          <div class="public-switch-box">
+            <div class="access-code-row">
+              <el-input
+                v-model="editForm.accessCode"
+                type="password"
+                show-password
+                style="width: 220px"
+                maxlength="64"
+                :placeholder="editForm.accessCodeSet ? '已设置 · 输入可修改，留空不变' : '4-64 位，留空 = 不启用'"
+                :disabled="!editForm.publicStats"
+                clearable
+              />
+              <el-checkbox v-if="editForm.accessCodeSet" v-model="accessCodeClear" :disabled="!editForm.publicStats">清除密码</el-checkbox>
+            </div>
+            <el-text type="info" size="small">启用后访客需输入密码才能查看公示内容（防误传播；配合防刷验证一起生效）</el-text>
+          </div>
+        </el-form-item>
+        <el-form-item label="访问提示">
+          <div class="public-switch-box">
+            <el-input
+              v-model="editForm.accessHint"
+              type="textarea"
+              :rows="2"
+              maxlength="200"
+              show-word-limit
+              style="width: 360px"
+              placeholder="访客端验证页展示的自定义提示（如：密码请联系管理员获取），留空 = 默认文案"
+              :disabled="!editForm.publicStats"
+            />
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
@@ -341,6 +379,11 @@ onMounted(load);
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.access-code-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 .back-row {
   margin-bottom: 12px;
