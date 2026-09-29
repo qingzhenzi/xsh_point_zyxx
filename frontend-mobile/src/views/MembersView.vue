@@ -75,8 +75,11 @@ const sortOptions = [
   { text: "积分", value: "point" },
 ];
 
+/** 请求序号：搜索（防抖）/筛选/下拉刷新/滚动加载可能并发，仅最新一次生效；过期响应直接丢弃，避免跳页/重复导致“总数一样但部分成员永远不显示” */
+let loadSeq = 0;
 async function loadPage(reset = false) {
   if (!ctx.orgId) return;
+  const seq = ++loadSeq;
   if (reset) {
     page.value = 1;
     finished.value = false;
@@ -96,16 +99,20 @@ async function loadPage(reset = false) {
       ...(f.maxPoint != null && { maxPoint: f.maxPoint }),
       ...(f.sort && { sort: f.sort, order: f.order }),
     });
+    if (seq !== loadSeq) return; // 过期响应：已有更新的加载接管，丢弃
     total.value = data.total;
     members.value = reset ? data.list : [...members.value, ...data.list];
     if (members.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
   } catch (e) {
+    if (seq !== loadSeq) return;
     showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
+    if (seq === loadSeq) {
+      loading.value = false;
+      refreshing.value = false; // 下拉刷新收尾，避免一直显示“刷新中”
+    }
   }
 }
 
@@ -291,7 +298,7 @@ async function setMembersActive(ids: string[], toActive: boolean, reason?: strin
   showToast({ type: "success", message: `${toActive ? "已恢复" : "已归档"} ${okCount}/${ids.length}` });
   if (toActive) {
     batchMode.value = false;
-    selectedIds.value = [];
+    clearSelection();
   }
   loadPage(true);
 }
@@ -305,7 +312,7 @@ async function confirmArchiveReason(reason: string) {
   }
   const ids = [...selectedIds.value];
   batchMode.value = false;
-  selectedIds.value = [];
+  clearSelection();
   await setMembersActive(ids, false, reason);
 }
 
@@ -344,27 +351,40 @@ function exportCsv() {
 /* ================= 批量模式（多选） ================= */
 const batchMode = ref(false);
 const selectedIds = ref<string[]>([]);
+/** 已选成员快照：勾选时记下资料，列表重置/翻页后“已选”横条仍能显示姓名（不依赖该成员是否在当前已加载页里） */
+const selectedMap = ref(new Map<string, OrgMember>());
 const allSelected = computed(() => members.value.length > 0 && selectedIds.value.length === members.value.length);
+/** 已选成员（按勾选顺序），供顶部“已选”横条展示 */
+const selectedMembers = computed(() => selectedIds.value.map((id) => selectedMap.value.get(id)).filter((m): m is OrgMember => !!m));
 
+function clearSelection() {
+  selectedIds.value = [];
+  selectedMap.value = new Map();
+}
 function toggleBatchMode() {
   batchMode.value = !batchMode.value;
-  selectedIds.value = [];
+  clearSelection();
 }
 function toggleSelect(id: string) {
   const i = selectedIds.value.indexOf(id);
-  if (i >= 0) selectedIds.value.splice(i, 1);
-  else selectedIds.value.push(id);
+  if (i >= 0) {
+    selectedIds.value.splice(i, 1);
+    selectedMap.value.delete(id);
+  } else {
+    selectedIds.value.push(id);
+    const m = members.value.find((x) => x.id === id);
+    if (m) selectedMap.value.set(id, m);
+  }
   navigator.vibrate?.(8);
 }
 function toggleSelectAll() {
-  selectedIds.value = allSelected.value ? [] : members.value.map((m) => m.id);
+  if (allSelected.value) {
+    clearSelection();
+  } else {
+    selectedIds.value = members.value.map((m) => m.id);
+    selectedMap.value = new Map(members.value.map((m) => [m.id, m] as const));
+  }
 }
-/** 批量模式下勾选的成员置顶展示（稳定排序，选中/未选中各自保持原顺序；退出批量或清空勾选即恢复） */
-const memberDisplay = computed(() => {
-  if (!batchMode.value || !selectedIds.value.length) return members.value;
-  const sel = new Set(selectedIds.value);
-  return [...members.value].sort((a, b) => Number(sel.has(b.id)) - Number(sel.has(a.id)));
-});
 function onMemberTap(m: OrgMember) {
   if (batchMode.value) toggleSelect(m.id);
   else router.push(`/members/${m.id}`);
@@ -505,7 +525,7 @@ async function submitBatchGroup() {
     navigator.vibrate?.(30);
     showToast({ type: "success", message: `已将 ${okCount} 名成员加入「${gName}」` });
     batchMode.value = false;
-    selectedIds.value = [];
+    clearSelection();
   } else {
     showToast(`成功 ${okCount}/${selectedIds.value.length}（重复加入会失败）`);
   }
@@ -557,6 +577,13 @@ onMounted(() => loadPage(true));
         筛选{{ filterCount ? `·${filterCount}` : "" }}
       </van-tag>
     </div>
+    <!-- 批量模式：已选成员横条（固定展示全部已选，含尚未加载出来的成员，点击取消；列表顺序保持稳定，不再整表置顶重排） -->
+    <div v-if="batchMode && selectedIds.length" class="sel-strip">
+      <span class="sel-label">已选 {{ selectedIds.length }}</span>
+      <div class="sel-chips">
+        <span v-for="m in selectedMembers" :key="m.id" class="sel-chip" @click="toggleSelect(m.id)">{{ m.name }}<van-icon name="cross" size="11" /></span>
+      </div>
+    </div>
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
       <div v-if="loading && !members.length" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
@@ -568,7 +595,7 @@ onMounted(() => loadPage(true));
       </div>
     </div>
     <van-list v-show="!loading || members.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
-        <van-swipe-cell v-for="m in memberDisplay" :key="m.id">
+        <van-swipe-cell v-for="m in members" :key="m.id">
           <div class="m-card member-row" @click="onMemberTap(m)">
             <van-icon
               v-if="batchMode"
@@ -817,6 +844,11 @@ onMounted(() => loadPage(true));
 .desc { font-size: 12px; color: #969799; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sq { height: 100%; }
 .nav-batch { color: #1989fa; font-size: 14px; }
+.sel-strip { display: flex; align-items: center; gap: 8px; padding: 4px 16px 8px; }
+.sel-label { flex-shrink: 0; font-size: 12px; color: #969799; }
+.sel-chips { display: flex; gap: 8px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.sel-chips::-webkit-scrollbar { display: none; }
+.sel-chip { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 14px; background: #e8f3ff; color: #1989fa; font-size: 13px; cursor: pointer; }
 .batch-bar {
   position: fixed;
   left: 12px;
