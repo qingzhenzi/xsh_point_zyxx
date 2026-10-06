@@ -80,9 +80,10 @@ const sortOptions = [
 let loadSeq = 0;
 /** 缓存兕底：冷启动/离线先渲染上次数据（角标提示新鲜度） */
 const hadCache = ref(false);
-/** 是否默认视图（无搜索/筛选/排序）：仅默认视图结果入缓存 */
+/** 是否默认视图（在用 + 无搜索/筛选/排序）：仅默认视图结果入缓存 */
 function isDefaultView() {
   return (
+    active.value && // 归档视图数据不入缓存（否则恢复后“在用”标签下显示归档人）
     !q.value &&
     !filters.value.bound &&
     !filters.value.groupId &&
@@ -92,6 +93,8 @@ function isDefaultView() {
     !filters.value.sort
   );
 }
+/** 懒加载进度重放：hydrate 记录缓存加载到的页数，刷新后自动补齐到该进度，避免「满列表缩回第一页」 */
+let resumeTarget = 0;
 
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
@@ -129,6 +132,14 @@ async function loadPage(reset = false) {
     if (f.sort && !finished.value && page.value <= 20) {
       void loadPage();
       return;
+    }
+    // 补齐缓存进度：恢复的列表可能有 N 页，重拉第一页后自动续拉到原进度（全程 loading 态，van-list 不重复触发）
+    if (resumeTarget > 0) {
+      if (!finished.value && page.value <= resumeTarget && page.value <= 20) {
+        void loadPage();
+        return;
+      }
+      resumeTarget = 0; // 已到目标页或已加载完
     }
   } catch (e) {
     if (seq !== loadSeq) return;
@@ -579,7 +590,10 @@ async function batchSetActive() {
 }
 
 onMounted(() => {
-  if (isDefaultView()) hadCache.value = hydrateList(`mem:${ctx.orgId}`, { list: members, total, finished, page });
+  if (isDefaultView()) {
+    hadCache.value = hydrateList(`mem:${ctx.orgId}`, { list: members, total, finished, page });
+    if (hadCache.value) resumeTarget = page.value; // 缓存加载到的页数（hydrate 已恢复 page ref）
+  }
   loadPage(true);
 });
 </script>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onActivated, onMounted, ref, watch } from "vue";
 import { showToast } from "vant";
-import { myApi, type MyPointLog, type MySummary } from "@app/api/my";
+import { myApi, type MyPointLog, type MyPointLogDetail, type MySummary } from "@app/api/my";
 import DayGroups from "@app/components/DayGroups.vue";
+import PointAttaches from "@app/components/PointAttaches.vue";
 import { dayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
@@ -67,6 +68,29 @@ async function loadPage(reset = false) {
     loading.value = false;
     refreshing.value = false;
   }
+}
+
+/* ---------- 流水详情（对齐管理/公开页：点行查看完整信息与附件） ---------- */
+const showDetail = ref(false);
+const detail = ref<MyPointLogDetail | null>(null);
+const detailLoading = ref(false);
+function openDetail(l: MyPointLog) {
+  detail.value = l;
+  showDetail.value = true;
+  if (!ctx.orgId) return;
+  // 拉取详情补齐快照（变动前后余额/操作人/当时分组）与附件
+  detailLoading.value = true;
+  myApi
+    .pointLogDetail(l.id, ctx.orgId)
+    .then((d) => {
+      if (detail.value?.id === l.id) detail.value = d;
+    })
+    .catch(() => {
+      /* 保留列表数据展示基础字段 */
+    })
+    .finally(() => {
+      detailLoading.value = false;
+    });
 }
 
 async function onRefresh() {
@@ -232,7 +256,7 @@ function fmtDate(iso: string) {
     <van-list v-show="!loading || logs.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
         <DayGroups v-model:active="logGroupsActive" :logs="logs">
           <template #row="{ log }">
-            <div class="log-line">
+            <div class="log-line" @click="openDetail(log)">
               <div class="log-main">
                 <div class="log-title">{{ log.pointTemplate?.name ?? log.note ?? "积分变动" }}</div>
                 <div class="log-note">{{ log.note ?? "" }}<template v-if="log.timeSlot"> · {{ log.timeSlot.name }}</template></div>
@@ -259,11 +283,39 @@ function fmtDate(iso: string) {
       @confirm="onCalConfirm"
       @update:show="(v: boolean) => (showDate = v)"
     />
+    <!-- 流水详情（成员端仅看自己的：含变动前后余额/操作人/附件） -->
+    <van-popup :show="showDetail" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => (showDetail = v)">
+      <template v-if="detail">
+        <div class="popup-title">流水详情<van-loading v-if="detailLoading" size="14" style="display:inline-block;margin-left:8px;vertical-align:middle" /></div>
+        <div class="dt-point" :class="{ minus: detail.point < 0 }">{{ detail.point > 0 ? "+" : "" }}{{ detail.point }} 分</div>
+        <van-cell-group inset>
+          <van-cell title="发生时间" :value="new Date(detail.createdAt).toLocaleString()" />
+          <van-cell title="备注" :value="detail.note || '—'" />
+          <van-cell title="积分模板" :value="detail.snapshot?.templateName ?? detail.pointTemplate?.name ?? '—'" />
+          <van-cell title="时段" :value="detail.snapshot?.timeSlotName ?? detail.timeSlot?.name ?? '—'" />
+          <van-cell v-if="detail.snapshot?.groups?.length" title="当时分组" :value="detail.snapshot.groups.map((g) => (g.work ? `${g.name}·${g.work}` : g.name)).join('、')" />
+          <van-cell v-if="detail.snapshot?.balanceBefore != null" title="变动前余额" :value="String(detail.snapshot.balanceBefore)" />
+          <van-cell v-if="detail.snapshot?.balanceAfter != null" title="变动后余额" :value="String(detail.snapshot.balanceAfter)" />
+          <van-cell v-if="detail.snapshot?.operator" title="操作人" :value="detail.snapshot.operator.name ?? '系统'" />
+        </van-cell-group>
+        <template v-if="detail.attachments?.length">
+          <div class="form-sec">附件（{{ detail.attachments.length }}）</div>
+          <van-cell-group inset>
+            <PointAttaches :attachments="detail.attachments" />
+          </van-cell-group>
+        </template>
+      </template>
+    </van-popup>
   </div>
 </template>
 
 <style scoped>
 .points-page { padding-bottom: calc(66px + var(--safe-bottom)); }
+.popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }
+.dt-point.minus { color: #ee0a24; }
+.log-line { cursor: pointer; }
 .chip-row { display: flex; gap: 8px; padding: 10px 12px 2px; overflow-x: auto; }
 .chip { flex-shrink: 0; padding: 5px 12px; border-radius: 14px; background: #fff; border: 1px solid #ebedf0; font-size: 12px; color: #323233; }
 .chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }

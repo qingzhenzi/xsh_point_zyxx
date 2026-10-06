@@ -26,10 +26,27 @@ export interface MyPointLog {
   timeSlot?: { id: string; name: string } | null;
 }
 
+/** 个人流水详情（/org/my/point-logs/[id]）：比列表多快照/附件 */
+export interface MyPointLogDetail extends MyPointLog {
+  snapshot?: {
+    memberName?: string;
+    templateName?: string;
+    timeSlotName?: string;
+    groups?: { name: string; work?: string | null }[];
+    balanceBefore?: number;
+    balanceAfter?: number;
+    operator?: { name?: string | null } | null;
+  } | null;
+  attachments?: { id: string; fileName: string; fileSize: number; mimeType: string; createdAt: string }[];
+}
+
 export const myApi = {
   /** 我的成员档案 + 余额/待办概要 */
   summary: (orgId: string) => request<MySummary>({ method: "GET", url: "/org/my", params: { orgId } }),
   /** 我的积分流水（分页；支持时间范围筛选） */
   pointLogs: (orgId: string, params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }) =>
     request<Paged<MyPointLog>>({ method: "GET", url: "/org/my/point-logs", params: { orgId, ...params } }),
+  /** 我的单条流水详情（含快照/附件；仅本人） */
+  pointLogDetail: (id: string, orgId: string) =>
+    request<MyPointLogDetail>({ method: "GET", url: `/org/my/point-logs/${id}`, params: { orgId } }),
 };
