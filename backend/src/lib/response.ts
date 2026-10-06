@@ -1,10 +1,36 @@
+import { createHash } from "node:crypto";
+import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { noteRequest } from "@/lib/metrics";
 
-/** 统一成功响应 */
-export function ok<T>(data: T, status = 200) {
+/**
+ * 统一成功响应（带 ETag 条件请求支持）
+ * 移动端 http 层对 GET 附带 If-None-Match：内容未变化时返回 304 空响应，
+ * 客户端本地重放上次数据 —— 省流量省解析；写入类请求不会带该头，不受影响
+ */
+export async function ok<T>(data: T, status = 200) {
   noteRequest(status);
-  return NextResponse.json({ ok: true, data }, { status });
+  const body = JSON.stringify({ ok: true, data });
+  const res = new NextResponse(body, {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      // 跨域部署时允许前端读取 ETag（同源无影响）
+      "access-control-expose-headers": "etag",
+    },
+  });
+  try {
+    const etag = `W/"${createHash("sha1").update(body).digest("base64url").slice(0, 20)}"`;
+    const inm = (await headers()).get("if-none-match");
+    if (inm && inm === etag) {
+      noteRequest(304);
+      return new NextResponse(null, { status: 304, headers: { etag } });
+    }
+    res.headers.set("etag", etag);
+  } catch {
+    /* 非请求上下文调用（预热/脚本）：跳过条件请求支持 */
+  }
+  return res;
 }
 
 /** 统一失败响应 */

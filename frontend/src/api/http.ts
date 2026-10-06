@@ -15,6 +15,33 @@ export const http = axios.create({
   timeout: 20000,
 });
 
+/* ---------- 条件请求（ETag / 304）：数据未变化时零下载 ----------
+ * 请求拦截器对 GET 附带 If-None-Match；服务端内容未变时回 304（空响应），
+ * 响应拦截器用本地记录的上次响应体重放 —— 页面/缓存层零感知。
+ * 只缓存小型 GET JSON（限单条 256KB / 总 50 条），登录态切换安全：
+ * 不同账号数据不同 → ETag 必不匹配 → 自动全量拉取。 */
+const ETAG_KEY = "m:etags";
+const ETAG_MAX = 50;
+const ETAG_BODY_MAX = 256 * 1024;
+type EtagEntry = { e: string; b: string }; // e=etag, b=上次响应体 JSON
+function etagDb(): Record<string, EtagEntry> {
+  try {
+    return JSON.parse(localStorage.getItem(ETAG_KEY) || "{}") as Record<string, EtagEntry>;
+  } catch {
+    return {};
+  }
+}
+function etagSave(db: Record<string, EtagEntry>) {
+  try {
+    localStorage.setItem(ETAG_KEY, JSON.stringify(db));
+  } catch {
+    /* 忽略 */
+  }
+}
+function reqKey(config: { method?: string; url?: string; params?: unknown }): string {
+  return `${(config.method || "get").toUpperCase()} ${config.url} ${JSON.stringify(config.params ?? {})}`;
+}
+
 /** 请求失败（业务错误或 HTTP 错误）时抛出带 message 的 Error */
 export class ApiError extends Error {
   status?: number;
@@ -29,6 +56,20 @@ export class ApiError extends Error {
 
 http.interceptors.response.use(
   (res) => {
+    // GET 响应带 ETag 时记录（供下次条件请求；响应体过大或非 JSON 不入库）
+    if ((res.config.method || "get").toLowerCase() === "get" && (!res.config.responseType || res.config.responseType === "json")) {
+      const etag = res.headers?.["etag"] as string | undefined;
+      if (etag) {
+        const bodyText = JSON.stringify(res.data ?? null);
+        if (bodyText.length <= ETAG_BODY_MAX) {
+          const db = etagDb();
+          db[reqKey(res.config)] = { e: etag, b: bodyText };
+          const keys = Object.keys(db);
+          for (const k of keys.slice(0, keys.length - ETAG_MAX)) delete db[k]; // 简单容量淘汰
+          etagSave(db);
+        }
+      }
+    }
     // 广播请求结果（移动端同步角标消费；桌面端无监听者，零影响）
     // cachedAt > 0 表示响应来自 SW 缓存兕底（离线/超时回退），消费方应标记“数据来自缓存”
     const swCachedAt = Number((res.headers?.["x-sw-cached-at"] as string) || 0);
@@ -42,6 +83,24 @@ http.interceptors.response.use(
     return res;
   },
   (err: AxiosError<ApiEnvelope<unknown>>) => {
+    // 304：服务端确认数据未变化 → 本地重放上次响应体，页面/缓存层零感知，角标照常更新“已同步”
+    if (err.response?.status === 304 && err.config) {
+      const entry = etagDb()[reqKey(err.config)];
+      if (entry) {
+        try {
+          window.dispatchEvent(new CustomEvent("api:done", { detail: { ok: true } }));
+          return Promise.resolve({
+            data: JSON.parse(entry.b),
+            status: 200,
+            statusText: "OK",
+            headers: {},
+            config: err.config,
+          } as never);
+        } catch {
+          /* 重放失败则按普通错误处理 */
+        }
+      }
+    }
     window.dispatchEvent(new CustomEvent("api:done", { detail: { ok: false } }));
     const status = err.response?.status;
     const message = err.response?.data?.error || err.message || "网络错误";
@@ -72,6 +131,11 @@ http.interceptors.request.use((config) => {
   // 广播请求开始（移动端同步角标的“同步中”状态；与 api:done 配对）
   window.dispatchEvent(new CustomEvent("api:start"));
   config.headers.set("x-client-id", getClientId());
+  // GET 条件请求：附带上次响应的 ETag，服务端未变化时回 304（响应拦截器本地重放，页面零感知）
+  if ((config.method || "get").toLowerCase() === "get" && (!config.responseType || config.responseType === "json")) {
+    const entry = etagDb()[reqKey(config)];
+    if (entry?.e) config.headers.set("if-none-match", entry.e);
+  }
   // 公示页防刷令牌：/org/public/* 请求自动附带 sessionStorage 中的短时令牌（altcha 验证后签发）
   const orgMatch = (config.url || "").match(/\/org\/public\/([^/?]+)/);
   if (orgMatch) {
