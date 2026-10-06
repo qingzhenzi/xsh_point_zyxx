@@ -23,18 +23,29 @@ const refreshing = ref(false);
 const STATUS_TEXT: Record<string, string> = { open: "受理中", approved: "已通过", rejected: "已驳回", cancelled: "已撤销" };
 const STATUS_TAG: Record<string, string> = { open: "warning", approved: "success", rejected: "danger", cancelled: "default" };
 
+/** 请求序号：下拉刷新/分页/撤销后刷新可能并发，仅最新一次生效，避免旧响应覆盖新数据 */
+let loadSeq = 0;
+const loadError = ref(false);
 async function loadPage() {
   if (!ctx.orgId) return;
+  const seq = ++loadSeq;
   try {
     const data = await pointRequestApi.mine(ctx.orgId, { page: page.value, pageSize: 20 });
+    if (seq !== loadSeq) return;
+    loadError.value = false;
     rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
     finished.value = rows.value.length >= data.total;
     page.value += 1;
-  } catch {
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    loadError.value = true;
+    showToast((e as Error)?.message || "加载失败，请下拉重试");
     finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (seq === loadSeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -177,7 +188,7 @@ function previewFiles(row: PointRequest) {
 
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadPage()">
-        <van-empty v-if="!rows.length && finished" description="暂无申请记录，点右上角「＋ 新建」发起申请" />
+        <van-empty v-if="!rows.length && finished" :description="loadError ? '加载失败，请下拉重试' : '暂无申请记录，点右上角「＋ 新建」发起申请'" />
         <div v-for="r in rows" :key="r.id" class="req-card">
           <div class="req-head">
             <div class="req-title">

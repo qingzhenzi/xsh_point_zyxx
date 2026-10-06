@@ -196,8 +196,10 @@ export async function GET(req: Request) {
         scope === "pending"
           ? { orgId, status: "open", active: true }
           : { orgId, status: { in: ["approved", "rejected"] }, active: true };
+      // 注意：Prisma 6.19 校验不接受多字段对象式 orderBy，必须用数组形式（否则已审列表 500）
+      const orderBy = scope === "reviewed" ? [{ reviewedAt: "desc" as const }, { createdAt: "desc" as const }] : [{ createdAt: "desc" as const }];
       const [rows, total] = await Promise.all([
-        prisma.pointRequest.findMany({ where, include, orderBy: { reviewedAt: scope === "reviewed" ? "desc" : undefined, createdAt: "desc" }, skip, take }),
+        prisma.pointRequest.findMany({ where, include, orderBy, skip, take }),
         prisma.pointRequest.count({ where }),
       ]);
       return ok({ total, page, pageSize, list: rows });

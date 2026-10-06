@@ -25,19 +25,31 @@ const loading = ref(false);
 const finished = ref(false);
 const refreshing = ref(false);
 
+/** 请求序号：切 tab/下拉刷新/分页/审核后刷新可能并发，仅最新一次生效（旧响应丢弃，避免把已审记录串进待审列表） */
+let loadSeq = 0;
+const loadError = ref(false);
 async function loadPage() {
   if (!ctx.orgId) return;
+  const seq = ++loadSeq;
+  const tab = activeTab.value; // 捕获发起时的 tab：切 tab 后旧响应直接丢弃
   try {
-    const fetcher = activeTab.value === "pending" ? pointRequestApi.pending : pointRequestApi.reviewed;
+    const fetcher = tab === "pending" ? pointRequestApi.pending : pointRequestApi.reviewed;
     const data = await fetcher(ctx.orgId, { page: page.value, pageSize: 20 });
+    if (seq !== loadSeq) return;
+    loadError.value = false;
     rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
     finished.value = rows.value.length >= data.total;
     page.value += 1;
-  } catch {
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    loadError.value = true;
+    showToast((e as Error)?.message || "加载失败，请下拉重试");
     finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (seq === loadSeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -159,7 +171,7 @@ async function doReview(result: "approved" | "rejected") {
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadPage()">
         <van-empty
           v-if="!rows.length && finished"
-          :description="activeTab === 'pending' ? '暂无待审申请' : '暂无已审记录'"
+          :description="loadError ? '加载失败，请下拉重试' : activeTab === 'pending' ? '暂无待审申请' : '暂无已审记录'"
         />
         <van-swipe-cell v-for="r in rows" :key="r.id" :disabled="r.status !== 'open' || activeTab !== 'pending'">
           <div class="req-card" @click="activeTab === 'pending' && openReview(r)">

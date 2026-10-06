@@ -46,14 +46,19 @@ export async function GET(req: Request) {
     }
 
     // 我相关的组织（我是 owner / 成员 / 组织用户），分页
+    // superadmin：返回全部组织 —— 超管通常没有组织身份记录（orgUser），
+    // 否则拿到空列表，移动端永远没有组织上下文，所有组织页静默空态
+    const isSuper = hasRole(auth.user.prems, ROLES.superadmin);
+    const where = isSuper
+      ? {}
+      : {
+          OR: [
+            { ownerUserId: auth.user.id },
+            { orgMembers: { some: { userId: auth.user.id } } },
+            { orgUsers: { some: { userId: auth.user.id, active: true } } },
+          ],
+        };
     const { page, pageSize, skip, take } = getPagination(searchParams);
-    const where = {
-      OR: [
-        { ownerUserId: auth.user.id },
-        { orgMembers: { some: { userId: auth.user.id } } },
-        { orgUsers: { some: { userId: auth.user.id, active: true } } },
-      ],
-    };
     const [total, list] = await Promise.all([
       prisma.org.count({ where }),
       prisma.org.findMany({
