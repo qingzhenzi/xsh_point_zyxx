@@ -8,6 +8,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import { useSafeBack } from "@app/composables/navigation";
+import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -24,26 +25,39 @@ const loading = ref(false);
 const finished = ref(false);
 const refreshing = ref(false);
 
+/** 缓存兕底（按 tab 分 key）：冷启动/切 tab 先渲染缓存，后台拉最新 */
+const hadCache = ref(false);
+function hydrateTab() {
+  hadCache.value = ctx.orgId
+    ? hydrateList(`rvw:${ctx.orgId}:${tab.value}`, { list: items, total, finished, page })
+    : false;
+}
+
 async function loadPage(reset = false) {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   if (reset) {
     page.value = 1;
     finished.value = false;
   }
   loading.value = true;
   try {
-    const data = await orgApi.scheduleRequest.list(ctx.orgId, {
-      page: page.value,
-      pageSize,
-      status: tab.value,
-      active: "true",
-    });
+    const data = await trackSync(() =>
+      orgApi.scheduleRequest.list(orgId, {
+        page: page.value,
+        pageSize,
+        status: tab.value,
+        active: "true",
+      })
+    );
     total.value = data.total;
     items.value = reset ? data.list : [...items.value, ...data.list];
     if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
+    if (reset) saveList(`rvw:${orgId}:${tab.value}`, items.value, total.value, finished.value);
+    hadCache.value = false;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     loading.value = false;
@@ -53,6 +67,7 @@ async function loadPage(reset = false) {
 
 function switchTab(t: "open" | "closed") {
   tab.value = t;
+  hydrateTab();
   loadPage(true);
 }
 
@@ -61,7 +76,10 @@ function onRefresh() {
   navigator.vibrate?.(10);
 }
 
-onMounted(() => loadPage(true));
+onMounted(() => {
+  hydrateTab();
+  loadPage(true);
+});
 
 /* ---------- 展示 ---------- */
 const putEvent = (cr: ScheduleChangeRequest) => cr.events.find((e) => e.getActive == null) ?? cr.events[0];

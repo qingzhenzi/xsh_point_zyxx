@@ -9,6 +9,7 @@ import { showConfirmDialog, showToast, type UploaderFileListItem } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
 import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
+import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack("/profile");
 const ctx = useOrgCtx();
@@ -27,19 +28,22 @@ const STATUS_TAG: Record<string, string> = { open: "warning", approved: "success
 let loadSeq = 0;
 const loadError = ref(false);
 async function loadPage() {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   const seq = ++loadSeq;
   try {
-    const data = await pointRequestApi.mine(ctx.orgId, { page: page.value, pageSize: 20 });
+    const data = await trackSync(() => pointRequestApi.mine(orgId, { page: page.value, pageSize: 20 }));
     if (seq !== loadSeq) return;
     loadError.value = false;
     rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
     finished.value = rows.value.length >= data.total;
+    if (page.value === 1) saveList(`preq:${orgId}`, rows.value, data.total, finished.value);
+    hadCache.value = false;
     page.value += 1;
   } catch (e) {
     if (seq !== loadSeq) return;
     loadError.value = true;
-    showToast((e as Error)?.message || "加载失败，请下拉重试");
+    if (!hadCache.value) showToast((e as Error)?.message || "加载失败，请下拉重试");
     finished.value = true;
   } finally {
     if (seq === loadSeq) {
@@ -56,6 +60,9 @@ function onRefresh() {
   loadPage();
 }
 
+/** 缓存兕底：冷启动/离线先渲染上次数据（角标提示新鲜度），后台拉最新替换 */
+const hadCache = ref(false);
+hadCache.value = hydrateList(`preq:${ctx.orgId}`, { list: rows, finished, page });
 onRefresh();
 
 async function onCancel(row: PointRequest) {

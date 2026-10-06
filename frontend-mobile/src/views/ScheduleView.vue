@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onActivated, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { showToast } from "vant";
 import { orgApi, type Schedule } from "@/api";
 import { fmtDateTime } from "@app/utils/datetime";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+
+// keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
+defineOptions({ name: "ScheduleView" });
 
 const router = useRouter();
 const ctx = useOrgCtx();
@@ -30,29 +34,41 @@ const STATUS: Record<string, { text: string; type: "primary" | "success" | "dang
   error: { text: "异常", type: "danger" },
 };
 
+/** 缓存兕底：冷启动/离线时先渲染上次成功的数据，避免每次都白屏等服务器 */
+const hadCache = ref(false);
+/** 最近一次成功拉取时间：回访/回前台时超过 60s 才静默重验 */
+let lastLoadAt = 0;
+
 async function loadPage(reset = false) {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   if (reset) {
     page.value = 1;
     finished.value = false;
   }
   loading.value = true;
   try {
-    const data = await orgApi.mySchedule.list(ctx.orgId, {
-      page: page.value,
-      pageSize,
-      status: status.value === "all" ? undefined : status.value,
-      q: q.value || undefined,
-      ...(expired.value && { expired: "1" }),
-      ...(proxy.value === "1" && { proxy: "1" }),
-    });
+    const data = await trackSync(() =>
+      orgApi.mySchedule.list(orgId, {
+        page: page.value,
+        pageSize,
+        status: status.value === "all" ? undefined : status.value,
+        q: q.value || undefined,
+        ...(expired.value && { expired: "1" }),
+        ...(proxy.value === "1" && { proxy: "1" }),
+      })
+    );
     memberName.value = data.memberName ?? memberName.value;
     total.value = data.total;
     items.value = reset ? data.list : [...items.value, ...data.list];
     if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
+    if (reset) saveList(`sched:${orgId}`, items.value, total.value, finished.value);
+    lastLoadAt = Date.now();
+    hadCache.value = false;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    // 有缓存兕底时静默（角标已提示「缓存数据」），避免每次离线都弹 toast
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     loading.value = false;
@@ -92,7 +108,34 @@ function openDetail(item: Schedule) {
 
 const emptyText = computed(() => (proxy.value === "1" ? "暂无待代打卡的日程" : ctx.org ? "当前组织暂无日程" : "请先在「我的」中选择组织"));
 
-onMounted(() => loadPage(true));
+onMounted(() => {
+  hadCache.value = hydrateList(`sched:${ctx.orgId}`, { list: items, total, finished, page });
+  loadPage(true);
+  document.addEventListener("visibilitychange", onVisible);
+});
+
+// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验
+let activatedOnce = false;
+onActivated(() => {
+  if (!activatedOnce) {
+    activatedOnce = true;
+    return;
+  }
+  if (Date.now() - lastLoadAt > 60_000) loadPage(true);
+});
+function onVisible() {
+  if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) loadPage(true);
+}
+
+// 切组织后（keep-alive 页不重新挂载）重新加载新组织数据，避免残留旧组织列表
+watch(
+  () => ctx.orgId,
+  (id, old) => {
+    if (!id || id === old) return;
+    hadCache.value = hydrateList(`sched:${id}`, { list: items, total, finished, page });
+    loadPage(true);
+  }
+);
 </script>
 
 <template>

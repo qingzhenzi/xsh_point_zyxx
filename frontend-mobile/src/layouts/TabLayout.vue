@@ -2,6 +2,8 @@
 // 底部 TabBar 布局：路由模式高亮，safe-area 适配；顶部有全局路由切换进度条
 import { ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import SyncBadge from "@app/components/SyncBadge.vue";
+import Watermark from "@app/components/Watermark.vue";
 
 const route = useRoute();
 const routeLoading = ref(false);
@@ -37,6 +39,10 @@ watch(
         </keep-alive>
       </transition>
     </router-view>
+    <!-- 全局同步状态角标（同步中 / 离线缓存 / 已同步时间） -->
+    <SyncBadge />
+    <!-- 全局水印（用户 · 组织 · 日期，覆盖页面与弹层） -->
+    <Watermark />
     <van-tabbar route safe-area-inset-bottom>
       <van-tabbar-item replace to="/home" icon="wap-home-o">首页</van-tabbar-item>
       <van-tabbar-item replace to="/schedule" icon="calendar-o">日程</van-tabbar-item>

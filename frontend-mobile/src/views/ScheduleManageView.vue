@@ -18,6 +18,7 @@ import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+import { hydrateObj, trackSync, writeCache } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -29,6 +30,8 @@ const total = ref(0);
 const loading = ref(false);
 const finished = ref(false);
 const refreshing = ref(false);
+/** 缓存兕底：冷启动/离线先渲染上次全量数据（角标提示新鲜度） */
+const hadCache = ref(false);
 const active = ref(true);
 const status = ref("");
 const q = ref("");
@@ -68,15 +71,18 @@ async function fetchAll(): Promise<Schedule[]> {
   }
 }
 async function loadPage() {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   loading.value = true;
   try {
-    const d = await fetchAll();
+    const d = await trackSync(() => fetchAll());
     total.value = d.length;
     list.value = d;
     finished.value = true;
+    // 只缓存默认视图（在用 + 无筛选），筛选结果不入缓存
+    if (active.value && !status.value && !expired.value && !q.value) writeCache(`smg:${orgId}`, d);
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     loading.value = false;
@@ -867,6 +873,11 @@ async function openAllEvents() {
 }
 
 onMounted(async () => {
+  hadCache.value = hydrateObj<Schedule[]>(`smg:${ctx.orgId}`, (d) => {
+    list.value = d;
+    total.value = d.length;
+    finished.value = true;
+  });
   await loadBase();
   loadPage();
 });

@@ -9,11 +9,20 @@ import { showConfirmDialog, showImagePreview, showToast } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
 import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
+import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack("/profile");
 const ctx = useOrgCtx();
 
 const activeTab = ref<"pending" | "reviewed">("pending");
+
+/** 缓存兕底（按 tab 分 key）：冷启动/切 tab 先渲染缓存，后台拉最新替换 */
+const hadCache = ref(false);
+function hydrateTab() {
+  hadCache.value = ctx.orgId
+    ? hydrateList(`prv:${ctx.orgId}:${activeTab.value}`, { list: rows, finished, page })
+    : false;
+}
 
 const STATUS_TEXT: Record<string, string> = { open: "受理中", approved: "已通过", rejected: "已驳回", cancelled: "已撤销" };
 const STATUS_TAG: Record<string, string> = { approved: "success", rejected: "danger" };
@@ -29,21 +38,24 @@ const refreshing = ref(false);
 let loadSeq = 0;
 const loadError = ref(false);
 async function loadPage() {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   const seq = ++loadSeq;
   const tab = activeTab.value; // 捕获发起时的 tab：切 tab 后旧响应直接丢弃
   try {
     const fetcher = tab === "pending" ? pointRequestApi.pending : pointRequestApi.reviewed;
-    const data = await fetcher(ctx.orgId, { page: page.value, pageSize: 20 });
+    const data = await trackSync(() => fetcher(orgId, { page: page.value, pageSize: 20 }));
     if (seq !== loadSeq) return;
     loadError.value = false;
     rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
     finished.value = rows.value.length >= data.total;
+    if (page.value === 1) saveList(`prv:${orgId}:${tab}`, rows.value, data.total, finished.value);
+    hadCache.value = false;
     page.value += 1;
   } catch (e) {
     if (seq !== loadSeq) return;
     loadError.value = true;
-    showToast((e as Error)?.message || "加载失败，请下拉重试");
+    if (!hadCache.value) showToast((e as Error)?.message || "加载失败，请下拉重试");
     finished.value = true;
   } finally {
     if (seq === loadSeq) {
@@ -67,9 +79,11 @@ function onRefresh() {
 
 function switchTab(name: string | number) {
   activeTab.value = name === "reviewed" ? "reviewed" : "pending";
+  hydrateTab();
   resetAndLoad();
 }
 
+hydrateTab();
 resetAndLoad();
 
 /* ---------- 快捷通过（滑动 / 按钮） ---------- */

@@ -8,6 +8,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -32,22 +33,38 @@ const loading = ref(false);
 const finished = ref(false);
 const refreshing = ref(false);
 
+/** 缓存兕底（组织/系统公告分 key）：冷启动/切 tab 先渲染缓存 */
+const hadCache = ref(false);
+const hadSysCache = ref(false);
+function hydrateCurrent() {
+  if (tab.value === "system") {
+    hadSysCache.value = hydrateList("ntc:sys", { list: sysItems, total: sysTotal, finished: sysFinished, page: sysPage });
+  } else {
+    hadCache.value = ctx.orgId
+      ? hydrateList(`ntc:${ctx.orgId}`, { list: items, total, finished, page })
+      : false;
+  }
+}
+
 async function loadPage(reset = false) {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   if (reset) {
     page.value = 1;
     finished.value = false;
   }
   loading.value = true;
   try {
-    const data = await orgApi.listAlerts(ctx.orgId, { page: page.value, pageSize });
+    const data = await trackSync(() => orgApi.listAlerts(orgId, { page: page.value, pageSize }));
     total.value = data.total;
     items.value = reset ? data.list : [...items.value, ...data.list];
     if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
     tryOpenPending(items.value);
+    if (reset) saveList(`ntc:${orgId}`, items.value, total.value, finished.value);
+    hadCache.value = false;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     loading.value = false;
@@ -75,12 +92,14 @@ async function loadSystem(reset = false) {
   }
   sysLoading.value = true;
   try {
-    const d = await alertApi.list({ page: sysPage.value, pageSize });
+    const d = await trackSync(() => alertApi.list({ page: sysPage.value, pageSize }));
     sysTotal.value = d.total;
     sysItems.value = reset ? d.list : [...sysItems.value, ...d.list];
     if (sysItems.value.length >= d.total || d.list.length < pageSize) sysFinished.value = true;
     else sysPage.value += 1;
     tryOpenPending(sysItems.value);
+    if (reset) saveList("ntc:sys", sysItems.value, sysTotal.value, sysFinished.value);
+    hadSysCache.value = false;
   } catch {
     sysFinished.value = true;
   } finally {
@@ -227,6 +246,7 @@ async function removeAlert(a: Alert) {
 
 function onTabChange(name: string | number) {
   tab.value = name as "org" | "system";
+  hydrateCurrent();
   if (tab.value === "org") loadPage(true);
   else loadSystem(true);
 }
@@ -265,7 +285,11 @@ async function openReads() {
   }
 }
 
-onMounted(() => (tab.value === "system" ? loadSystem(true) : loadPage(true)));
+onMounted(() => {
+  hydrateCurrent();
+  if (tab.value === "system") loadSystem(true);
+  else loadPage(true);
+});
 </script>
 
 <template>

@@ -1,0 +1,123 @@
+/**
+ * 页面级数据缓存（localStorage）：
+ * - 冷启动 / 离线时先渲染上次成功的数据（陈旧但可用），后台再拉最新替换
+ * - 只在「网络请求成功」后写缓存，失败永不污染缓存
+ * - key 一律带组织 ID 前缀，切组织不会串数据
+ * - 存储不可用（隐私模式 / 写满）时静默降级为纯网络模式
+ * 全局同步状态由 trackSync() 驱动，见 stores/sync.ts。
+ */
+import type { Ref } from "vue";
+import { useSyncStatus } from "@app/stores/sync";
+
+const PREFIX = "m:dc:";
+const MAX_ENTRIES = 80;
+const MAX_AGE = 7 * 86400_000; // 超过 7 天的缓存视为无效
+const MAX_ITEM_BYTES = 512 * 1024; // 单条过大（超长列表）不入缓存
+
+export function readCache<T>(key: string): { data: T; at: number } | null {
+  try {
+    const raw = localStorage.getItem(PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { t?: number; d?: T };
+    if (typeof parsed?.t !== "number" || parsed.d === undefined) return null;
+    if (Date.now() - parsed.t > MAX_AGE) {
+      localStorage.removeItem(PREFIX + key);
+      return null;
+    }
+    return { data: parsed.d as T, at: parsed.t };
+  } catch {
+    return null;
+  }
+}
+
+export function writeCache(key: string, data: unknown) {
+  try {
+    const json = JSON.stringify({ t: Date.now(), d: data });
+    if (json.length > MAX_ITEM_BYTES) return;
+    localStorage.setItem(PREFIX + key, json);
+    trimCache();
+  } catch {
+    /* 隐私模式 / 写满：静默降级 */
+  }
+}
+
+/** 按写入时间淘汰最旧的缓存，控制总条数 */
+function trimCache() {
+  try {
+    const keys: { k: string; t: number }[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith(PREFIX)) continue;
+      let t = 0;
+      try {
+        t = (JSON.parse(localStorage.getItem(k) || "") as { t?: number }).t ?? 0;
+      } catch {
+        /* 损坏条目按最旧处理 */
+      }
+      keys.push({ k, t });
+    }
+    if (keys.length <= MAX_ENTRIES) return;
+    keys.sort((a, b) => a.t - b.t);
+    for (const { k } of keys.slice(0, keys.length - MAX_ENTRIES)) localStorage.removeItem(k);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 退出登录等场景：清空全部页面缓存 */
+export function clearDataCache() {
+  try {
+    const doomed: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(PREFIX)) doomed.push(k);
+    }
+    doomed.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 对象类数据：直接命中缓存渲染 */
+export function hydrateObj<T>(key: string, apply: (d: T) => void): boolean {
+  const hit = readCache<T>(key);
+  if (!hit) return false;
+  apply(hit.data);
+  return true;
+}
+
+/**
+ * 分页列表缓存：缓存「第一页」形状（list + total + finished）。
+ * hydrate 后未加载完的列表 page 指到 2，van-list 继续从第二页拉。
+ */
+export function hydrateList<T>(
+  key: string,
+  opts: { list: Ref<T[]>; total?: Ref<number>; finished: Ref<boolean>; page: Ref<number> }
+): boolean {
+  const hit = readCache<{ list: T[]; total: number; finished: boolean }>(key);
+  if (!hit) return false;
+  opts.list.value = hit.data.list ?? [];
+  if (opts.total) opts.total.value = hit.data.total ?? opts.list.value.length;
+  opts.finished.value = !!hit.data.finished;
+  opts.page.value = opts.finished.value ? 1 : 2;
+  return true;
+}
+
+/** reset 加载成功后回写第一页形状 */
+export function saveList<T>(key: string, list: T[], total: number, finished: boolean) {
+  writeCache(key, { list, total, finished });
+}
+
+/** 包一层网络请求：驱动全局同步角标（同步中 / 失败降级提示） */
+export async function trackSync<T>(fn: () => Promise<T>): Promise<T> {
+  const sync = useSyncStatus();
+  sync.begin();
+  try {
+    const r = await fn();
+    sync.end(true);
+    return r;
+  } catch (e) {
+    sync.end(false);
+    throw e;
+  }
+}

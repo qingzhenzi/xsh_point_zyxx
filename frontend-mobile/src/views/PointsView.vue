@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onActivated, onMounted, ref, watch } from "vue";
 import { showToast } from "vant";
 import { myApi, type MyPointLog, type MySummary } from "@app/api/my";
 import DayGroups from "@app/components/DayGroups.vue";
 import { dayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
+
+// keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
+defineOptions({ name: "PointsView" });
 
 const ctx = useOrgCtx();
 
@@ -25,27 +29,39 @@ function soloDayActive() {
   logGroupsActive.value = days.size === 1 ? [[...days][0]] : [];
 }
 
+/** 缓存兕底：冷启动/离线先渲染上次数据，角标提示新鲜度 */
+const hadCache = ref(false);
+/** 最近一次成功拉取时间：回访/回前台时超过 60s 才静默重验 */
+let lastLoadAt = 0;
+
 async function loadPage(reset = false) {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   if (reset) {
     page.value = 1;
     finished.value = false;
   }
   loading.value = true;
   try {
-    const data = await myApi.pointLogs(ctx.orgId, {
-      page: page.value,
-      pageSize,
-      ...(dateFrom.value && { startDate: dateFrom.value }),
-      ...(dateTo.value && { endDate: dateTo.value }),
-    });
+    const data = await trackSync(() =>
+      myApi.pointLogs(orgId, {
+        page: page.value,
+        pageSize,
+        ...(dateFrom.value && { startDate: dateFrom.value }),
+        ...(dateTo.value && { endDate: dateTo.value }),
+      })
+    );
     total.value = data.total;
     logs.value = reset ? data.list : [...logs.value, ...data.list];
     if (logs.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
     if (reset) soloDayActive();
+    // 只缓存默认视图（不带日期筛选），筛选结果不入缓存
+    if (reset && !dateFrom.value && !dateTo.value) saveList(`pts:logs:${orgId}`, logs.value, total.value, finished.value);
+    lastLoadAt = Date.now();
+    hadCache.value = false;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     loading.value = false;
@@ -54,9 +70,12 @@ async function loadPage(reset = false) {
 }
 
 async function onRefresh() {
-  if (ctx.orgId) {
+  const orgId = ctx.orgId;
+  if (orgId) {
     try {
-      summary.value = await myApi.summary(ctx.orgId);
+      summary.value = await trackSync(() => myApi.summary(orgId));
+      writeCache(`pts:sum:${orgId}`, summary.value);
+      lastLoadAt = Date.now();
     } catch {
       /* 概要失败不阻塞流水 */
     }
@@ -101,18 +120,72 @@ function onCalConfirm(dates: [Date, Date]) {
 }
 
 onMounted(async () => {
-  if (ctx.orgId) {
+  const orgId = ctx.orgId;
+  if (orgId) {
+    hydrateObj<MySummary>(`pts:sum:${orgId}`, (d) => (summary.value = d));
     loadingSummary.value = true;
     try {
-      summary.value = await myApi.summary(ctx.orgId);
+      summary.value = await trackSync(() => myApi.summary(orgId));
+      writeCache(`pts:sum:${orgId}`, summary.value);
     } catch {
-      /* 空 */
+      /* 空：保留缓存/现状 */
     } finally {
       loadingSummary.value = false;
     }
   }
+  if (orgId && !dateFrom.value && !dateTo.value) {
+    hadCache.value = hydrateList(`pts:logs:${orgId}`, { list: logs, total, finished, page });
+  }
   loadPage(true);
+  document.addEventListener("visibilitychange", onVisible);
 });
+
+// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验（概要 + 流水第一页）
+let activatedOnce = false;
+onActivated(() => {
+  if (!activatedOnce) {
+    activatedOnce = true;
+    return;
+  }
+  if (Date.now() - lastLoadAt > 60_000) revalidate();
+});
+function onVisible() {
+  if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) revalidate();
+}
+function revalidate() {
+  const orgId = ctx.orgId;
+  if (!orgId) return;
+  myApi
+    .summary(orgId)
+    .then((s) => {
+      summary.value = s;
+      writeCache(`pts:sum:${orgId}`, s);
+    })
+    .catch(() => {});
+  loadPage(true);
+}
+
+// 切组织后（keep-alive 页不重新挂载）重新加载新组织概要与流水
+watch(
+  () => ctx.orgId,
+  async (id, old) => {
+    if (!id || id === old) return;
+    hydrateObj<MySummary>(`pts:sum:${id}`, (d) => (summary.value = d));
+    loadingSummary.value = true;
+    try {
+      summary.value = await trackSync(() => myApi.summary(id));
+      writeCache(`pts:sum:${id}`, summary.value);
+    } catch {
+      /* 保留缓存/现状 */
+    } finally {
+      loadingSummary.value = false;
+    }
+    if (!dateFrom.value && !dateTo.value) {
+      hadCache.value = hydrateList(`pts:logs:${id}`, { list: logs, total, finished, page });
+    }
+    loadPage(true);
+  }
+);
 
 function fmtDate(iso: string) {
   const d = new Date(iso);

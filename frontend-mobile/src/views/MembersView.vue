@@ -8,6 +8,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -77,8 +78,24 @@ const sortOptions = [
 
 /** 请求序号：搜索（防抖）/筛选/下拉刷新/滚动加载可能并发，仅最新一次生效；过期响应直接丢弃，避免跳页/重复导致“总数一样但部分成员永远不显示” */
 let loadSeq = 0;
+/** 缓存兕底：冷启动/离线先渲染上次数据（角标提示新鲜度） */
+const hadCache = ref(false);
+/** 是否默认视图（无搜索/筛选/排序）：仅默认视图结果入缓存 */
+function isDefaultView() {
+  return (
+    !q.value &&
+    !filters.value.bound &&
+    !filters.value.groupId &&
+    !filters.value.workTemplateId &&
+    filters.value.minPoint == null &&
+    filters.value.maxPoint == null &&
+    !filters.value.sort
+  );
+}
+
 async function loadPage(reset = false) {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   const seq = ++loadSeq;
   if (reset) {
     page.value = 1;
@@ -87,26 +104,35 @@ async function loadPage(reset = false) {
   loading.value = true;
   try {
     const f = filters.value;
-    const data = await orgApi.listUsers(ctx.orgId, {
-      page: page.value,
-      pageSize,
-      active: active.value,
-      q: q.value || undefined,
-      ...(f.bound && { bound: f.bound }),
-      ...(f.groupId && { groupId: f.groupId }),
-      ...(f.workTemplateId && { workTemplateId: f.workTemplateId }),
-      ...(f.minPoint != null && { minPoint: f.minPoint }),
-      ...(f.maxPoint != null && { maxPoint: f.maxPoint }),
-      ...(f.sort && { sort: f.sort, order: f.order }),
-    });
+    const data = await trackSync(() =>
+      orgApi.listUsers(orgId, {
+        page: page.value,
+        pageSize,
+        active: active.value,
+        q: q.value || undefined,
+        ...(f.bound && { bound: f.bound }),
+        ...(f.groupId && { groupId: f.groupId }),
+        ...(f.workTemplateId && { workTemplateId: f.workTemplateId }),
+        ...(f.minPoint != null && { minPoint: f.minPoint }),
+        ...(f.maxPoint != null && { maxPoint: f.maxPoint }),
+        ...(f.sort && { sort: f.sort, order: f.order }),
+      })
+    );
     if (seq !== loadSeq) return; // 过期响应：已有更新的加载接管，丢弃
     total.value = data.total;
     members.value = reset ? data.list : [...members.value, ...data.list];
     if (members.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
+    if (reset && isDefaultView()) saveList(`mem:${orgId}`, members.value, total.value, finished.value);
+    hadCache.value = false;
+    // 排序时自动拉取剩余分页：懒加载会让「按积分排序」只有已加载的人参与排序（上限 20 页兕底）
+    if (f.sort && !finished.value && page.value <= 20) {
+      void loadPage();
+      return;
+    }
   } catch (e) {
     if (seq !== loadSeq) return;
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     if (seq === loadSeq) {
@@ -552,7 +578,10 @@ async function batchSetActive() {
   showArchReason.value = true;
 }
 
-onMounted(() => loadPage(true));
+onMounted(() => {
+  if (isDefaultView()) hadCache.value = hydrateList(`mem:${ctx.orgId}`, { list: members, total, finished, page });
+  loadPage(true);
+});
 </script>
 
 <template>

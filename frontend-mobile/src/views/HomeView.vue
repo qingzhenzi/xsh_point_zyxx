@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onActivated, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { showToast } from "vant";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { myApi } from "@app/api/my";
 import { alertApi, orgApi, type Alert } from "@/api";
-import { onMounted } from "vue";
 import AlertPopup from "@app/components/AlertPopup.vue";
+import { hydrateObj, trackSync, writeCache } from "@app/utils/dataCache";
+
+// keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
+defineOptions({ name: "HomeView" });
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -15,14 +18,20 @@ const ctx = useOrgCtx();
 
 const summary = ref<Awaited<ReturnType<typeof myApi.summary>> | null>(null);
 const loading = ref(false);
+/** 最近一次成功拉取时间：回访/回前台时超过 60s 才静默重验，避免无谓请求 */
+let lastLoadAt = 0;
 
 async function loadSummary() {
-  if (!ctx.orgId) return;
+  const orgId = ctx.orgId;
+  if (!orgId) return;
   loading.value = true;
   try {
-    summary.value = await myApi.summary(ctx.orgId);
+    summary.value = await trackSync(() => myApi.summary(orgId));
+    writeCache(`home:sum:${orgId}`, summary.value);
+    lastLoadAt = Date.now();
   } catch {
-    summary.value = null;
+    // 保留已有数据（可能是缓存兕底），仅无数据时置空
+    if (!summary.value) summary.value = null;
   } finally {
     loading.value = false;
   }
@@ -30,9 +39,52 @@ async function loadSummary() {
 
 onMounted(async () => {
   await ctx.load().catch(() => {});
+  if (ctx.orgId) {
+    // 冷启动/离线：先渲染上次成功的数据（角标会提示新鲜度），后台再拉最新
+    hydrateObj<Awaited<ReturnType<typeof myApi.summary>>>(`home:sum:${ctx.orgId}`, (d) => (summary.value = d));
+    hydrateObj<{ sys: Alert | null; org: Alert | null }>(`home:bn:${ctx.orgId}`, (d) => {
+      sysAlert.value = d.sys ?? null;
+      orgAlert.value = d.org ?? null;
+    });
+  }
   loadSummary();
   loadBanners();
+  document.addEventListener("visibilitychange", onVisible);
 });
+
+// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验（角标同步状态随之更新）
+let activatedOnce = false;
+onActivated(() => {
+  if (!activatedOnce) {
+    activatedOnce = true;
+    return; // 首次 activated 紧随 mounted，避免双请求
+  }
+  if (Date.now() - lastLoadAt > 60_000) {
+    loadSummary();
+    loadBanners();
+  }
+});
+function onVisible() {
+  if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) {
+    loadSummary();
+    loadBanners();
+  }
+}
+
+// 切组织后（keep-alive 页不重新挂载）重新加载新组织概要与公告横幅
+watch(
+  () => ctx.orgId,
+  (id, old) => {
+    if (!id || id === old) return;
+    hydrateObj<Awaited<ReturnType<typeof myApi.summary>>>(`home:sum:${id}`, (d) => (summary.value = d));
+    hydrateObj<{ sys: Alert | null; org: Alert | null }>(`home:bn:${id}`, (d) => {
+      sysAlert.value = d.sys ?? null;
+      orgAlert.value = d.org ?? null;
+    });
+    loadSummary();
+    loadBanners();
+  }
+);
 
 /* ---------- 最新公告横幅：组织内默认展示组织公告（置顶），系统公告次之；点击带 tab/open 参数直达对应公告 ---------- */
 const orgAlert = ref<Alert | null>(null);
@@ -40,19 +92,18 @@ const orgAlertClosed = ref(false);
 const sysAlert = ref<Alert | null>(null);
 const alertClosed = ref(false);
 async function loadBanners() {
+  const orgId = ctx.orgId;
   const jobs: Promise<void>[] = [
-    alertApi
-      .list({ page: 1, pageSize: 1 })
+    trackSync(() => alertApi.list({ page: 1, pageSize: 1 }))
       .then((d) => {
         sysAlert.value = d.list[0] ?? null;
         alertClosed.value = false;
       })
       .catch(() => {}),
   ];
-  if (ctx.orgId) {
+  if (orgId) {
     jobs.push(
-      orgApi
-        .listAlerts(ctx.orgId, { page: 1, pageSize: 1 })
+      trackSync(() => orgApi.listAlerts(orgId, { page: 1, pageSize: 1 }))
         .then((d) => {
           orgAlert.value = d.list[0] ?? null;
           orgAlertClosed.value = false;
@@ -61,6 +112,7 @@ async function loadBanners() {
     );
   }
   await Promise.all(jobs);
+  if (orgId) writeCache(`home:bn:${orgId}`, { sys: sysAlert.value, org: orgAlert.value });
 }
 
 const greeting = computed(() => {

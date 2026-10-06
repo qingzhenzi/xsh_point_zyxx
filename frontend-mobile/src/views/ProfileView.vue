@@ -5,6 +5,10 @@ import { showConfirmDialog, showToast } from "vant";
 import { authApi, orgApi, userApi, type Org } from "@/api";
 import { ROLE_TEXT, useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
+import { clearDataCache } from "@app/utils/dataCache";
+
+// keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
+defineOptions({ name: "ProfileView" });
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -71,6 +75,7 @@ async function logout() {
   await authApi.logout().catch(() => {});
   auth.clear();
   ctx.clear();
+  clearDataCache(); // 共用设备：登出清空本地缓存的组织/成员/申请等业务数据
   router.replace("/login");
 }
 </script>
