@@ -53,6 +53,11 @@ export default defineConfig({
       // 移动端自身代码用 @app
       "@app": path.resolve(__dirname, "src"),
     },
+    // 共享源码里的裸包名（pinia/vue 等）必须强制单实例：
+    // 否则按文件位置向上找 node_modules，共享层（../frontend/src）会解析到桌面端自己的
+    // node_modules —— pinia 双实例，生产构建白屏（Cannot read properties of undefined (reading '_s')），
+    // 而 dev 因 optimizeDeps 统一路径看不出来。
+    dedupe: ["vue", "vue-router", "pinia", "vant", "axios"],
   },
   server: {
     port: 5174,
