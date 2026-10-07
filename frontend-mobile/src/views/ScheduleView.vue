@@ -57,6 +57,7 @@ function revalidate() {
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
+  if (proxy.value === "1") return loadProxyAll();
   if (reset) {
     if (!resumeBoot) resume.abort(); // 用户主动刷新/筛选/搜索：放弃重放缓冲，直接覆盖模式
     page.value = 1;
@@ -107,6 +108,36 @@ async function loadPage(reset = false) {
   }
 }
 
+/** 代打卡视图：全量拉取授权日程后按批次聚合（同批次可能跨页，分页聚合会把同一组拆成多卡）。
+ *  数据仅来自 proxy=1（后端按授权过滤，无越权面）；非默认视图不入缓存（缓存三原则）。 */
+async function loadProxyAll() {
+  const orgId = ctx.orgId;
+  if (!orgId) return;
+  loading.value = true;
+  try {
+    const first = await trackSync(() => orgApi.mySchedule.list(orgId, { page: 1, pageSize: 100, proxy: "1" }));
+    const all: Schedule[] = [...first.list];
+    let total = first.total;
+    for (let p = 2; all.length < total && p <= 10; p++) {
+      const d = await trackSync(() => orgApi.mySchedule.list(orgId, { page: p, pageSize: 100, proxy: "1" }));
+      all.push(...d.list);
+      total = d.total;
+    }
+    items.value = all;
+    total.value = total;
+    finished.value = true;
+    page.value = 1;
+    lastLoadAt = Date.now();
+    hadCache.value = false;
+  } catch (e) {
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
+    finished.value = true;
+  } finally {
+    loading.value = false;
+    refreshing.value = false;
+  }
+}
+
 function onRefresh() {
   loadPage(true);
   navigator.vibrate?.(10);
@@ -138,6 +169,32 @@ function openDetail(item: Schedule) {
 }
 
 const emptyText = computed(() => (proxy.value === "1" ? "暂无待代打卡的日程" : ctx.org ? "当前组织暂无日程" : "请先在「我的」中选择组织"));
+
+/** 代打卡视图按批次聚合：同 batchId（同一次创建的组日程）合为一张卡；单条授权仍走原详情页。 */
+const proxyGroups = computed(() => {
+  if (proxy.value !== "1") return null;
+  const map = new Map<string, { key: string; batchId: string | null; title: string; rows: Schedule[] }>();
+  for (const it of items.value) {
+    const key = it.batchId ? `batch:${it.batchId}` : `single:${it.id}`;
+    let g = map.get(key);
+    if (!g) {
+      g = { key, batchId: it.batchId, title: it.title, rows: [] };
+      map.set(key, g);
+    }
+    g.rows.push(it);
+  }
+  return [...map.values()].map((g) => ({
+    ...g,
+    done: g.rows.filter((r) => r.status === "done").length,
+    auditing: g.rows.filter((r) => r.status === "pending" && r.openAwaiting).length,
+  }));
+});
+
+function openGroup(g: NonNullable<ReturnType<typeof proxyGroups>>[number]) {
+  // 批次仅 1 条被授权：不暴露批次规模，直接走单条详情页
+  if (g.batchId && g.rows.length > 1) router.push(`/schedule/proxy/${g.batchId}`);
+  else openDetail(g.rows[0]);
+}
 
 onMounted(() => {
   if (isDefaultView()) {
@@ -213,7 +270,33 @@ watch(
         finished-text="没有更多了"
         @update:loading="(v: boolean) => v && !refreshing && loadPage()"
       >
-        <div v-for="item in items" :key="item.id" class="m-card sch-card" @click="openDetail(item)">
+        <!-- 代打卡视图：批次聚合卡片 -->
+        <template v-if="proxyGroups">
+          <div v-for="g in proxyGroups" :key="g.key" class="m-card sch-card" @click="openGroup(g)">
+            <div class="sch-top">
+              <span class="sch-title">{{ g.title }}</span>
+              <span class="sch-tags">
+                <van-tag plain type="primary">代打卡</van-tag>
+                <van-tag v-if="g.rows.length > 1" plain type="warning">{{ g.rows.length }} 人</van-tag>
+              </span>
+            </div>
+            <div class="sch-meta">
+              <span>已完成 {{ g.done }}/{{ g.rows.length }}</span>
+              <span v-if="g.auditing" class="pending-count">审核中 {{ g.auditing }}</span>
+              <span v-if="g.rows.length === 1 && g.rows[0].orgMember?.name" class="proxy-owner">为 {{ g.rows[0].orgMember!.name }}</span>
+              <span v-else-if="g.rows.length > 1" class="proxy-owner">
+                {{ g.rows.slice(0, 3).map((r) => r.orgMember?.name ?? "?").join("、") }}{{ g.rows.length > 3 ? " 等" : "" }}
+              </span>
+            </div>
+            <div class="sch-foot">
+              <span>{{ g.rows.length > 1 ? "组日程 · 点击进入代打卡" : "点击查看详情" }}</span>
+              <span v-if="g.rows[0].expireTime" class="expire">到期 {{ fmtDateTime(g.rows[0].expireTime!) }}</span>
+            </div>
+          </div>
+        </template>
+        <!-- 普通视图：我的日程 -->
+        <template v-else>
+          <div v-for="item in items" :key="item.id" class="m-card sch-card" @click="openDetail(item)">
           <div class="sch-top">
             <span class="sch-title">{{ item.title }}</span>
             <span class="sch-tags">
@@ -233,7 +316,8 @@ watch(
             <span>{{ fmtDateTime(item.createdAt) }}</span>
             <span v-if="item.expireTime" class="expire">到期 {{ fmtDateTime(item.expireTime) }}</span>
           </div>
-        </div>
+          </div>
+        </template>
         <van-empty v-if="finished && !items.length" :description="emptyText" />
       </van-list>
     </van-pull-refresh>

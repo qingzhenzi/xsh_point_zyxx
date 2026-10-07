@@ -15,6 +15,7 @@ const router = createRouter({
         { path: "home", name: "home", component: () => import("@app/views/HomeView.vue") },
         { path: "schedule", name: "schedule", component: () => import("@app/views/ScheduleView.vue") },
         { path: "schedule/:id", name: "scheduleDetail", component: () => import("@app/views/ScheduleDetailView.vue") },
+        { path: "schedule/proxy/:batchId", name: "scheduleProxyGroup", component: () => import("@app/views/ProxyGroupView.vue") },
         { path: "review", name: "review", component: () => import("@app/views/ReviewView.vue") },
         { path: "quick-points", name: "quickPoints", component: () => import("@app/views/QuickPointsView.vue") },
         { path: "org-logs", name: "orgLogs", component: () => import("@app/views/OrgLogsView2.vue") },
