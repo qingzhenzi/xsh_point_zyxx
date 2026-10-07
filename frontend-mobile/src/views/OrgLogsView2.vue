@@ -9,6 +9,7 @@ import PointAttaches from "@app/components/PointAttaches.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { dayKey } from "@app/utils/day";
+import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 import { useSafeBack } from "@app/composables/navigation";
 
 const onBack = useSafeBack();
@@ -24,6 +25,10 @@ const total = ref(0);
 const loading = ref(true);
 const finished = ref(false);
 const refreshing = ref(false);
+/** 缓存兕底：默认视图（无筛选）结果入缓存，进页先渲染缓存再后台覆盖，真实性由同步角标提示 */
+const hadCache = ref(false);
+/** 懒加载进度重放：hydrate 记录缓存加载到的页数，刷新后自动补齐到该进度，避免「满列表缩回第一页」 */
+let resumeTarget = 0;
 
 /* ---------- 筛选 ---------- */
 const qMemberId = ref("");
@@ -176,16 +181,27 @@ async function loadPage() {
   const curPage = page.value;
   loading.value = true;
   try {
-    const d = await orgApi.listPointLogs(ctx.orgId!, { ...query(), page: curPage, pageSize: 20 });
+    const d = await trackSync(() => orgApi.listPointLogs(ctx.orgId!, { ...query(), page: curPage, pageSize: 20 }));
     if (seq !== reqSeq) return; // 过期响应：期间已发生筛选切换/刷新，丢弃
     list.value = curPage === 1 ? d.list : [...list.value, ...d.list];
     total.value = d.total;
     if (curPage === 1) soloDayActive(); // 重置后：仅一天有记录时默认展开
     if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
     else page.value = curPage + 1;
+    // 默认视图入缓存（含续页累计，恢复时满列表）；筛选结果不入
+    if (isDefaultView() && ctx.orgId) saveList(`ologs:${ctx.orgId}`, list.value, total.value, finished.value);
+    hadCache.value = false;
+    // 补齐缓存进度：自动续拉到原进度（全程 loading 态，van-list 不重复触发）
+    if (resumeTarget > 0) {
+      if (!finished.value && page.value <= resumeTarget && page.value <= 20) {
+        void loadPage();
+        return;
+      }
+      resumeTarget = 0; // 已到目标页或已加载完
+    }
   } catch (e) {
     if (seq !== reqSeq) return;
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
     if (seq === reqSeq) loading.value = false;
@@ -296,10 +312,26 @@ function goMember(l: PointLog) {
   router.push(`/members/${l.orgMemberId}`);
 }
 
+/** 是否默认视图（无任何筛选）：仅默认视图结果入缓存 */
+function isDefaultView() {
+  return !qMemberId.value && !qSlotId.value && !qTplId.value && !qDirection.value && !qType.value && !dateFrom.value && !dateTo.value;
+}
+
 onMounted(async () => {
   await ctx.load().catch(() => {});
   loadOpts();
-  reload();
+  if (isDefaultView() && ctx.orgId) {
+    hadCache.value = hydrateList(`ologs:${ctx.orgId}`, { list, total, finished, page });
+    if (hadCache.value) resumeTarget = page.value; // 缓存加载到的页数（hydrate 已恢复 page ref）
+  }
+  if (hadCache.value) {
+    // 缓存先行：不清列表，重拉第一页并自动补齐到原进度；数据变化时后台覆盖
+    page.value = 1;
+    finished.value = false;
+    loadPage();
+  } else {
+    reload();
+  }
 });
 </script>
 
