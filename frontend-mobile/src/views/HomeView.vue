@@ -37,8 +37,8 @@ async function loadSummary() {
   }
 }
 
-onMounted(async () => {
-  await ctx.load().catch(() => {});
+onMounted(() => {
+  // 缓存先行：orgId 由 store 从 localStorage 同步恢复，不等 ctx.load() 网络返回
   if (ctx.orgId) {
     // 冷启动/离线：先渲染上次成功的数据（角标会提示新鲜度），后台再拉最新
     hydrateObj<Awaited<ReturnType<typeof myApi.summary>>>(`home:sum:${ctx.orgId}`, (d) => (summary.value = d));
@@ -49,6 +49,8 @@ onMounted(async () => {
   }
   loadSummary();
   loadBanners();
+  // 组织上下文后台刷新；orgId 校正/首次出现时由 watch 触发重载（含新组织缓存先行）
+  void ctx.load().catch(() => {});
   document.addEventListener("visibilitychange", onVisible);
 });
 

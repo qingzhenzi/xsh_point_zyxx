@@ -143,24 +143,31 @@ function onCalConfirm(dates: [Date, Date]) {
   loadPage(true);
 }
 
-onMounted(async () => {
+/** 拉取个人概要（余额卡）；失败保留缓存/现状，角标示警 */
+async function loadSummary() {
   const orgId = ctx.orgId;
-  if (orgId) {
-    hydrateObj<MySummary>(`pts:sum:${orgId}`, (d) => (summary.value = d));
-    loadingSummary.value = true;
-    try {
-      summary.value = await trackSync(() => myApi.summary(orgId));
-      writeCache(`pts:sum:${orgId}`, summary.value);
-    } catch {
-      /* 空：保留缓存/现状 */
-    } finally {
-      loadingSummary.value = false;
-    }
+  if (!orgId) return;
+  loadingSummary.value = true;
+  try {
+    summary.value = await trackSync(() => myApi.summary(orgId));
+    writeCache(`pts:sum:${orgId}`, summary.value);
+  } catch {
+    /* 空：保留缓存/现状 */
+  } finally {
+    loadingSummary.value = false;
   }
+}
+
+onMounted(() => {
+  const orgId = ctx.orgId;
+  // 缓存先行（同步、不等网络）：流水与概要秒显，随后后台覆盖
   if (orgId && !dateFrom.value && !dateTo.value) {
     hadCache.value = hydrateList(`pts:logs:${orgId}`, { list: logs, total, finished, page });
+    if (hadCache.value) soloDayActive();
   }
+  hydrateObj<MySummary>(`pts:sum:${orgId}`, (d) => (summary.value = d));
   loadPage(true);
+  loadSummary(); // 网络拉新，不阻塞渲染
   document.addEventListener("visibilitychange", onVisible);
 });
 
@@ -189,25 +196,18 @@ function revalidate() {
   loadPage(true);
 }
 
-// 切组织后（keep-alive 页不重新挂载）重新加载新组织概要与流水
+// 切组织后（keep-alive 页不重新挂载）：新组织缓存先行，再后台拉新
 watch(
   () => ctx.orgId,
-  async (id, old) => {
+  (id, old) => {
     if (!id || id === old) return;
-    hydrateObj<MySummary>(`pts:sum:${id}`, (d) => (summary.value = d));
-    loadingSummary.value = true;
-    try {
-      summary.value = await trackSync(() => myApi.summary(id));
-      writeCache(`pts:sum:${id}`, summary.value);
-    } catch {
-      /* 保留缓存/现状 */
-    } finally {
-      loadingSummary.value = false;
-    }
     if (!dateFrom.value && !dateTo.value) {
       hadCache.value = hydrateList(`pts:logs:${id}`, { list: logs, total, finished, page });
+      if (hadCache.value) soloDayActive();
     }
+    hydrateObj<MySummary>(`pts:sum:${id}`, (d) => (summary.value = d));
     loadPage(true);
+    loadSummary();
   }
 );
 
