@@ -8,7 +8,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { useSafeBack } from "@app/composables/navigation";
-import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -93,14 +93,17 @@ function isDefaultView() {
     !filters.value.sort
   );
 }
-/** 懒加载进度重放：hydrate 记录缓存加载到的页数，刷新后自动补齐到该进度，避免「满列表缩回第一页」 */
-let resumeTarget = 0;
+/** 进度重放（缓冲式）：重拉数据先攒缓冲不碰列表，补齐到缓存原进度后一次性覆盖，避免先缩回第一页的闪烁 */
+const resume = createResume<OrgMember>();
+/** 挂载首拉标志：区分 onMounted 的缓存重拉（保持重放）与用户主动刷新（放弃重放直接覆盖） */
+let resumeBoot = false;
 
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
   const seq = ++loadSeq;
   if (reset) {
+    if (!resumeBoot) resume.abort(); // 用户主动刷新/筛选/搜索/切排序：放弃重放缓冲，直接覆盖模式
     page.value = 1;
     finished.value = false;
   }
@@ -123,26 +126,32 @@ async function loadPage(reset = false) {
     );
     if (seq !== loadSeq) return; // 过期响应：已有更新的加载接管，丢弃
     total.value = data.total;
-    members.value = reset ? data.list : [...members.value, ...data.list];
-    if (members.value.length >= data.total || data.list.length < pageSize) finished.value = true;
-    else page.value += 1;
-    if (reset && isDefaultView()) saveList(`mem:${orgId}`, members.value, total.value, finished.value, page.value);
-    hadCache.value = false;
-    // 排序时自动拉取剩余分页：懒加载会让「按积分排序」只有已加载的人参与排序（上限 20 页兕底）
-    if (f.sort && !finished.value && page.value <= 20) {
-      void loadPage();
-      return;
-    }
-    // 补齐缓存进度：恢复的列表可能有 N 页，重拉第一页后自动续拉到原进度（全程 loading 态，van-list 不重复触发）
-    if (resumeTarget > 0) {
-      if (!finished.value && page.value <= resumeTarget && page.value <= 20) {
+    if (resume.active) {
+      // 缓冲式重放：补齐到原进度前不触碰列表，避免先缩到一页再逐页增长的闪烁
+      const r = resume.push(data.list, data.total, pageSize, page.value);
+      finished.value = r.finished;
+      page.value = r.page;
+      if (r.go) {
+        if (isDefaultView()) saveList(`mem:${orgId}`, r.list, total.value, false, r.page); // 中途退出也保留进度
         void loadPage();
         return;
       }
-      resumeTarget = 0; // 已到目标页或已加载完
+      members.value = resume.take(); // 一次性覆盖
+    } else {
+      members.value = reset ? data.list : [...members.value, ...data.list];
+      if (members.value.length >= data.total || data.list.length < pageSize) finished.value = true;
+      else page.value += 1;
+      if (reset && isDefaultView()) saveList(`mem:${orgId}`, members.value, total.value, finished.value, page.value);
+    }
+    hadCache.value = false;
+    // 排序时自动拉取剩余分页：懒加载会让「按积分排序」只有已加载的人参与排序（上限 20 页兕底）
+    if (filters.value.sort && !finished.value && page.value <= 20) {
+      void loadPage();
+      return;
     }
   } catch (e) {
     if (seq !== loadSeq) return;
+    resume.abort(); // 重放失败：保留原列表（缓存数据），回归直接覆盖模式
     if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
@@ -592,9 +601,11 @@ async function batchSetActive() {
 onMounted(() => {
   if (isDefaultView()) {
     hadCache.value = hydrateList(`mem:${ctx.orgId}`, { list: members, total, finished, page });
-    if (hadCache.value) resumeTarget = page.value; // 缓存加载到的页数（hydrate 已恢复 page ref）
+    if (hadCache.value) resume.start(page.value); // 缓存真实进度页码（hydrate 已恢复 page ref）
   }
+  resumeBoot = true;
   loadPage(true);
+  resumeBoot = false;
 });
 </script>
 

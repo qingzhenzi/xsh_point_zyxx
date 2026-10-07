@@ -121,3 +121,50 @@ export async function trackSync<T>(fn: () => Promise<T>): Promise<T> {
     throw e;
   }
 }
+
+/**
+ * 分页列表「缓冲式进度重放」控制器。
+ * 缓存先行恢复 N 页后，后台重拉的数据先进缓冲区、不触碰列表，
+ * 补齐到原进度后由调用方一次性覆盖——避免「先缩回第一页再逐页补」的闪烁缩水；
+ * 服务器条数少于缓存（数据真实被删）时按服务器覆盖，属于正确缩水。
+ * 用法：hydrate 后 resume.start(page)；成功分支 resume.push(...)；
+ *      用户主动筛选/搜索/刷新前 resume.abort()（放弃缓冲，走直接覆盖）。
+ */
+export function createResume<T>() {
+  let target = 0;
+  let buf: T[] | null = null;
+  return {
+    /** 记录要补齐到的页码（hydrate 恢复的真实进度页） */
+    start(page: number) {
+      target = page;
+      buf = null;
+    },
+    /** 用户主动操作时放弃重放，回归直接覆盖模式 */
+    abort() {
+      target = 0;
+      buf = null;
+    },
+    get active() {
+      return target > 0;
+    },
+    /**
+     * 攒入一页响应；返回 { finished, page, go, list }：
+     * finished=是否已加载完；page=下一页页码（直接回写 ref）；
+     * go=是否继续自动续拉；list=累计缓冲副本（中途持久化用）。
+     */
+    push(list: T[], total: number, pageSize: number, curPage: number, maxPages = 20) {
+      buf = [...(buf ?? []), ...list];
+      const finished = (buf?.length ?? 0) >= total || list.length < pageSize;
+      const page = finished ? curPage : curPage + 1;
+      const go = !finished && page <= target && page <= maxPages;
+      return { finished, page, go, list: [...(buf ?? [])] };
+    },
+    /** 补齐完成：取走缓冲区（并复位），由调用方一次性覆盖列表 */
+    take(): T[] {
+      const r = buf ?? [];
+      buf = null;
+      target = 0;
+      return r;
+    },
+  };
+}

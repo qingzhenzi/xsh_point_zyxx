@@ -9,7 +9,7 @@ import PointAttaches from "@app/components/PointAttaches.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { dayKey } from "@app/utils/day";
-import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 import { useSafeBack } from "@app/composables/navigation";
 
 const onBack = useSafeBack();
@@ -27,8 +27,8 @@ const finished = ref(false);
 const refreshing = ref(false);
 /** 缓存兕底：默认视图（无筛选）结果入缓存，进页先渲染缓存再后台覆盖，真实性由同步角标提示 */
 const hadCache = ref(false);
-/** 懒加载进度重放：hydrate 记录缓存加载到的页数，刷新后自动补齐到该进度，避免「满列表缩回第一页」 */
-let resumeTarget = 0;
+/** 进度重放（缓冲式）：重拉数据先攒缓冲不碰列表，补齐到缓存原进度后一次性覆盖，避免先缩回第一页的闪烁 */
+const resume = createResume<PointLog>();
 
 /* ---------- 筛选 ---------- */
 const qMemberId = ref("");
@@ -183,24 +183,31 @@ async function loadPage() {
   try {
     const d = await trackSync(() => orgApi.listPointLogs(ctx.orgId!, { ...query(), page: curPage, pageSize: 20 }));
     if (seq !== reqSeq) return; // 过期响应：期间已发生筛选切换/刷新，丢弃
-    list.value = curPage === 1 ? d.list : [...list.value, ...d.list];
     total.value = d.total;
-    if (curPage === 1) soloDayActive(); // 重置后：仅一天有记录时默认展开
-    if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
-    else page.value = curPage + 1;
-    // 默认视图入缓存（含续页累计与真实进度页码，恢复时满列表）；筛选结果不入
-    if (isDefaultView() && ctx.orgId) saveList(`ologs:${ctx.orgId}`, list.value, total.value, finished.value, page.value);
-    hadCache.value = false;
-    // 补齐缓存进度：自动续拉到原进度（全程 loading 态，van-list 不重复触发）
-    if (resumeTarget > 0) {
-      if (!finished.value && page.value <= resumeTarget && page.value <= 20) {
+    if (resume.active) {
+      // 缓冲式重放：补齐到原进度前不触碰列表，避免先缩到一页再逐页增长的闪烁
+      const r = resume.push(d.list, d.total, 20, curPage);
+      finished.value = r.finished;
+      page.value = r.page;
+      if (r.go) {
+        if (isDefaultView() && ctx.orgId) saveList(`ologs:${ctx.orgId}`, r.list, total.value, false, r.page); // 中途退出也保留进度
         void loadPage();
         return;
       }
-      resumeTarget = 0; // 已到目标页或已加载完
+      list.value = resume.take(); // 一次性覆盖
+      soloDayActive();
+    } else {
+      list.value = curPage === 1 ? d.list : [...list.value, ...d.list];
+      if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
+      else page.value = curPage + 1;
+      if (curPage === 1) soloDayActive(); // 重置后：仅一天有记录时默认展开
     }
+    // 默认视图入缓存（含续页累计与真实进度页码，恢复时满列表）；筛选结果不入
+    if (isDefaultView() && ctx.orgId) saveList(`ologs:${ctx.orgId}`, list.value, total.value, finished.value, page.value);
+    hadCache.value = false;
   } catch (e) {
     if (seq !== reqSeq) return;
+    resume.abort(); // 重放失败：保留原列表（缓存数据），回归直接覆盖模式
     if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
@@ -209,6 +216,7 @@ async function loadPage() {
 }
 
 function reload() {
+  resume.abort(); // 用户主动筛选/刷新：放弃重放缓冲，直接覆盖模式
   reqSeq++; // 使所有在途请求过期
   page.value = 1;
   finished.value = false;
@@ -322,7 +330,7 @@ onMounted(async () => {
   loadOpts();
   if (isDefaultView() && ctx.orgId) {
     hadCache.value = hydrateList(`ologs:${ctx.orgId}`, { list, total, finished, page });
-    if (hadCache.value) resumeTarget = page.value; // 缓存加载到的页数（hydrate 已恢复 page ref）
+    if (hadCache.value) resume.start(page.value); // 缓存真实进度页码（hydrate 已恢复 page ref）
   }
   if (hadCache.value) {
     // 缓存先行：不清列表，重拉第一页并自动补齐到原进度；数据变化时后台覆盖

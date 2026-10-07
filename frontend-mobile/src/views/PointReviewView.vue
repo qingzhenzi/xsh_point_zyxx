@@ -9,7 +9,7 @@ import { showConfirmDialog, showImagePreview, showToast } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
 import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
-import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack("/profile");
 const ctx = useOrgCtx();
@@ -18,10 +18,22 @@ const activeTab = ref<"pending" | "reviewed">("pending");
 
 /** 缓存兕底（按 tab 分 key）：冷启动/切 tab 先渲染缓存，后台拉最新替换 */
 const hadCache = ref(false);
+/** 进度重放（缓冲式）：重拉数据先攒缓冲不碰列表，补齐到缓存原进度后一次性覆盖，避免先缩回第一页的闪烁 */
+const resume = createResume<PointRequest>();
+/** 挂载/切 tab 首拉标志：区分缓存重拉（保持重放）与用户主动刷新（放弃重放直接覆盖） */
+let resumeBoot = false;
 function hydrateTab() {
+  resume.abort();
   hadCache.value = ctx.orgId
     ? hydrateList(`prv:${ctx.orgId}:${activeTab.value}`, { list: rows, finished, page })
     : false;
+  if (hadCache.value) resume.start(page.value); // 缓存真实进度页码
+}
+/** 挂载/切 tab 首拉：保持重放（缓冲式覆盖，不缩水） */
+function bootResetAndLoad() {
+  resumeBoot = true;
+  resetAndLoad(true);
+  resumeBoot = false;
 }
 
 const STATUS_TEXT: Record<string, string> = { open: "受理中", approved: "已通过", rejected: "已驳回", cancelled: "已撤销" };
@@ -47,13 +59,27 @@ async function loadPage() {
     const data = await trackSync(() => fetcher(orgId, { page: page.value, pageSize: 20 }));
     if (seq !== loadSeq) return;
     loadError.value = false;
-    rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
-    finished.value = rows.value.length >= data.total;
-    if (page.value === 1) saveList(`prv:${orgId}:${tab}`, rows.value, data.total, finished.value);
+    if (resume.active) {
+      // 缓冲式重放：补齐到原进度前不触碰列表，避免先缩到一页再逐页增长的闪烁
+      const r = resume.push(data.list, data.total, 20, page.value);
+      finished.value = r.finished;
+      page.value = r.page;
+      if (r.go) {
+        saveList(`prv:${orgId}:${tab}`, r.list, data.total, false, r.page);
+        void loadPage();
+        return;
+      }
+      rows.value = resume.take(); // 一次性覆盖
+    } else {
+      rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
+      finished.value = rows.value.length >= data.total;
+      page.value += 1;
+      saveList(`prv:${orgId}:${tab}`, rows.value, data.total, finished.value, page.value);
+    }
     hadCache.value = false;
-    page.value += 1;
   } catch (e) {
     if (seq !== loadSeq) return;
+    resume.abort(); // 重放失败：保留原列表（缓存数据）
     loadError.value = true;
     if (!hadCache.value) showToast((e as Error)?.message || "加载失败，请下拉重试");
     finished.value = true;
@@ -65,10 +91,12 @@ async function loadPage() {
   }
 }
 
-function resetAndLoad() {
+function resetAndLoad(keepResume = false) {
+  if (!keepResume) resume.abort(); // 审核后/下拉刷新等用户主动操作：放弃重放，直接覆盖模式
   page.value = 1;
-  rows.value = [];
   finished.value = false;
+  // 缓冲式重放且当前 tab 有缓存：保留列表等待一次性覆盖；否则清空（避免残留旧 tab 数据）
+  if (!keepResume || !hadCache.value) rows.value = [];
   loading.value = true;
   loadPage();
 }
@@ -80,11 +108,11 @@ function onRefresh() {
 function switchTab(name: string | number) {
   activeTab.value = name === "reviewed" ? "reviewed" : "pending";
   hydrateTab();
-  resetAndLoad();
+  bootResetAndLoad();
 }
 
 hydrateTab();
-resetAndLoad();
+bootResetAndLoad();
 
 /* ---------- 快捷通过（滑动 / 按钮） ---------- */
 async function quickApprove(row: PointRequest) {

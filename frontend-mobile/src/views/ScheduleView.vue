@@ -5,7 +5,7 @@ import { showToast } from "vant";
 import { orgApi, type Schedule } from "@/api";
 import { fmtDateTime } from "@app/utils/datetime";
 import { useOrgCtx } from "@app/stores/orgctx";
-import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 // keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
 defineOptions({ name: "ScheduleView" });
@@ -36,13 +36,29 @@ const STATUS: Record<string, { text: string; type: "primary" | "success" | "dang
 
 /** 缓存兕底：冷启动/离线时先渲染上次成功的数据，避免每次都白屏等服务器 */
 const hadCache = ref(false);
+/** 进度重放（缓冲式）：重拉数据先攒缓冲不碰列表，补齐到缓存原进度后一次性覆盖，避免先缩回第一页的闪烁 */
+const resume = createResume<Schedule>();
+/** 挂载首拉标志：区分缓存重拉（保持重放）与用户主动刷新/筛选（放弃重放直接覆盖） */
+let resumeBoot = false;
 /** 最近一次成功拉取时间：回访/回前台时超过 60s 才静默重验 */
 let lastLoadAt = 0;
+/** 默认视图（无状态筛选/搜索/代打卡/过期标记）：仅此结果入缓存，避免筛选态污染缓存 */
+function isDefaultView() {
+  return status.value === "all" && !q.value && !expired.value && !proxy.value;
+}
+/** 静默重验（挂载/回访/回前台/切组织）：当前列表进度为目标，缓冲式补齐，不缩水不闪烁 */
+function revalidate() {
+  resume.start(page.value);
+  resumeBoot = true;
+  loadPage(true);
+  resumeBoot = false;
+}
 
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
   if (reset) {
+    if (!resumeBoot) resume.abort(); // 用户主动刷新/筛选/搜索：放弃重放缓冲，直接覆盖模式
     page.value = 1;
     finished.value = false;
   }
@@ -60,14 +76,29 @@ async function loadPage(reset = false) {
     );
     memberName.value = data.memberName ?? memberName.value;
     total.value = data.total;
-    items.value = reset ? data.list : [...items.value, ...data.list];
-    if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
-    else page.value += 1;
-    if (reset) saveList(`sched:${orgId}`, items.value, total.value, finished.value);
+    if (resume.active) {
+      // 缓冲式重放：补齐到原进度前不触碰列表，避免先缩到一页再逐页增长的闪烁
+      const r = resume.push(data.list, data.total, pageSize, page.value);
+      finished.value = r.finished;
+      page.value = r.page;
+      if (r.go) {
+        if (isDefaultView()) saveList(`sched:${orgId}`, r.list, total.value, false, r.page);
+        void loadPage();
+        return;
+      }
+      items.value = resume.take(); // 一次性覆盖
+    } else {
+      items.value = reset ? data.list : [...items.value, ...data.list];
+      if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
+      else page.value += 1;
+    }
+    // 只缓存默认视图；含续页累计与真实进度页码
+    if (isDefaultView()) saveList(`sched:${orgId}`, items.value, total.value, finished.value, page.value);
     lastLoadAt = Date.now();
     hadCache.value = false;
   } catch (e) {
     // 有缓存兕底时静默（角标已提示「缓存数据」），避免每次离线都弹 toast
+    resume.abort(); // 重放失败：保留原列表（缓存数据），回归直接覆盖模式
     if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
@@ -109,22 +140,24 @@ function openDetail(item: Schedule) {
 const emptyText = computed(() => (proxy.value === "1" ? "暂无待代打卡的日程" : ctx.org ? "当前组织暂无日程" : "请先在「我的」中选择组织"));
 
 onMounted(() => {
-  hadCache.value = hydrateList(`sched:${ctx.orgId}`, { list: items, total, finished, page });
-  loadPage(true);
+  if (isDefaultView()) {
+    hadCache.value = hydrateList(`sched:${ctx.orgId}`, { list: items, total, finished, page });
+  }
+  revalidate(); // 内含 resume.start（缓存恢复的真实进度页码）+ 首拉
   document.addEventListener("visibilitychange", onVisible);
 });
 
-// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验
+// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验（缓冲式补齐，不缩水）
 let activatedOnce = false;
 onActivated(() => {
   if (!activatedOnce) {
     activatedOnce = true;
     return;
   }
-  if (Date.now() - lastLoadAt > 60_000) loadPage(true);
+  if (Date.now() - lastLoadAt > 60_000) revalidate();
 });
 function onVisible() {
-  if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) loadPage(true);
+  if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) revalidate();
 }
 
 // 切组织后（keep-alive 页不重新挂载）重新加载新组织数据，避免残留旧组织列表
@@ -132,8 +165,10 @@ watch(
   () => ctx.orgId,
   (id, old) => {
     if (!id || id === old) return;
-    hadCache.value = hydrateList(`sched:${id}`, { list: items, total, finished, page });
-    loadPage(true);
+    if (isDefaultView()) {
+      hadCache.value = hydrateList(`sched:${id}`, { list: items, total, finished, page });
+    }
+    revalidate();
   }
 );
 </script>

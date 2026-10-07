@@ -8,7 +8,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import { useSafeBack } from "@app/composables/navigation";
-import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -36,20 +36,37 @@ const refreshing = ref(false);
 /** 缓存兕底（组织/系统公告分 key）：冷启动/切 tab 先渲染缓存 */
 const hadCache = ref(false);
 const hadSysCache = ref(false);
+/** 进度重放（缓冲式）：重拉数据先攒缓冲不碰列表，补齐到缓存原进度后一次性覆盖，避免先缩回第一页的闪烁 */
+const resume = createResume<Alert>();
+const sysResume = createResume<Alert>();
+/** 挂载/切 tab 首拉标志：区分缓存重拉（保持重放）与用户下拉刷新（放弃重放直接覆盖） */
+let resumeBoot = false;
 function hydrateCurrent() {
+  resume.abort();
+  sysResume.abort();
   if (tab.value === "system") {
     hadSysCache.value = hydrateList("ntc:sys", { list: sysItems, total: sysTotal, finished: sysFinished, page: sysPage });
+    if (hadSysCache.value) sysResume.start(sysPage.value);
   } else {
     hadCache.value = ctx.orgId
       ? hydrateList(`ntc:${ctx.orgId}`, { list: items, total, finished, page })
       : false;
+    if (hadCache.value) resume.start(page.value);
   }
+}
+/** 挂载/切 tab 的首拉：保持重放（reset 分支不 abort） */
+function bootLoad() {
+  resumeBoot = true;
+  if (tab.value === "system") loadSystem(true);
+  else loadPage(true);
+  resumeBoot = false;
 }
 
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
   if (reset) {
+    if (!resumeBoot) resume.abort(); // 用户下拉刷新：放弃重放缓冲，直接覆盖模式
     page.value = 1;
     finished.value = false;
   }
@@ -57,13 +74,27 @@ async function loadPage(reset = false) {
   try {
     const data = await trackSync(() => orgApi.listAlerts(orgId, { page: page.value, pageSize }));
     total.value = data.total;
-    items.value = reset ? data.list : [...items.value, ...data.list];
-    if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
-    else page.value += 1;
-    tryOpenPending(items.value);
-    if (reset) saveList(`ntc:${orgId}`, items.value, total.value, finished.value);
+    if (resume.active) {
+      const r = resume.push(data.list, data.total, pageSize, page.value);
+      finished.value = r.finished;
+      page.value = r.page;
+      if (r.go) {
+        saveList(`ntc:${orgId}`, r.list, total.value, false, r.page);
+        void loadPage();
+        return;
+      }
+      items.value = resume.take(); // 一次性覆盖
+      tryOpenPending(items.value);
+    } else {
+      items.value = reset ? data.list : [...items.value, ...data.list];
+      if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
+      else page.value += 1;
+      tryOpenPending(items.value);
+    }
+    saveList(`ntc:${orgId}`, items.value, total.value, finished.value, page.value);
     hadCache.value = false;
   } catch (e) {
+    resume.abort(); // 重放失败：保留原列表（缓存数据）
     if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
@@ -94,13 +125,27 @@ async function loadSystem(reset = false) {
   try {
     const d = await trackSync(() => alertApi.list({ page: sysPage.value, pageSize }));
     sysTotal.value = d.total;
-    sysItems.value = reset ? d.list : [...sysItems.value, ...d.list];
-    if (sysItems.value.length >= d.total || d.list.length < pageSize) sysFinished.value = true;
-    else sysPage.value += 1;
-    tryOpenPending(sysItems.value);
-    if (reset) saveList("ntc:sys", sysItems.value, sysTotal.value, sysFinished.value);
+    if (sysResume.active) {
+      const r = sysResume.push(d.list, d.total, pageSize, sysPage.value);
+      sysFinished.value = r.finished;
+      sysPage.value = r.page;
+      if (r.go) {
+        saveList("ntc:sys", r.list, sysTotal.value, false, r.page);
+        void loadSystem();
+        return;
+      }
+      sysItems.value = sysResume.take(); // 一次性覆盖
+      tryOpenPending(sysItems.value);
+    } else {
+      sysItems.value = reset ? d.list : [...sysItems.value, ...d.list];
+      if (sysItems.value.length >= d.total || d.list.length < pageSize) sysFinished.value = true;
+      else sysPage.value += 1;
+      tryOpenPending(sysItems.value);
+    }
+    saveList("ntc:sys", sysItems.value, sysTotal.value, sysFinished.value, sysPage.value);
     hadSysCache.value = false;
   } catch {
+    sysResume.abort();
     sysFinished.value = true;
   } finally {
     sysLoading.value = false;
@@ -247,8 +292,7 @@ async function removeAlert(a: Alert) {
 function onTabChange(name: string | number) {
   tab.value = name as "org" | "system";
   hydrateCurrent();
-  if (tab.value === "org") loadPage(true);
-  else loadSystem(true);
+  bootLoad();
 }
 
 /** 支持 /notices?tab=system 直达指定页签（首页系统公告横幅跳入） */
@@ -287,8 +331,7 @@ async function openReads() {
 
 onMounted(() => {
   hydrateCurrent();
-  if (tab.value === "system") loadSystem(true);
-  else loadPage(true);
+  bootLoad();
 });
 </script>
 

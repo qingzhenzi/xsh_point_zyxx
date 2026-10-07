@@ -6,7 +6,7 @@ import DayGroups from "@app/components/DayGroups.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import { dayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
-import { hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
+import { createResume, hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
 
 // keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
 defineOptions({ name: "PointsView" });
@@ -32,6 +32,10 @@ function soloDayActive() {
 
 /** 缓存兕底：冷启动/离线先渲染上次数据，角标提示新鲜度 */
 const hadCache = ref(false);
+/** 进度重放（缓冲式）：重拉数据先攒缓冲不碰列表，补齐到缓存原进度后一次性覆盖，避免先缩回第一页的闪烁 */
+const resume = createResume<MyPointLog>();
+/** 挂载首拉标志：区分缓存重拉（保持重放）与用户主动刷新（放弃重放直接覆盖） */
+let resumeBoot = false;
 /** 最近一次成功拉取时间：回访/回前台时超过 60s 才静默重验 */
 let lastLoadAt = 0;
 
@@ -39,6 +43,7 @@ async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
   if (reset) {
+    if (!resumeBoot) resume.abort(); // 用户主动刷新/切日期：放弃重放缓冲，直接覆盖模式
     page.value = 1;
     finished.value = false;
   }
@@ -53,15 +58,30 @@ async function loadPage(reset = false) {
       })
     );
     total.value = data.total;
-    logs.value = reset ? data.list : [...logs.value, ...data.list];
-    if (logs.value.length >= data.total || data.list.length < pageSize) finished.value = true;
-    else page.value += 1;
-    if (reset) soloDayActive();
-    // 只缓存默认视图（不带日期筛选），筛选结果不入缓存
-    if (reset && !dateFrom.value && !dateTo.value) saveList(`pts:logs:${orgId}`, logs.value, total.value, finished.value);
+    if (resume.active) {
+      // 缓冲式重放：补齐到原进度前不触碰列表，避免先缩到一页再逐页增长的闪烁
+      const r = resume.push(data.list, data.total, pageSize, page.value);
+      finished.value = r.finished;
+      page.value = r.page;
+      if (r.go) {
+        if (!dateFrom.value && !dateTo.value) saveList(`pts:logs:${orgId}`, r.list, total.value, false, r.page);
+        void loadPage();
+        return;
+      }
+      logs.value = resume.take(); // 一次性覆盖
+      soloDayActive();
+    } else {
+      logs.value = reset ? data.list : [...logs.value, ...data.list];
+      if (logs.value.length >= data.total || data.list.length < pageSize) finished.value = true;
+      else page.value += 1;
+      if (reset) soloDayActive();
+    }
+    // 只缓存默认视图（不带日期筛选），筛选结果不入缓存；含续页累计与真实进度页码
+    if (!dateFrom.value && !dateTo.value) saveList(`pts:logs:${orgId}`, logs.value, total.value, finished.value, page.value);
     lastLoadAt = Date.now();
     hadCache.value = false;
   } catch (e) {
+    resume.abort(); // 重放失败：保留原列表（缓存数据），回归直接覆盖模式
     if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
     finished.value = true;
   } finally {
@@ -163,10 +183,15 @@ onMounted(() => {
   // 缓存先行（同步、不等网络）：流水与概要秒显，随后后台覆盖
   if (orgId && !dateFrom.value && !dateTo.value) {
     hadCache.value = hydrateList(`pts:logs:${orgId}`, { list: logs, total, finished, page });
-    if (hadCache.value) soloDayActive();
+    if (hadCache.value) {
+      resume.start(page.value); // 缓存真实进度页码
+      soloDayActive();
+    }
   }
   hydrateObj<MySummary>(`pts:sum:${orgId}`, (d) => (summary.value = d));
+  resumeBoot = true;
   loadPage(true);
+  resumeBoot = false;
   loadSummary(); // 网络拉新，不阻塞渲染
   document.addEventListener("visibilitychange", onVisible);
 });
@@ -193,7 +218,11 @@ function revalidate() {
       writeCache(`pts:sum:${orgId}`, s);
     })
     .catch(() => {});
+  // 缓冲式重验：当前列表进度为目标，补齐后一次性覆盖，不缩水不闪烁
+  resume.start(page.value);
+  resumeBoot = true;
   loadPage(true);
+  resumeBoot = false;
 }
 
 // 切组织后（keep-alive 页不重新挂载）：新组织缓存先行，再后台拉新
@@ -203,10 +232,15 @@ watch(
     if (!id || id === old) return;
     if (!dateFrom.value && !dateTo.value) {
       hadCache.value = hydrateList(`pts:logs:${id}`, { list: logs, total, finished, page });
-      if (hadCache.value) soloDayActive();
+      if (hadCache.value) {
+        resume.start(page.value);
+        soloDayActive();
+      }
     }
     hydrateObj<MySummary>(`pts:sum:${id}`, (d) => (summary.value = d));
+    resumeBoot = true;
     loadPage(true);
+    resumeBoot = false;
     loadSummary();
   }
 );

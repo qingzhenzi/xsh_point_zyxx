@@ -9,7 +9,7 @@ import { showConfirmDialog, showToast, type UploaderFileListItem } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
 import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
-import { hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack("/profile");
 const ctx = useOrgCtx();
@@ -35,13 +35,27 @@ async function loadPage() {
     const data = await trackSync(() => pointRequestApi.mine(orgId, { page: page.value, pageSize: 20 }));
     if (seq !== loadSeq) return;
     loadError.value = false;
-    rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
-    finished.value = rows.value.length >= data.total;
-    if (page.value === 1) saveList(`preq:${orgId}`, rows.value, data.total, finished.value);
+    if (resume.active) {
+      // 缓冲式重放：补齐到原进度前不触碰列表，避免先缩到一页再逐页增长的闪烁
+      const r = resume.push(data.list, data.total, 20, page.value);
+      finished.value = r.finished;
+      page.value = r.page;
+      if (r.go) {
+        saveList(`preq:${orgId}`, r.list, data.total, false, r.page);
+        void loadPage();
+        return;
+      }
+      rows.value = resume.take(); // 一次性覆盖
+    } else {
+      rows.value = page.value === 1 ? data.list : [...rows.value, ...data.list];
+      finished.value = rows.value.length >= data.total;
+      page.value += 1;
+      saveList(`preq:${orgId}`, rows.value, data.total, finished.value, page.value);
+    }
     hadCache.value = false;
-    page.value += 1;
   } catch (e) {
     if (seq !== loadSeq) return;
+    resume.abort(); // 重放失败：保留原列表（缓存数据）
     loadError.value = true;
     if (!hadCache.value) showToast((e as Error)?.message || "加载失败，请下拉重试");
     finished.value = true;
@@ -54,6 +68,7 @@ async function loadPage() {
 }
 
 function onRefresh() {
+  resume.abort(); // 用户下拉刷新：放弃重放缓冲，直接覆盖模式
   page.value = 1;
   finished.value = false;
   loading.value = true;
@@ -62,8 +77,14 @@ function onRefresh() {
 
 /** 缓存兕底：冷启动/离线先渲染上次数据（角标提示新鲜度），后台拉最新替换 */
 const hadCache = ref(false);
+/** 进度重放（缓冲式）：重拉数据先攒缓冲不碰列表，补齐到缓存原进度后一次性覆盖 */
+const resume = createResume<PointRequest>();
+let resumeBoot = false;
 hadCache.value = hydrateList(`preq:${ctx.orgId}`, { list: rows, finished, page });
+if (hadCache.value) resume.start(page.value); // 缓存真实进度页码
+resumeBoot = true;
 onRefresh();
+resumeBoot = false;
 
 async function onCancel(row: PointRequest) {
   try {
