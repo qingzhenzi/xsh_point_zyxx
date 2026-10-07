@@ -126,7 +126,7 @@ async function loadPage(reset = false) {
     members.value = reset ? data.list : [...members.value, ...data.list];
     if (members.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
-    if (reset && isDefaultView()) saveList(`mem:${orgId}`, members.value, total.value, finished.value);
+    if (reset && isDefaultView()) saveList(`mem:${orgId}`, members.value, total.value, finished.value, page.value);
     hadCache.value = false;
     // 排序时自动拉取剩余分页：懒加载会让「按积分排序」只有已加载的人参与排序（上限 20 页兕底）
     if (f.sort && !finished.value && page.value <= 20) {

@@ -8,6 +8,8 @@ import { ApiError } from "@/api/http";
 import AltchaWidget from "@/components/AltchaWidget.vue";
 import { usePublicAccess } from "@/composables/publicAccess";
 import AlertPopup from "@app/components/AlertPopup.vue";
+import SyncBadge from "@app/components/SyncBadge.vue";
+import { hydrateList, hydrateObj, saveList, writeCache } from "@app/utils/dataCache";
 import { getPubReads, addPubRead } from "@/utils/alertReads";
 import RangeChips from "@app/components/RangeChips.vue";
 import DayGroups from "@app/components/DayGroups.vue";
@@ -24,6 +26,53 @@ const rankFinished = ref(false);
 const sortBy = ref<"rangeNet" | "balance">("balance");
 const rankOrder = ref<"desc" | "asc">("desc");
 const loading = ref(true);
+
+/* ---------- 缓存兕底（公示页游客同样享受）：默认视图结果入缓存，进页先渲染再后台覆盖，真实性由顶部角标提示 ---------- */
+let hadStats = false;
+let hadRank = false;
+let hadCats = false;
+let hadAlerts = false;
+let hadRec = false;
+let resumeRank = 0; // 排行懒加载进度重放目标页
+let resumeRec = 0; // 记录懒加载进度重放目标页
+/** 排行默认视图（无时间范围/搜索/筛选，默认排序）：仅此结果入缓存 */
+function isDefaultRank() {
+  const f = filter.value;
+  return (
+    !hasRange.value &&
+    sortBy.value === "balance" &&
+    rankOrder.value === "desc" &&
+    !q.value.trim() &&
+    !f.groupId &&
+    !f.workId &&
+    !f.template &&
+    !f.slot
+  );
+}
+function hydratePublic() {
+  hadStats = hydrateObj<PublicOrgStatsData>(`pub:stats:${orgId}`, (d) => {
+    if (!data.value) data.value = d;
+  });
+  hadCats = hydrateObj<PublicCategories>(`pub:cats:${orgId}`, (d) => {
+    if (!cats.value) cats.value = d;
+  });
+  hadAlerts = hydrateObj<Alert[]>(`pub:alerts:${orgId}`, (d) => {
+    if (!alerts.value.length) alerts.value = d ?? [];
+  });
+  if (isDefaultRank()) {
+    hadRank = hydrateList(`pub:rank:${orgId}`, { list: rank, finished: rankFinished, page: rankPage });
+    if (hadRank) resumeRank = rankPage.value; // 缓存真实进度页码（hydrateList 已恢复）
+  }
+  if (!hasRange.value) {
+    hadRec = hydrateList(`pub:rec:${orgId}`, { list: recLogs, finished: recFinished, page: recPage });
+    if (hadRec) {
+      resumeRec = recPage.value;
+      recActive.value = soloDayActive(recLogs.value);
+    }
+  }
+  // 有任一缓存：关骨架屏直接展示，后台拉新覆盖
+  if (hadStats || hadRank || hadCats || hadAlerts || hadRec) loading.value = false;
+}
 
 /* ---------- 防刷人机验证门：无有效令牌时先完成 altcha，再拉数据；组织开启密码时额外输入访问密码 ---------- */
 const { needVerify, verifying, ensure, needCode, accessHint, onAltchaVerified } = usePublicAccess(orgId);
@@ -42,6 +91,7 @@ async function onGateVerified(payload: string) {
   }
 }
 function loadAll() {
+  hydratePublic(); // 缓存先行：有缓存秒显，随后网络覆盖
   load();
   loadRank(true);
   loadCats();
@@ -60,9 +110,11 @@ const unreadCount = computed(() => alerts.value.filter((a) => !pubReads.value.ha
 async function loadAlerts() {
   try {
     alerts.value = (await orgApi.publicAlerts(orgId)).list ?? [];
+    writeCache(`pub:alerts:${orgId}`, alerts.value);
+    hadAlerts = false;
     pubReads.value = getPubReads(orgId);
   } catch {
-    /* 公告加载失败不影响公示主体 */
+    /* 公告加载失败不影响公示主体；有缓存时保留展示 */
   }
 }
 function openAlert(a: Alert) {
@@ -157,10 +209,12 @@ async function load() {
     const d = await orgApi.publicStats(orgId, rangeParams());
     if (mySeq !== loadSeq) return;
     data.value = d;
+    if (!hasRange.value) writeCache(`pub:stats:${orgId}`, d); // 默认视图入缓存
+    hadStats = false;
   } catch (e) {
     if (mySeq !== loadSeq) return;
-    // 令牌失效（401）由验证门接管，不弹“未开启公示”误导提示
-    if (!(e instanceof ApiError && e.status === 401)) {
+    // 令牌失效（401）由验证门接管；有缓存时静默（角标已示警），不弹误导提示
+    if (!hadStats && !(e instanceof ApiError && e.status === 401)) {
       showToast(e instanceof Error ? e.message : "加载失败（组织可能未开启公示）");
     }
   } finally {
@@ -194,11 +248,23 @@ async function loadRank(reset = false) {
     rank.value = reset ? d.list : [...rank.value, ...d.list];
     if (rank.value.length >= d.total || d.list.length < 20) rankFinished.value = true;
     else rankPage.value += 1;
+    // 默认视图入缓存（含续页累计与真实进度页码）；筛选/搜索/排序结果不入
+    if (isDefaultRank()) saveList(`pub:rank:${orgId}`, rank.value, rank.value.length, rankFinished.value, rankPage.value);
+    // 进度重放：自动续拉到缓存原进度（全程 loading 态，van-list 不重复触发）
+    if (resumeRank > 0) {
+      if (!rankFinished.value && rankPage.value <= resumeRank && rankPage.value <= 20) {
+        void loadRank();
+        return;
+      }
+      resumeRank = 0;
+    }
   } catch {
     if (mySeq !== rankSeq) return;
-    // 失败不再伪装成「没有更多」：首屏失败给错误空态，加载更多失败走 van-list error 行
-    if (reset || !rank.value.length) rankErr.value = true;
-    else rankListError.value = true;
+    // 失败不再伪装成「没有更多」：首屏失败给错误空态；有缓存时静默（角标已示警）
+    if (!hadRank) {
+      if (reset || !rank.value.length) rankErr.value = true;
+      else rankListError.value = true;
+    }
   } finally {
     if (mySeq === rankSeq) rankLoading.value = false;
   }
@@ -253,8 +319,10 @@ function clearAllFilters() {
 async function loadCats() {
   try {
     cats.value = await orgApi.publicCategories(orgId);
+    writeCache(`pub:cats:${orgId}`, cats.value);
+    hadCats = false;
   } catch {
-    cats.value = null; // 未开启公示或无分类，隐藏筛选入口
+    if (!hadCats) cats.value = null; // 未开启公示或无分类，隐藏筛选入口；有缓存时保留
   }
 }
 
@@ -401,12 +469,25 @@ async function loadRec(reset = false) {
     recLogs.value = reset ? d.list : [...recLogs.value, ...d.list];
     if (recLogs.value.length >= d.total || d.list.length < REC_PAGE) recFinished.value = true;
     else recPage.value += 1;
+    // 无时间范围时入缓存（含续页累计与真实进度页码）
+    if (!hasRange.value) saveList(`pub:rec:${orgId}`, recLogs.value, recLogs.value.length, recFinished.value, recPage.value);
+    // 进度重放：自动续拉到缓存原进度
+    if (resumeRec > 0) {
+      if (!recFinished.value && recPage.value <= resumeRec && recPage.value <= 20) {
+        void loadRec();
+        return;
+      }
+      resumeRec = 0;
+    }
     if (reset) recActive.value = soloDayActive(recLogs.value);
   } catch {
     if (mySeq !== recSeq) return;
     // 失败不再伪装成「没有更多」
-    if (reset || !recLogs.value.length) recErr.value = true;
-    else recListError.value = true;
+    // 首屏失败给错误空态；有缓存时静默（角标已示警）
+    if (!hadRec) {
+      if (reset || !recLogs.value.length) recErr.value = true;
+      else recListError.value = true;
+    }
   } finally {
     if (mySeq === recSeq) recLoading.value = false;
   }
@@ -438,6 +519,7 @@ onMounted(() => {
 </script>
 
 <template>
+  <SyncBadge placement="top" />
   <van-pull-refresh v-model="refreshing" success-text="已刷新" @refresh="onRefresh">
   <div class="public-page">
 <div v-if="loading" class="sk-skeleton" aria-hidden="true">

@@ -1,7 +1,10 @@
 <script setup lang="ts">
 // 全局同步状态角标：让用户随时知道「数据什么时候来的 / 是不是缓存 / 有没有在同步」
+// placement：tabbar = 主布局底部（默认）；top = 无 tabbar 页面（如公示页）顶部右侧
 import { computed } from "vue";
 import { useSyncStatus } from "@app/stores/sync";
+
+const props = defineProps<{ placement?: "tabbar" | "top" }>();
 
 const s = useSyncStatus();
 
@@ -24,7 +27,7 @@ const label = computed(() => {
     <div
       v-if="label"
       class="sync-badge"
-      :class="{ warn: s.offline || s.degraded, busy: s.pending > 0 }"
+      :class="{ warn: s.offline || s.degraded, busy: s.pending > 0, top: props.placement === 'top' }"
       aria-live="polite"
     >
       <span v-if="s.pending > 0" class="spinner" />
@@ -55,6 +58,10 @@ const label = computed(() => {
 .sync-badge.warn {
   color: #ee6a23;
   background: rgba(255, 247, 240, 0.96);
+}
+.sync-badge.top {
+  top: calc(10px + env(safe-area-inset-top));
+  bottom: auto;
 }
 .sync-badge.busy {
   color: #1989fa;

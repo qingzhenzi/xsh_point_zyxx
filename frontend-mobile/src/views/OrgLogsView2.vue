@@ -188,8 +188,8 @@ async function loadPage() {
     if (curPage === 1) soloDayActive(); // 重置后：仅一天有记录时默认展开
     if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
     else page.value = curPage + 1;
-    // 默认视图入缓存（含续页累计，恢复时满列表）；筛选结果不入
-    if (isDefaultView() && ctx.orgId) saveList(`ologs:${ctx.orgId}`, list.value, total.value, finished.value);
+    // 默认视图入缓存（含续页累计与真实进度页码，恢复时满列表）；筛选结果不入
+    if (isDefaultView() && ctx.orgId) saveList(`ologs:${ctx.orgId}`, list.value, total.value, finished.value, page.value);
     hadCache.value = false;
     // 补齐缓存进度：自动续拉到原进度（全程 loading 态，van-list 不重复触发）
     if (resumeTarget > 0) {

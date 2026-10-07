@@ -87,25 +87,25 @@ export function hydrateObj<T>(key: string, apply: (d: T) => void): boolean {
 }
 
 /**
- * 分页列表缓存：缓存「第一页」形状（list + total + finished）。
- * hydrate 后未加载完的列表 page 指到 2，van-list 继续从第二页拉。
+ * 分页列表缓存：缓存列表形状（list + total + finished + 可选真实进度页码）。
+ * 有 page 时恢复真实进度（配合 resumeTarget 进度重放）；无 page 时旧回退：未加载完 page 指到 2。
  */
 export function hydrateList<T>(
   key: string,
   opts: { list: Ref<T[]>; total?: Ref<number>; finished: Ref<boolean>; page: Ref<number> }
 ): boolean {
-  const hit = readCache<{ list: T[]; total: number; finished: boolean }>(key);
+  const hit = readCache<{ list: T[]; total: number; finished: boolean; page?: number }>(key);
   if (!hit) return false;
   opts.list.value = hit.data.list ?? [];
   if (opts.total) opts.total.value = hit.data.total ?? opts.list.value.length;
   opts.finished.value = !!hit.data.finished;
-  opts.page.value = opts.finished.value ? 1 : 2;
+  opts.page.value = hit.data.page ?? (opts.finished.value ? 1 : 2);
   return true;
 }
 
-/** reset 加载成功后回写第一页形状 */
-export function saveList<T>(key: string, list: T[], total: number, finished: boolean) {
-  writeCache(key, { list, total, finished });
+/** reset 加载成功后回写列表形状；page 传当前进度页码（供进度重放） */
+export function saveList<T>(key: string, list: T[], total: number, finished: boolean, page?: number) {
+  writeCache(key, { list, total, finished, ...(page != null && { page }) });
 }
 
 /** 包一层网络请求：驱动全局同步角标（同步中 / 失败降级提示） */
