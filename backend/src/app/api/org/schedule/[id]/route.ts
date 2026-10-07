@@ -23,6 +23,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const full = await prisma.schedule.findUnique({
       where: { id },
       include: {
+        // 代提交弹层/toast 需要目标成员名（isProxyMode 时显示“代提交 · 张三”）
+        orgMember: { select: { name: true } },
         slots: { orderBy: { createdAt: "asc" }, include: { timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } } } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
         workTemplate: { select: { id: true, name: true } },

@@ -6,7 +6,7 @@
  *     前端只做同 batchId 内存聚合，未授权成员的日程根本不会出现在响应里；
  *  2. 提交逐条走 POST /org/schedule/:id/request，后端每条独立校验授权/归档/状态/时段占用；
  *  3. 进度分母 = 授权条数（不泄露同批次未授权成员的存在）。 */
-import { computed, onMounted, ref } from "vue";
+import { computed, onActivated, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
@@ -19,7 +19,9 @@ const onBack = useSafeBack("/schedule");
 
 const route = useRoute();
 const ctx = useOrgCtx();
-const batchId = route.params.batchId as string;
+// 响应式批次 id：TabLayout keep-alive 复用实例时，从组页 A 返回再进组页 B 需要重新按新批次加载
+const batchId = computed(() => route.params.batchId as string);
+let loadedBatch = "";
 
 const loading = ref(true);
 const error = ref("");
@@ -73,8 +75,9 @@ async function load() {
       all.push(...d.list);
       total = d.total;
     }
-    rows.value = all.filter((s) => s.batchId === batchId);
+    rows.value = all.filter((s) => s.batchId === batchId.value);
     if (!rows.value.length) error.value = "该日程不存在，或你已没有它的代打卡授权";
+    else loadedBatch = batchId.value;
   } catch (e) {
     error.value = e instanceof Error ? e.message : "加载失败";
   } finally {
@@ -82,6 +85,10 @@ async function load() {
   }
 }
 onMounted(load);
+// keep-alive 复用：切回/再进不同批次时重拉（同批次且已有数据则不重复请求）
+onActivated(() => {
+  if (loadedBatch !== batchId.value || !rows.value.length) load();
+});
 
 /** ---------- 勾选（批量） ---------- */
 const checked = ref<string[]>([]);

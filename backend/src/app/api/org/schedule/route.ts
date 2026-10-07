@@ -34,7 +34,8 @@ export async function GET(req: Request) {
       // proxy=1 → 代打卡授权的日程；否则 = 我的日程（归档代打卡人：授权失效，代打卡视图返回空列表）
       ...(proxyOnly
         ? mine.active
-          ? { proxySubmitters: { some: { orgMemberId: mine.id } } }
+          ? // 只列“代别人的打卡”；授权名单误含自己时（如批量建授权把目标成员也选上），不把“自己代自己”的日程混入
+            { proxySubmitters: { some: { orgMemberId: mine.id } }, orgMemberId: { not: mine.id } }
           : { id: "__none__" }
         : { orgMemberId: mine.id }),
       active: true,
