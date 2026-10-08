@@ -350,3 +350,85 @@ export async function notifyAlert(orgId: string | null, content: string, publish
   const text = `${content}\n\n发布人：${publisherName}`;
   return enqueueNotify({ kind: "notice", userIds, subject, text, html: mailHtml(subject, text), orgId });
 }
+
+/* ---------------- 考勤（打卡/审核）通知 ---------------- */
+
+/** 组织内持有指定权限键的启用成员绑定的用户 id（成员级权限，如 org.attendance.review） */
+async function orgMemberUserIdsWithPerm(orgId: string, permKey: string): Promise<string[]> {
+  const members = await prisma.orgMember.findMany({
+    where: { orgId, active: true, userId: { not: null } },
+    select: { userId: true, permissions: true },
+  });
+  const ids = new Set<string>();
+  for (const m of members) {
+    try {
+      const perms = m.permissions ? (JSON.parse(m.permissions) as string[]) : [];
+      if (perms.includes(permKey) && m.userId) ids.add(m.userId);
+    } catch {
+      /* 权限串损坏则忽略 */
+    }
+  }
+  return [...ids];
+}
+
+/** 考勤审核人用户集合：日程审核 ∪ 考勤审核（组织用户 + 成员级权限）+ 组织 owner */
+export async function attendanceReviewerUserIds(orgId: string): Promise<string[]> {
+  const [scheduleOrg, attendOrg, scheduleMem, attendMem] = await Promise.all([
+    orgUserIdsWithPerm(orgId, "org.schedule.review"),
+    orgUserIdsWithPerm(orgId, "org.attendance.review"),
+    orgMemberUserIdsWithPerm(orgId, "org.schedule.review"),
+    orgMemberUserIdsWithPerm(orgId, "org.attendance.review"),
+  ]);
+  return [...new Set([...scheduleOrg, ...attendOrg, ...scheduleMem, ...attendMem])];
+}
+
+/** 打卡提交通知 → 有日程/考勤审核权限的管理者 */
+export async function notifyAttendanceClock(
+  orgId: string,
+  evt: {
+    memberName: string;
+    action: "in" | "out";
+    date: string;
+    slotName: string | null;
+    proxy: boolean;
+    operatorName: string;
+    retro: boolean;
+  }
+) {
+  const userIds = await attendanceReviewerUserIds(orgId);
+  if (!userIds.length) return { queued: 0, skipped: 0 };
+  const act = evt.action === "in" ? "上班" : "下班";
+  const src = evt.proxy ? `代打卡（操作人：${evt.operatorName}）` : "本人打卡";
+  const subject = `【考勤打卡】${evt.memberName} ${evt.date} ${act}打卡`;
+  const text = `收到一条${evt.retro ? "补登" : ""}打卡记录：\n成员：${evt.memberName}\n日期：${evt.date}${evt.slotName ? `（${evt.slotName}）` : ""}\n动作：${act}打卡\n方式：${src}\n请前往移动端「考勤」页审核。`;
+  return enqueueNotify({ kind: "review", subtype: "pending", userIds, subject, text, html: mailHtml(subject, text), orgId });
+}
+
+/** 考勤审核结果通知 → 打卡人绑定账号（含发分/归档变动说明） */
+export async function notifyAttendanceReview(
+  userId: string | null | undefined,
+  evt: {
+    memberName: string;
+    date: string;
+    slotName: string | null;
+    result: "done" | "questioned";
+    content: string | null;
+    issuedPoint: number | null;
+    archivedPoint: number | null;
+    operatorName: string;
+  }
+) {
+  if (!userId) return { queued: 0, skipped: 0 };
+  const act = evt.result === "done" ? "完成" : "有疑问";
+  const subject = `【考勤审核】${evt.date} 打卡已审核：${act}`;
+  const lines = [
+    `${evt.memberName} 您好：`,
+    `您 ${evt.date}${evt.slotName ? `（${evt.slotName}）` : ""} 的考勤记录已被审核为「${act}」。`,
+    evt.issuedPoint != null ? `本次发放积分：${evt.issuedPoint > 0 ? "+" : ""}${evt.issuedPoint} 分。` : "本次未发放积分。",
+    evt.archivedPoint != null ? `上次发放的 ${evt.archivedPoint} 分流水已归档（复审调整），余额已同步。` : "",
+    evt.content ? `审核意见：${evt.content}` : "",
+    `审核人：${evt.operatorName}`,
+  ];
+  const text = lines.filter(Boolean).join("\n");
+  return enqueueNotify({ kind: "review", subtype: "result", userIds: [userId], subject, text, html: mailHtml(subject, text) });
+}

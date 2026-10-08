@@ -5,6 +5,7 @@ import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { reviewAttendance } from "@/lib/attendance";
+import { notifyAttendanceReview } from "@/lib/notify";
 
 const reviewSchema = z.object({
   orgId: z.string().min(1),
@@ -18,6 +19,8 @@ const reviewSchema = z.object({
   point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 审核意见 */
   content: z.string().trim().max(500).optional(),
+  /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录） */
+  target: z.enum(["in", "out"]).optional(),
 });
 
 /**
@@ -35,7 +38,7 @@ export async function POST(req: Request) {
     const parsed = reviewSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, recordId, targetType, pointTemplateId, point, content } = parsed.data;
+    const { orgId, recordId, targetType, pointTemplateId, point, content, target } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.attendance.review");
     if (!wr.ok) return fail(wr.error, wr.status);
 
@@ -54,7 +57,28 @@ export async function POST(req: Request) {
       pointTemplateId,
       point,
       content,
+      target: target ?? null,
     });
+
+    // 通知打卡人绑定账号（审核结果 + 发分/归档变动；无邮箱/未绑定则跳过）
+    const targetRecord = await prisma.attendanceRecord.findUnique({
+      where: { id: recordId },
+      select: {
+        date: true, slotName: true, orgMember: { select: { name: true, userId: true } },
+      },
+    });
+    if (targetRecord) {
+      notifyAttendanceReview(targetRecord.orgMember.userId, {
+        memberName: targetRecord.orgMember.name,
+        date: targetRecord.date,
+        slotName: targetRecord.slotName,
+        result: targetType,
+        content: content ?? null,
+        issuedPoint: result.issuedPoint,
+        archivedPoint: result.archivedPoint,
+        operatorName: auth.user.name,
+      }).catch(() => {});
+    }
 
     await recordAudit({
       ...userOperator(auth.user),

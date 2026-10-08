@@ -3,8 +3,9 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
-import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY } from "@/lib/attendance";
+import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY, localDateAndMinute } from "@/lib/attendance";
 import { memberPermsAllow } from "@/lib/permissions";
+import { notifyAttendanceClock } from "@/lib/notify";
 import { saveUpload, getMaxAttachmentSize, getMaxAttachmentsPerLog, assertOrgQuota, deleteStoredFile } from "@/lib/storage";
 
 const clockSchema = z.object({
@@ -154,6 +155,7 @@ export async function POST(req: Request) {
     const target = isProxy
       ? await prisma.orgMember.findUnique({ where: { id: finalTargetId }, select: { name: true } })
       : null;
+    const memberName = target?.name ?? self.name;
 
     await recordAudit({
       ...userOperator(auth.user),
@@ -172,6 +174,22 @@ export async function POST(req: Request) {
         ...(stagingIds.length && { attachments: stagingIds.length + pendingFiles.length }),
       }),
     });
+
+    // 通知有日程/考勤审核权限的管理者（队列异步，失败不阻断打卡）
+    const { tz } = await getAttendanceContext(orgId);
+    const todayStr = localDateAndMinute(new Date(), tz).date;
+    const slotName = record.slotKey !== FIXED_SLOT_KEY
+      ? (await prisma.timeSlot.findUnique({ where: { id: record.slotKey }, select: { name: true } }))?.name ?? null
+      : null;
+    notifyAttendanceClock(orgId, {
+      memberName,
+      action,
+      date: record.date,
+      slotName,
+      proxy: isProxy,
+      operatorName: auth.user.name,
+      retro: record.date < todayStr,
+    }).catch(() => {});
 
     return ok({ ...record, proxy: isProxy, targetName: target?.name ?? null });
   } catch (e) {

@@ -1017,6 +1017,8 @@ model AttendanceRecord {
   status       String    @default("normal")
   /// 审核状态：pending 待审核 / done 完成 / questioned 有疑问
   reviewStatus String    @default("pending") @map("review_status")
+  /// 审核针对的打卡：in 上班 / out 下班（空 = 整条记录）
+  reviewTarget String?   @map("review_target")
   /// 审核意见
   reviewNote   String?   @map("review_note")
   /// 审核人成员（空 = 未审核）

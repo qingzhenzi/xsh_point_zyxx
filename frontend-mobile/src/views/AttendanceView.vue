@@ -123,20 +123,70 @@ const clockFiles = ref<{ file?: File; status?: string; message?: string }[]>([])
 /** 已上传的暂存附件：item -> staging id（选中即传，提交时引用） */
 const uploadedIds = new Map<object, string>();
 const upLimits = { maxSizeMb: 5, maxCount: 5 };
-/** 可补登日期（今天起往前 retroDays 天；仅代打卡显示） */
-const clockDates = computed(() => {
-  const n = setting.value?.retroDays ?? 1;
-  const out: string[] = [];
-  for (let i = 0; i <= n; i++) {
-    const d = new Date(today.value + "T00:00:00Z");
-    d.setUTCDate(d.getUTCDate() - i);
-    out.push(d.toISOString().slice(0, 10));
-  }
-  return out;
+/** 可补登日期下限（今天起往前 retroDays 天；仅代打卡显示） */
+const clockRetroMin = computed(() => {
+  const n = setting.value?.retroDays ?? 0;
+  const d = new Date(today.value + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
 });
 const clockActionText = computed(() => (clockAction.value === "in" ? "上班打卡" : "下班打卡"));
 const clockTitle = computed(() => (clockTarget.value ? `为 ${clockTarget.value.name}打卡` : clockActionText.value));
 const clockDateReadonly = computed(() => !clockTarget.value); // 本人打卡仅今天；代打卡可选补登日
+
+/* ---------- 日期选择（代打卡补登 / 批量 / 全员记录按天按周，共用 van-calendar） ---------- */
+const showCal = ref(false);
+usePopupBack(showCal);
+const calMode = ref<"clock" | "batch" | "allDay" | "allWeek">("clock");
+const calMin = ref(Date.now());
+const calMax = ref(Date.now());
+/** 打开时默认选中：打卡弹窗=已选补登日，批量=已选日期，全员=已选日期/周内任一天 */
+const calDefault = computed(() => {
+  const ds = calMode.value === "clock" ? clockDate.value : calMode.value === "batch" ? batchDate.value : allDate.value || today.value;
+  return ds ? new Date(ds + "T00:00:00").getTime() : undefined;
+});
+const CAL_TITLE: Record<typeof calMode.value, string> = { clock: "选择补登日期", batch: "选择打卡日期", allDay: "选择日期", allWeek: "选择周（任选一天）" };
+function fmtLocal(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function openCalendar(mode: typeof calMode.value) {
+  calMode.value = mode;
+  const now = new Date();
+  if (mode === "clock" || mode === "batch") {
+    const retro = setting.value?.retroDays ?? 0;
+    calMin.value = new Date(now.getFullYear(), now.getMonth(), now.getDate() - retro).getTime();
+    calMax.value = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  } else {
+    calMin.value = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365).getTime();
+    calMax.value = now.getTime();
+  }
+  showCal.value = true;
+}
+/** 日期所在周（周一~周日） */
+function weekRange(dateStr: string): [string, string] {
+  const d = new Date(dateStr + "T00:00:00");
+  const dow = (d.getDay() + 6) % 7;
+  const mon = new Date(d);
+  mon.setDate(d.getDate() - dow);
+  const sun = new Date(mon);
+  sun.setDate(mon.getDate() + 6);
+  return [fmtLocal(mon), fmtLocal(sun)];
+}
+function onCalConfirm(d: Date) {
+  const ds = fmtLocal(d);
+  if (calMode.value === "clock") clockDate.value = ds;
+  else if (calMode.value === "batch") batchDate.value = ds;
+  else if (calMode.value === "allDay") {
+    allDate.value = ds;
+    loadAllRecords();
+  } else if (calMode.value === "allWeek") {
+    allMode.value = "week";
+    const [s, e] = weekRange(ds);
+    allWeek.value = [s, e];
+    loadAllRecords();
+  }
+  showCal.value = false;
+}
 
 function openClock(opts: { target: { id: string; name: string } | null; action: "in" | "out"; slot?: AttendanceSlot | null; date?: string }) {
   clockTarget.value = opts.target;
@@ -256,7 +306,7 @@ async function submitClock() {
   }
 }
 
-/* ---------- 代打卡（成员选择） ---------- */
+/* ---------- 代打卡（成员选择 + 批量） ---------- */
 const showProxy = ref(false);
 usePopupBack(showProxy);
 const proxyRecords = ref<AttendanceRecord[]>([]);
@@ -268,6 +318,7 @@ function memberTodayStatus(memberId: string): AttendanceRecord | undefined {
 async function openProxy() {
   showProxy.value = true;
   proxyLoading.value = true;
+  batchSelected.value = [];
   try {
     const data = await attendanceApi.records(ctx.orgId!, { date: today.value });
     proxyRecords.value = data.records;
@@ -279,10 +330,86 @@ async function openProxy() {
     proxyLoading.value = false;
   }
 }
-/** 选定成员 → 打卡弹窗（默认上班） */
+/** 选定成员 → 打卡弹窗（默认上班；单选可带附件） */
 function pickMember(m: { id: string; name: string }) {
   showProxy.value = false;
   openClock({ target: m, action: "in", slot: slots.value[0] ?? null, date: today.value });
+}
+
+/* ---------- 批量代打卡 ---------- */
+const showBatch = ref(false);
+usePopupBack(showBatch);
+const batchSelected = ref<string[]>([]);
+const batchAction = ref<"in" | "out">("in");
+const batchSlotId = ref("");
+const batchDate = ref("");
+const batchNote = ref("");
+const batchSaving = ref(false);
+const batchAll = computed(
+  () => proxyMembers.value.length > 0 && batchSelected.value.length === proxyMembers.value.length
+);
+function toggleBatchAll() {
+  batchSelected.value = batchAll.value ? [] : proxyMembers.value.map((m) => m.id);
+}
+function toggleBatchMember(id: string) {
+  const i = batchSelected.value.indexOf(id);
+  if (i >= 0) batchSelected.value.splice(i, 1);
+  else batchSelected.value.push(id);
+}
+const batchSlot = computed(() => slots.value.find((s) => s.id === batchSlotId.value) ?? null);
+const batchDateText = computed(() =>
+  batchDate.value === today.value ? `今天（${dateLabel(batchDate.value)}）` : dateLabel(batchDate.value)
+);
+function openBatch() {
+  if (!batchSelected.value.length) return showToast("先勾选要打卡的成员");
+  batchAction.value = "in";
+  batchSlotId.value = slots.value[0]?.id ?? "";
+  batchDate.value = today.value;
+  batchNote.value = "";
+  showProxy.value = false;
+  showBatch.value = true;
+}
+async function submitBatch() {
+  if (!ctx.orgId || batchSaving.value) return;
+  const note = batchNote.value.trim();
+  if (setting.value?.requireNote && !note) return showToast("请填写打卡原因");
+  const parts = [`为 ${batchSelected.value.length} 名成员${batchAction.value === "in" ? "上班" : "下班"}打卡`, batchDateText.value];
+  if (batchDate.value !== today.value) parts.push("补登");
+  if (isSlotMode.value && batchSlot.value) parts.push(batchSlot.value.name);
+  try {
+    await showConfirmDialog({ title: "确认批量打卡", message: parts.filter(Boolean).join(" · ") });
+  } catch {
+    return;
+  }
+  batchSaving.value = true;
+  try {
+    const r = await attendanceApi.clockBatch({
+      orgId: ctx.orgId,
+      memberIds: [...batchSelected.value],
+      action: batchAction.value,
+      date: batchDate.value !== today.value ? batchDate.value : undefined,
+      timeSlotId: isSlotMode.value ? batchSlotId.value || undefined : undefined,
+      note: note || undefined,
+    });
+    const failed = r.results.filter((x) => !x.ok);
+    if (!failed.length) {
+      showToast({ type: "success", message: `已为 ${r.created} 名成员打卡` });
+      showBatch.value = false;
+    } else {
+      showToast({ type: "fail", message: `成功 ${r.created} 人，失败 ${failed.length} 人：${failed[0].error ?? ""}` });
+      batchSelected.value = failed.map((x) => x.memberId); // 保留失败的，可改后重试
+    }
+    loadAll();
+    // 刷新代打卡列表状态
+    attendanceApi
+      .records(ctx.orgId, { date: today.value })
+      .then((d) => (proxyRecords.value = d.records))
+      .catch(() => {});
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "批量打卡失败");
+  } finally {
+    batchSaving.value = false;
+  }
 }
 
 /* ---------- 审核弹窗 ---------- */
@@ -290,15 +417,23 @@ const showReview = ref(false);
 usePopupBack(showReview);
 const reviewRecord = ref<AttendanceRecord | null>(null);
 const reviewTargetType = ref<"done" | "questioned">("done");
+/** 审核针对的打卡：in 上班 / out 下班 */
+const reviewTarget = ref<"in" | "out">("in");
 const reviewTemplateId = ref("");
 const reviewPoint = ref<number | null>(null);
 const reviewContent = ref("");
 const reviewSaving = ref(false);
 const templates = ref<{ id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[]>([]);
 const showTplPicker = ref(false);
-const tplColumns = computed(() =>
-  templates.value.map((t) => ({ text: `${t.name}（${t.point}分${t.minPoint != null || t.maxPoint != null ? "可调" : ""}）`, value: t.id }))
-);
+/** 模板列：加分在前扣分在后，前缀标注方便找扣分模板 */
+const tplColumns = computed(() => {
+  const isDeduct = (t: { point: number; maxPoint: number | null }) => t.maxPoint != null ? t.maxPoint < 0 : t.point < 0;
+  const mk = (t: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }) => ({
+    text: `${isDeduct(t) ? "【扣分】" : "【加分】"}${t.name}（${t.point}分${t.minPoint != null || t.maxPoint != null ? "可调" : ""}）`,
+    value: t.id,
+  });
+  return [...templates.value.filter((t) => !isDeduct(t)).map(mk), ...templates.value.filter(isDeduct).map(mk)];
+});
 const currentTemplate = computed(() => templates.value.find((t) => t.id === reviewTemplateId.value) ?? null);
 /** 范围分模板（min/max 任一非空）允许覆盖分值；固定分模板按模板分 */
 const allowOverride = computed(() => {
@@ -321,6 +456,7 @@ async function openReview(r: AttendanceRecord) {
   if (!r.id) return;
   reviewRecord.value = r;
   reviewTargetType.value = "done";
+  reviewTarget.value = "in";
   reviewContent.value = "";
   reviewPoint.value = null;
   reviewTemplateId.value = "";
@@ -356,6 +492,7 @@ async function submitReview() {
       orgId: ctx.orgId,
       recordId: r.id,
       targetType: reviewTargetType.value,
+      target: reviewTarget.value,
       ...(reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
       ...(reviewPoint.value != null && { point: reviewPoint.value }),
       ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
@@ -489,6 +626,21 @@ const allRecords = ref<AttendanceRecord[]>([]);
 const allLoading = ref(false);
 const allDate = ref("");
 const allReview = ref("all");
+/** 记录范围模式：按天 / 按周（周一~周日） */
+const allMode = ref<"day" | "week">("day");
+const allWeek = ref<[string, string]>(["", ""]);
+const allWeekLabel = computed(() =>
+  allWeek.value[0] ? `${dateLabel(allWeek.value[0])} ~ ${dateLabel(allWeek.value[1])}` : "选周"
+);
+function setAllMode(m: "day" | "week") {
+  if (allMode.value === m) return;
+  allMode.value = m;
+  if (m === "week") {
+    const [s, e] = weekRange(allDate.value || today.value);
+    allWeek.value = [s, e];
+  }
+  loadAllRecords();
+}
 const REVIEW_FILTERS = [
   { v: "all", t: "全部" },
   { v: "pending", t: "待审核" },
@@ -504,10 +656,11 @@ async function openAll() {
 async function loadAllRecords() {
   allLoading.value = true;
   try {
-    const data = await attendanceApi.records(ctx.orgId!, {
-      date: allDate.value,
-      ...(allReview.value !== "all" ? { reviewStatus: allReview.value } : {}),
-    });
+    const base = { orgId: ctx.orgId!, ...(allReview.value !== "all" ? { reviewStatus: allReview.value } : {}) };
+    const data =
+      allMode.value === "week"
+        ? await attendanceApi.records(base.orgId, { ...base, start: allWeek.value[0], end: allWeek.value[1] })
+        : await attendanceApi.records(base.orgId, { ...base, date: allDate.value });
     allRecords.value = data.records;
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
@@ -679,16 +832,14 @@ watch(
               <van-radio name="out">下班打卡</van-radio>
             </van-radio-group>
           </van-cell>
-          <!-- 代打卡：可补登日期 -->
-          <van-cell v-if="!clockDateReadonly" title="归属日期">
-            <template #label>
-              <div class="day-chips">
-                <span v-for="d in clockDates" :key="d" class="chip" :class="{ on: clockDate === d }" @click="clockDate = d">
-                  {{ d === today ? "今天" : dateLabel(d) }}
-                </span>
-              </div>
-            </template>
-          </van-cell>
+          <!-- 代打卡：可补登日期（日历选择） -->
+          <van-cell
+            v-if="!clockDateReadonly"
+            is-link
+            title="归属日期"
+            :value="clockDate === today ? `今天 ${dateLabel(clockDate)}` : `${dateLabel(clockDate)}（补登）`"
+            @click="openCalendar('clock')"
+          />
           <!-- 时段模式：本人从时段行进入已锁定；代打卡可选时段 -->
           <van-cell v-if="isSlotMode && clockSlot" :title="clockAction === 'in' ? '上班时段' : '下班时段'" :value="`${clockSlot.name} ${clockSlot.startTime ?? ''}~${clockSlot.endTime ?? ''}`" />
           <van-cell v-if="isSlotMode && clockTarget && slots.length" title="选择时段">
@@ -731,12 +882,26 @@ watch(
       </div>
     </van-popup>
 
-    <!-- 代打卡成员列表 -->
-    <van-popup :show="showProxy" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showProxy = false)">
+    <!-- 代打卡成员列表（单选代打 / 勾选批量） -->
+    <van-popup :show="showProxy" position="bottom" round :style="{ height: '76vh' }" @update:show="(v: boolean) => !v && (showProxy = false)">
       <div class="popup-title">为组员打卡（{{ dateLabel(today) }}）</div>
       <div class="popup-body">
+        <div class="batch-bar">
+          <span class="batch-check" @click="toggleBatchAll">
+            <van-icon :name="batchAll ? 'checked' : 'circle'" :class="{ on: batchAll }" />
+            全选
+          </span>
+          <span class="batch-count">已选 {{ batchSelected.length }} 人</span>
+          <van-button size="small" round type="primary" :disabled="!batchSelected.length" @click="openBatch">
+            批量打卡
+          </van-button>
+        </div>
+        <div class="batch-tip">点成员单独打卡（可附照片）；勾选后批量打卡（填统一原因）</div>
         <div class="pt-list">
           <div v-for="m in proxyMembers" :key="m.id" class="pt-row" @click="pickMember(m)">
+            <span class="batch-check row" @click.stop="toggleBatchMember(m.id)">
+              <van-icon :name="batchSelected.includes(m.id) ? 'checked' : 'circle'" :class="{ on: batchSelected.includes(m.id) }" />
+            </span>
             <span class="pt-name">{{ m.name }}</span>
             <span v-if="!m.userId" class="pt-unbound">未绑定账号</span>
             <template v-else>
@@ -751,6 +916,54 @@ watch(
         </div>
       </div>
     </van-popup>
+
+    <!-- 批量代打卡弹窗 -->
+    <van-popup :show="showBatch" position="bottom" round :style="{ height: '76vh' }" @update:show="(v: boolean) => !v && (showBatch = false)">
+      <div class="popup-title">批量打卡（已选 {{ batchSelected.length }} 人）</div>
+      <div class="popup-body">
+        <van-cell-group inset>
+          <van-cell title="打卡动作">
+            <van-radio-group v-model="batchAction" direction="horizontal">
+              <van-radio name="in">上班打卡</van-radio>
+              <van-radio name="out">下班打卡</van-radio>
+            </van-radio-group>
+          </van-cell>
+          <van-cell is-link title="打卡日期" :value="batchDate === today ? `今天 ${batchDateText}` : batchDateText" @click="openCalendar('batch')" />
+          <van-cell v-if="isSlotMode && slots.length" title="打卡时段">
+            <template #label>
+              <div class="day-chips">
+                <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: batchSlotId === s.id }" @click="batchSlotId = s.id">{{ s.name }}</span>
+              </div>
+            </template>
+          </van-cell>
+          <van-field
+            v-model="batchNote"
+            :label="setting?.requireNote ? '打卡原因' : '原因（选填）'"
+            type="textarea"
+            rows="2"
+            autosize
+            maxlength="200"
+            show-word-limit
+            placeholder="应用于所有勾选成员，如：集体活动统一代打"
+          />
+        </van-cell-group>
+        <div class="batch-tip" style="margin-top: 10px">批量打卡不携带附件；需附照片请用单个成员打卡</div>
+        <div style="height: 16px" />
+        <van-button round block type="primary" :loading="batchSaving" @click="submitBatch">确认批量打卡</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 日期选择（补登/批量/全员记录） -->
+    <van-calendar
+      :show="showCal"
+      :title="CAL_TITLE[calMode]"
+      :min-date="calMin"
+      :max-date="calMax"
+      :default-date="calDefault"
+      color="#1989fa"
+      @confirm="onCalConfirm"
+      @update:show="(v: boolean) => !v && (showCal = false)"
+    />
 
     <!-- 审核弹窗 -->
     <van-popup :show="showReview" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showReview = false)">
@@ -768,6 +981,14 @@ watch(
               <van-radio-group v-model="reviewTargetType" direction="horizontal">
                 <van-radio name="done">完成</van-radio>
                 <van-radio name="questioned">有疑问</van-radio>
+              </van-radio-group>
+            </template>
+          </van-cell>
+          <van-cell title="针对哪次打卡">
+            <template #label>
+              <van-radio-group v-model="reviewTarget" direction="horizontal">
+                <van-radio name="in">上班打卡</van-radio>
+                <van-radio name="out">下班打卡</van-radio>
               </van-radio-group>
             </template>
           </van-cell>
@@ -804,6 +1025,7 @@ watch(
           <van-tag v-if="eventsRecord.reviewStatus" :type="(REVIEW_TAG[eventsRecord.reviewStatus] as 'success')" plain>
             {{ REVIEW_TEXT[eventsRecord.reviewStatus] }}
           </van-tag>
+          <van-tag v-if="eventsRecord.reviewTarget" type="warning" plain>针对{{ eventsRecord.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
         </div>
         <div v-if="eventsLoading" class="no-records">加载中…</div>
         <div v-else-if="!events.length" class="no-records">暂无事件</div>
@@ -907,19 +1129,25 @@ watch(
       <div class="popup-title">全员考勤</div>
       <div class="popup-body">
         <div class="pt-dates">
-          <span class="chip" :class="{ on: allDate === today }" @click="() => { allDate = today; loadAllRecords(); }">今天</span>
-          <input v-model="allDate" type="date" class="time-input" @change="loadAllRecords" />
+          <span class="chip" :class="{ on: allMode === 'day' }" @click="setAllMode('day')">按天</span>
+          <span class="chip" :class="{ on: allMode === 'week' }" @click="setAllMode('week')">按周</span>
+          <span class="chip on" @click="openCalendar(allMode === 'week' ? 'allWeek' : 'allDay')">
+            {{ allMode === 'week' ? allWeekLabel : (allDate ? dateLabel(allDate) : '选日期') }}
+            <van-icon name="arrow-down" style="margin-left: 4px" />
+          </span>
+          <span v-if="allMode === 'day'" class="chip" :class="{ on: allDate === today }" @click="() => { allDate = today; loadAllRecords(); }">今天</span>
         </div>
         <div class="pt-dates">
           <span v-for="f in REVIEW_FILTERS" :key="f.v" class="chip" :class="{ on: allReview === f.v }" @click="() => { allReview = f.v; loadAllRecords(); }">{{ f.t }}</span>
         </div>
         <div v-if="allLoading" class="no-records">加载中…</div>
         <template v-else>
-          <div v-if="!allRecords.length" class="no-records">当日暂无记录</div>
+          <div v-if="!allRecords.length" class="no-records">{{ allMode === 'week' ? '本周暂无记录' : '当日暂无记录' }}</div>
           <div v-for="r in allRecords" :key="r.id" class="rec-row" @click="openEvents(r)">
             <div class="rec-main">
               <div class="rec-date">
                 {{ r.orgMember?.name ?? "?" }}
+                <span v-if="allMode === 'week'" class="rec-slot">{{ dateLabel(r.date) }}</span>
                 <span v-if="r.slotName" class="rec-slot">{{ r.slotName }}</span>
               </div>
               <div class="rec-times">
@@ -931,6 +1159,7 @@ watch(
             <div class="rec-right" @click.stop>
               <van-tag :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
               <van-tag v-if="r.reviewStatus" :type="(REVIEW_TAG[r.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[r.reviewStatus] }}</van-tag>
+              <van-tag v-if="r.reviewTarget" type="warning" plain>针对{{ r.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
               <span v-if="canReview && r.reviewStatus === 'pending'" class="rec-review" @click="openReview(r)">审核</span>
               <span v-if="r.clockInBy && r.clockInBy.id !== r.orgMemberId" class="rec-proxy">{{ r.clockInBy.name }}代</span>
             </div>
@@ -1001,6 +1230,14 @@ watch(
 .chip { padding: 5px 12px; border-radius: 999px; background: #f2f3f5; color: #646566; font-size: 12px; cursor: pointer; }
 .chip.on { background: #1989fa; color: #fff; }
 .pt-list { padding: 0 8px; }
+/* 批量打卡选择条 */
+.batch-bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px 2px; }
+.batch-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #323233; cursor: pointer; }
+.batch-check .van-icon { font-size: 18px; color: #c8c9cc; }
+.batch-check .van-icon.on { color: #1989fa; }
+.batch-check.row { flex: none; }
+.batch-count { flex: 1; font-size: 13px; color: #969799; }
+.batch-tip { padding: 6px 14px 0; font-size: 12px; color: #969799; }
 .pt-row { display: flex; align-items: center; gap: 10px; padding: 13px 12px; border-bottom: 1px solid #f7f8fa; cursor: pointer; }
 .pt-row:active { background: #f7f8fa; }
 .pt-name { flex: 1; font-size: 14px; }

@@ -17,6 +17,9 @@ export async function ok<T>(data: T, status = 200) {
       "content-type": "application/json; charset=utf-8",
       // 跨域部署时允许前端读取 ETag（同源无影响）
       "access-control-expose-headers": "etag",
+      // 强制浏览器每次回源校验（ETag 未变则 304）：
+      // 无此头时浏览器会对带 ETag 的 GET 做启发式缓存，XHR 手动刷新拿到旧响应体（公示页“刷新不新鲜”问题）
+      "cache-control": "no-cache",
     },
   });
   try {
@@ -24,7 +27,7 @@ export async function ok<T>(data: T, status = 200) {
     const inm = (await headers()).get("if-none-match");
     if (inm && inm === etag) {
       noteRequest(304);
-      return new NextResponse(null, { status: 304, headers: { etag } });
+      return new NextResponse(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
     }
     res.headers.set("etag", etag);
   } catch {

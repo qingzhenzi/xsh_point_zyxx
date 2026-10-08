@@ -328,7 +328,9 @@ export async function reviewAttendance(args: {
   pointTemplateId?: string;
   point?: number;
   content?: string | null;
-}): Promise<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string }> {
+  /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录） */
+  target?: "in" | "out" | null;
+}): Promise<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string; archivedPoint: number | null }> {
   const record = await prisma.attendanceRecord.findUnique({
     where: { id: args.recordId },
     include: { orgMember: { select: { id: true, name: true, active: true } } },
@@ -342,9 +344,14 @@ export async function reviewAttendance(args: {
   }
 
   const slotLabel = record.slotName ? `（时段：${record.slotName}）` : "";
+  // 归档旧流水 + 发分 + 通知写库多步操作，默认 5s 交互事务在慢库/并发下会超时
   const result = await prisma.$transaction(async (tx) => {
     let issuedPoint: number | null = null;
     let pointLogId: string | null = null;
+
+    // 复审：归档上次发分流水（原因=复审：新意见），余额随后由发分/重算覆盖
+    const archivedOld = await archivePreviousPointLog(tx, record, args.content?.trim() || null, args.targetType);
+
     if (args.pointTemplateId) {
       const issued = await issueTemplatePoints(tx, {
         orgId: record.orgId,
@@ -359,12 +366,13 @@ export async function reviewAttendance(args: {
       issuedPoint = issued.point;
       pointLogId = issued.logId;
     }
+    const targetLabel = args.target ? `【针对${args.target === "in" ? "上班" : "下班"}打卡】` : "";
     const event = await tx.attendanceEvent.create({
       data: {
         orgId: record.orgId,
         recordId: record.id,
         type: args.targetType === "done" ? "review_done" : "review_questioned",
-        content: args.content?.trim() || null,
+        content: [targetLabel, args.content?.trim() || null].filter(Boolean).join("") || null,
         issuedPoint,
         pointLogId,
         operatorUserId: args.operatorUserId,
@@ -377,6 +385,7 @@ export async function reviewAttendance(args: {
       where: { id: record.id },
       data: {
         reviewStatus: args.targetType,
+        reviewTarget: args.target ?? null,
         reviewNote: args.content?.trim() || null,
         reviewedByMemberId: args.operatorMemberId,
         reviewedByName: args.operatorName,
@@ -385,9 +394,34 @@ export async function reviewAttendance(args: {
       },
       select: { id: true, reviewStatus: true },
     });
-    return { issuedPoint, pointLogId, eventId: event.id, reviewStatus: updated.reviewStatus };
+    return { issuedPoint, pointLogId, eventId: event.id, reviewStatus: updated.reviewStatus, archivedOld };
+  }, { timeout: 15000 });
+  return { recordId: record.id, reviewStatus: result.reviewStatus, issuedPoint: result.issuedPoint, eventId: result.eventId, archivedPoint: result.archivedOld };
+}
+
+/**
+ * 复审时归档上次发分流水：active=false + 原因「复审：…」，并按 SUM(active) 重算余额。
+ * 归档后若本次不发分（疑问且未选模板），余额重算在此完成；若随后发分，issueTemplatePoints 会再重算一次（结果一致）。
+ */
+async function archivePreviousPointLog(
+  tx: Prisma.TransactionClient,
+  record: { id: string; orgId: string; orgMemberId: string; pointLogId: string | null },
+  content: string | null,
+  targetType: "done" | "questioned"
+): Promise<number | null> {
+  if (!record.pointLogId) return null;
+  const oldLog = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true } });
+  if (!oldLog?.active) return null;
+  const reason = `复审：${content || (targetType === "done" ? "重新审核，调整发放积分" : "标记疑问，撤回发放积分")}`;
+  await tx.pointLog.update({ where: { id: oldLog.id }, data: { active: false, archiveReason: reason.slice(0, 100) } });
+  const sum = await tx.pointLog.aggregate({ _sum: { point: true }, where: { orgMemberId: record.orgMemberId, active: true } });
+  const balance = sum._sum.point ?? 0;
+  await tx.point.upsert({
+    where: { orgMemberId: record.orgMemberId },
+    create: { orgId: record.orgId, orgMemberId: record.orgMemberId, point: balance },
+    update: { point: balance },
   });
-  return { recordId: record.id, reviewStatus: result.reviewStatus, issuedPoint: result.issuedPoint, eventId: result.eventId };
+  return oldLog.point;
 }
 
 /** 记录关联查询（列表与详情共用）：含成员/操作人/时段/审核流水 */
@@ -420,7 +454,7 @@ export async function listAttendanceRecords(args: {
       ...(args.orgMemberIds?.length ? { orgMemberId: { in: args.orgMemberIds } } : {}),
       ...(args.reviewStatus && args.reviewStatus !== "all" ? { reviewStatus: args.reviewStatus } : {}),
     },
-    orderBy: [{ date: "desc" }, { createdAt: "asc" }],
+    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
     include: recordInclude,
   });
   const slots = setting ? await getAttendanceSlots(args.orgId, setting) : [];

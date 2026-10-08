@@ -1921,6 +1921,8 @@ export interface AttendanceRecord {
   status: string;
   /** 审核状态：pending 待审核 / done 完成 / questioned 有疑问 */
   reviewStatus?: string;
+  /** 审核针对的打卡：in 上班 / out 下班（空 = 整条记录） */
+  reviewTarget?: string | null;
   reviewNote?: string | null;
   reviewedByMemberId?: string | null;
   reviewedByName?: string | null;
@@ -2048,7 +2050,21 @@ export const attendanceApi = {
       slots: AttendanceSlot[];
       pointTemplates: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[];
     }>({ method: "GET", url: "/org/attendance/records", params: { orgId, ...params } }),
-  /** 审核（需 org.attendance.review）：done 完成必选模板发分；questioned 疑问可选模板发分；可重复审核覆盖 */
+  /** 批量代打卡（需成员级 member.attendance.proxy）：逐人独立落库，返回逐人结果 */
+  clockBatch: (data: {
+    orgId: string;
+    memberIds: string[];
+    action: "in" | "out";
+    date?: string;
+    timeSlotId?: string;
+    note?: string;
+  }) =>
+    request<{
+      created: number;
+      total: number;
+      results: { memberId: string; name: string; ok: boolean; status?: string; error?: string }[];
+    }>({ method: "POST", url: "/org/attendance/clock/batch", data }),
+  /** 审核（需 org.attendance.review）：done 完成必选模板发分；questioned 疑问可选模板发分；可重复审核覆盖（旧发分自动归档） */
   review: (data: {
     orgId: string;
     recordId: string;
@@ -2056,8 +2072,9 @@ export const attendanceApi = {
     pointTemplateId?: string;
     point?: number;
     content?: string;
+    target?: "in" | "out";
   }) =>
-    request<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string }>({
+    request<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string; archivedPoint: number | null }>({
       method: "POST",
       url: "/org/attendance/review",
       data,
