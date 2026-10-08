@@ -1,16 +1,26 @@
 <script setup lang="ts">
 /**
  * 上班打卡（移动端）
- * - 今日状态卡：上下班大按钮打卡、迟到/早退标记、代打卡留痕
- * - 本月记录：按日倒序，缺卡灰点（过往工作日无记录）
- * - 代打卡（成员级 member.attendance.proxy）：为组员打卡/补登，组员没手机时使用
- * - 考勤管理（org.attendance.manage）：配置上下班时间/工作日/阈值 + 全员记录
+ * - 双模式：固定班次（workdays/workStart/workEnd）或时间段（按组织 TimeSlot 逐段打卡）
+ * - 打卡弹窗：原因（按配置必填）+ 附件（先传后提）+ 代打卡补登日期
+ * - 审核流（org.attendance.review）：标记完成（必选积分模板发分）/ 有疑问（可选模板发分），可重复审核
+ * - 事件流：打卡/补登/审核全动作留痕（含附件），随时查看
+ * - 考勤管理（org.attendance.manage）：模式/班次/时段/阈值配置 + 全员记录（审核过滤）
  */
 import { computed, onMounted, ref, watch } from "vue";
 import { showConfirmDialog, showToast } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
-import { attendanceApi, type AttendanceRecord, type AttendanceSetting } from "@/api";
+import {
+  attendanceApi,
+  systemApi,
+  uploadAttachment,
+  deleteStagingAttachment,
+  type AttendanceRecord,
+  type AttendanceSetting,
+  type AttendanceSlot,
+  type AttendanceEvent,
+} from "@/api";
 
 const onBack = useSafeBack("/home");
 const ctx = useOrgCtx();
@@ -18,12 +28,16 @@ const ctx = useOrgCtx();
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 const STATUS_TEXT: Record<string, string> = { normal: "正常", late: "迟到", early: "早退", late_early: "迟到+早退" };
 const STATUS_TAG: Record<string, string> = { normal: "success", late: "warning", early: "warning", late_early: "danger", absent: "default" };
+const REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "有疑问" };
+const REVIEW_TAG: Record<string, string> = { pending: "warning", done: "success", questioned: "danger" };
+const EVENT_TEXT: Record<string, string> = { clock_in: "上班打卡", clock_out: "下班打卡", review_done: "审核完成", review_questioned: "审核疑问" };
 
 const setting = ref<AttendanceSetting | null>(null);
 const today = ref("");
-const todayRecord = ref<AttendanceRecord | null>(null);
+const todayRecords = ref<AttendanceRecord[]>([]);
 const month = ref("");
 const records = ref<AttendanceRecord[]>([]);
+const slots = ref<AttendanceSlot[]>([]);
 const loading = ref(false);
 const clocking = ref(false);
 const loadError = ref(false);
@@ -32,7 +46,13 @@ const loadError = ref(false);
 const canManage = computed(() => ctx.perm("org.attendance.manage"));
 /** 是否可代打卡 */
 const canProxy = computed(() => ctx.perm("member.attendance.proxy"));
+/** 是否可审核 */
+const canReview = computed(() => ctx.attendReview);
 const enabled = computed(() => !!setting.value?.enabled);
+const isSlotMode = computed(() => !!setting.value?.useTimeSlots);
+
+/** 今日固定班次记录（时段模式无 "-" 记录） */
+const todayFixed = computed(() => todayRecords.value.find((r) => r.slotKey === "-") ?? null);
 
 function hm(v: string | null | undefined): string {
   if (!v) return "—";
@@ -50,6 +70,10 @@ function isWorkday(date: string): boolean {
   const csv = (setting.value.workdays || "1,2,3,4,5").split(",").map((s) => s.trim());
   return csv.includes(String(new Date(date + "T00:00:00Z").getUTCDay()));
 }
+/** 某时段今日记录 */
+function slotToday(slotId: string): AttendanceRecord | null {
+  return todayRecords.value.find((r) => r.slotKey === slotId) ?? null;
+}
 
 /* ---------- 数据加载 ---------- */
 let loadSeq = 0;
@@ -59,16 +83,16 @@ async function loadAll() {
   const seq = ++loadSeq;
   loading.value = true;
   try {
-    // 配置（orgctx 已缓存则复用，避免重复请求）
     if (!ctx.attendLoaded) await ctx.loadAttendance();
     if (seq !== loadSeq) return;
     setting.value = ctx.attendSetting;
     const data = await attendanceApi.me(orgId, month.value || undefined);
     if (seq !== loadSeq) return;
     today.value = data.today;
-    todayRecord.value = data.todayRecord;
+    todayRecords.value = data.todayRecords ?? [];
     month.value = data.month;
     records.value = data.records;
+    slots.value = data.slots ?? [];
     loadError.value = false;
   } catch (e) {
     if (seq === loadSeq) {
@@ -86,42 +110,21 @@ function switchMonth(delta: number) {
   loadAll();
 }
 
-/* ---------- 打卡 ---------- */
-async function doClock(action: "in" | "out") {
-  if (clocking.value || !ctx.orgId) return;
-  const label = action === "in" ? "上班打卡" : "下班打卡";
-  const cfg = setting.value;
-  const timeHint = cfg ? (action === "in" ? `上班时间 ${cfg.workStart}` : `下班时间 ${cfg.workEnd}`) : "";
-  try {
-    await showConfirmDialog({ title: label, message: `确认${label}？${timeHint}` });
-  } catch {
-    return;
-  }
-  clocking.value = true;
-  try {
-    const r = await attendanceApi.clock({ orgId: ctx.orgId, action });
-    todayRecord.value = { ...todayRecord.value, ...r, orgMemberId: r.orgMemberId };
-    const statusText = STATUS_TEXT[r.status] ?? "";
-    showToast({ type: "success", message: `${label}成功${statusText ? `（${statusText}）` : ""}` });
-    loadAll(); // 刷新月列表
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "打卡失败");
-  } finally {
-    clocking.value = false;
-  }
-}
-
-/* ---------- 代打卡 ---------- */
-const showProxy = ref(false);
-usePopupBack(showProxy);
-const proxyRecords = ref<AttendanceRecord[]>([]);
-const proxyMembers = ref<{ id: string; name: string; userId: string | null }[]>([]);
-const proxyLoading = ref(false);
-const proxyDate = ref("");
-const proxyNote = ref("");
-const proxyTarget = ref<{ id: string; name: string } | null>(null);
-/** 可补登日期（今天起往前 retroDays 天） */
-const proxyDates = computed(() => {
+/* ---------- 打卡弹窗（本人 / 代打卡共用） ---------- */
+const showClock = ref(false);
+usePopupBack(showClock);
+/** 打卡目标：null = 本人 */
+const clockTarget = ref<{ id: string; name: string } | null>(null);
+const clockAction = ref<"in" | "out">("in");
+const clockSlot = ref<AttendanceSlot | null>(null);
+const clockDate = ref("");
+const clockNote = ref("");
+const clockFiles = ref<{ file?: File; status?: string; message?: string }[]>([]);
+/** 已上传的暂存附件：item -> staging id（选中即传，提交时引用） */
+const uploadedIds = new Map<object, string>();
+const upLimits = { maxSizeMb: 5, maxCount: 5 };
+/** 可补登日期（今天起往前 retroDays 天；仅代打卡显示） */
+const clockDates = computed(() => {
   const n = setting.value?.retroDays ?? 1;
   const out: string[] = [];
   for (let i = 0; i <= n; i++) {
@@ -131,113 +134,347 @@ const proxyDates = computed(() => {
   }
   return out;
 });
-/** 成员行显示的今日状态 */
+const clockActionText = computed(() => (clockAction.value === "in" ? "上班打卡" : "下班打卡"));
+const clockTitle = computed(() => (clockTarget.value ? `为 ${clockTarget.value.name}打卡` : clockActionText.value));
+const clockDateReadonly = computed(() => !clockTarget.value); // 本人打卡仅今天；代打卡可选补登日
+
+function openClock(opts: { target: { id: string; name: string } | null; action: "in" | "out"; slot?: AttendanceSlot | null; date?: string }) {
+  clockTarget.value = opts.target;
+  clockAction.value = opts.action;
+  clockSlot.value = opts.slot ?? null;
+  clockDate.value = opts.date || today.value;
+  clockNote.value = "";
+  clockFiles.value = [];
+  uploadedIds.clear();
+  showClock.value = true;
+}
+/** 今日大按钮入口（固定模式） */
+function clickClock(action: "in" | "out") {
+  const rec = todayFixed.value;
+  if (action === "in" && rec?.clockInAt) return;
+  if (action === "out" && (!rec?.clockInAt || rec?.clockOutAt)) return;
+  openClock({ target: null, action, date: today.value });
+}
+/** 时段模式：某时段某动作 */
+function clickSlotClock(slot: AttendanceSlot, action: "in" | "out") {
+  const rec = slotToday(slot.id);
+  if (action === "in" && rec?.clockInAt) return;
+  if (action === "out" && (!rec?.clockInAt || rec?.clockOutAt)) return;
+  openClock({ target: null, action, slot, date: today.value });
+}
+
+/* 附件：SHA-256 秒传 + 选中即传 */
+async function fileHash(f: File): Promise<string | null> {
+  try {
+    const buf = await f.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
+async function uploadItem(it: { file?: File }, f: File) {
+  const box = it as { status?: string; message?: string };
+  const kb = (n: number) => (n / 1024).toFixed(n < 1024 * 1024 ? 0 : 1);
+  box.status = "uploading";
+  box.message = "准备上传…";
+  try {
+    const hash = await fileHash(f);
+    const r = await uploadAttachment(ctx.orgId!, f, (loaded, total) => {
+      box.message = `${kb(loaded)}KB / ${kb(total)}KB`;
+    }, hash ?? undefined);
+    uploadedIds.set(it, r.id);
+    box.status = "done";
+    box.message = "";
+  } catch (e) {
+    box.status = "failed";
+    box.message = "重试";
+    showToast(e instanceof Error ? e.message : "附件上传失败");
+  }
+}
+async function afterRead(items: { file?: File } | { file?: File }[]) {
+  const arr = Array.isArray(items) ? items : [items];
+  for (const it of arr) {
+    const f = it.file;
+    if (!f || !ctx.orgId) continue;
+    await uploadItem(it, f);
+  }
+}
+function onClickPreview(item: { file?: File; status?: string }) {
+  if (item.status === "failed" && item.file) uploadItem(item, item.file);
+}
+function onItemDelete(item: { file?: File }) {
+  const id = uploadedIds.get(item);
+  if (id) {
+    uploadedIds.delete(item);
+    deleteStagingAttachment(id).catch(() => {});
+  }
+}
+function onOversize() {
+  showToast(`单个附件不能超过 ${upLimits.maxSizeMb}MB`);
+}
+
+/** 提交打卡（本人/代打卡共用；附件先传后提 attachmentIds） */
+async function submitClock() {
+  if (!ctx.orgId || clocking.value) return;
+  const note = clockNote.value.trim();
+  if (setting.value?.requireNote && !note) return showToast("请填写打卡原因");
+  if (clockFiles.value.some((f) => f.status === "uploading")) return showToast("附件上传中，请稍候");
+  if (clockFiles.value.some((f) => f.status === "failed")) return showToast("有附件上传失败，请删除或重试");
+  const isProxy = !!clockTarget.value;
+  const isRetro = clockDate.value !== today.value;
+  if (isProxy && isRetro && clockAction.value === "out" && !isSlotMode.value) {
+    return showToast("过去日期请先补登上班打卡");
+  }
+  const parts = [`${clockTarget.value ? `为 ${clockTarget.value.name}` : ""}${clockActionText.value}`];
+  if (isRetro) parts.push(`补登 ${dateLabel(clockDate.value)}`);
+  try {
+    await showConfirmDialog({ title: "确认打卡", message: parts.filter(Boolean).join(" · ") });
+  } catch {
+    return;
+  }
+  clocking.value = true;
+  try {
+    const payload = {
+      orgId: ctx.orgId,
+      action: clockAction.value,
+      date: isRetro ? clockDate.value : undefined,
+      timeSlotId: isSlotMode.value ? clockSlot.value?.id || undefined : undefined,
+      note: note || undefined,
+      attachmentIds: [...uploadedIds.values()],
+    };
+    const r = isProxy
+      ? await attendanceApi.clockFor({ ...payload, orgMemberId: clockTarget.value!.id })
+      : await attendanceApi.clock(payload);
+    showToast({ type: "success", message: `打卡成功${STATUS_TEXT[r.status] ? `（${STATUS_TEXT[r.status]}）` : ""}` });
+    showClock.value = false;
+    loadAll();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "打卡失败");
+  } finally {
+    clocking.value = false;
+  }
+}
+
+/* ---------- 代打卡（成员选择） ---------- */
+const showProxy = ref(false);
+usePopupBack(showProxy);
+const proxyRecords = ref<AttendanceRecord[]>([]);
+const proxyMembers = ref<{ id: string; name: string; userId: string | null }[]>([]);
+const proxyLoading = ref(false);
 function memberTodayStatus(memberId: string): AttendanceRecord | undefined {
   return proxyRecords.value.find((r) => r.orgMemberId === memberId);
 }
 async function openProxy() {
   showProxy.value = true;
-  proxyTarget.value = null;
-  proxyNote.value = "";
-  proxyDate.value = today.value;
   proxyLoading.value = true;
   try {
     const data = await attendanceApi.records(ctx.orgId!, { date: today.value });
     proxyRecords.value = data.records;
     proxyMembers.value = data.members;
+    slots.value = data.slots ?? slots.value;
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载成员失败");
   } finally {
     proxyLoading.value = false;
   }
 }
+/** 选定成员 → 打卡弹窗（默认上班） */
 function pickMember(m: { id: string; name: string }) {
-  proxyTarget.value = { id: m.id, name: m.name };
-  proxyNote.value = "";
-  proxyDate.value = today.value;
+  showProxy.value = false;
+  openClock({ target: m, action: "in", slot: slots.value[0] ?? null, date: today.value });
 }
-async function doProxyClock(action: "in" | "out") {
-  if (!proxyTarget.value || !ctx.orgId || clocking.value) return;
-  const label = action === "in" ? "上班打卡" : "下班打卡";
-  if (proxyDate.value !== today.value && action === "out") return showToast("过去日期仅支持补登上班打卡");
+
+/* ---------- 审核弹窗 ---------- */
+const showReview = ref(false);
+usePopupBack(showReview);
+const reviewRecord = ref<AttendanceRecord | null>(null);
+const reviewTargetType = ref<"done" | "questioned">("done");
+const reviewTemplateId = ref("");
+const reviewPoint = ref<number | null>(null);
+const reviewContent = ref("");
+const reviewSaving = ref(false);
+const templates = ref<{ id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[]>([]);
+const showTplPicker = ref(false);
+const tplColumns = computed(() =>
+  templates.value.map((t) => ({ text: `${t.name}（${t.point}分${t.minPoint != null || t.maxPoint != null ? "可调" : ""}）`, value: t.id }))
+);
+const currentTemplate = computed(() => templates.value.find((t) => t.id === reviewTemplateId.value) ?? null);
+/** 范围分模板（min/max 任一非空）允许覆盖分值；固定分模板按模板分 */
+const allowOverride = computed(() => {
+  const t = currentTemplate.value;
+  return !!t && (t.minPoint != null || t.maxPoint != null);
+});
+const tplPickerIndex = computed(() => Math.max(0, tplColumns.value.findIndex((c) => c.value === reviewTemplateId.value)));
+
+async function ensureTemplates() {
+  if (templates.value.length || !ctx.orgId) return;
+  try {
+    const data = await attendanceApi.records(ctx.orgId, { date: today.value });
+    templates.value = data.pointTemplates ?? [];
+  } catch {
+    /* 无权限或失败：审核时提示 */
+  }
+}
+async function openReview(r: AttendanceRecord) {
+  if (!canReview.value) return;
+  if (!r.id) return;
+  reviewRecord.value = r;
+  reviewTargetType.value = "done";
+  reviewContent.value = "";
+  reviewPoint.value = null;
+  reviewTemplateId.value = "";
+  showReview.value = true;
+  await ensureTemplates();
+  if (templates.value.length) {
+    reviewTemplateId.value = templates.value[0].id;
+    reviewPoint.value = null;
+  }
+}
+function onTplConfirm({ selectedOptions }: { selectedOptions: { value: string | number }[] }) {
+  reviewTemplateId.value = String(selectedOptions[0]?.value ?? "");
+  reviewPoint.value = null;
+  showTplPicker.value = false;
+}
+async function submitReview() {
+  const r = reviewRecord.value;
+  if (!r?.id || !ctx.orgId || reviewSaving.value) return;
+  if (reviewTargetType.value === "done" && !reviewTemplateId.value) return showToast("标记完成需选择积分模板");
+  const t = currentTemplate.value;
+  const pointText = reviewTemplateId.value ? `（${t?.name ?? ""}${reviewPoint.value != null ? ` ${reviewPoint.value}分` : ""}）` : "（不发分）";
   try {
     await showConfirmDialog({
-      title: `为 ${proxyTarget.value.name}${label}`,
-      message: proxyDate.value === today.value ? `确认代打卡？` : `补登 ${proxyDate.value} 的上班打卡`,
+      title: "确认审核",
+      message: `标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}\n${t && allowOverride.value && reviewPoint.value == null ? "分值按模板默认" : ""}`,
     });
   } catch {
     return;
   }
-  clocking.value = true;
+  reviewSaving.value = true;
   try {
-    await attendanceApi.clockFor({
+    await attendanceApi.review({
       orgId: ctx.orgId,
-      orgMemberId: proxyTarget.value.id,
-      action,
-      date: proxyDate.value === today.value ? undefined : proxyDate.value,
-      note: proxyNote.value.trim() || undefined,
+      recordId: r.id,
+      targetType: reviewTargetType.value,
+      ...(reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
+      ...(reviewPoint.value != null && { point: reviewPoint.value }),
+      ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
     });
-    showToast({ type: "success", message: `已为 ${proxyTarget.value.name}${label}` });
-    proxyTarget.value = null;
-    proxyNote.value = "";
-    openProxy(); // 刷新成员状态
+    showToast({ type: "success", message: "审核已提交" });
+    showReview.value = false;
     loadAll();
+    if (showAll.value) loadAllRecords();
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "代打卡失败");
+    showToast(e instanceof Error ? e.message : "审核失败");
   } finally {
-    clocking.value = false;
+    reviewSaving.value = false;
   }
 }
 
-/* ---------- 考勤管理（配置 + 全员记录） ---------- */
+/* ---------- 事件流弹窗 ---------- */
+const showEvents = ref(false);
+usePopupBack(showEvents);
+const eventsRecord = ref<AttendanceRecord | null>(null);
+const events = ref<AttendanceEvent[]>([]);
+const eventsLoading = ref(false);
+async function openEvents(r: AttendanceRecord) {
+  if (!r.id) return;
+  eventsRecord.value = r;
+  showEvents.value = true;
+  eventsLoading.value = true;
+  events.value = [];
+  try {
+    const data = await attendanceApi.events(ctx.orgId!, r.id);
+    events.value = data.events;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载事件失败");
+  } finally {
+    eventsLoading.value = false;
+  }
+}
+function eventTime(v: string): string {
+  const d = new Date(v);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${hm(v)}`;
+}
+
+/* ---------- 配置弹窗 ---------- */
 const showCfg = ref(false);
 usePopupBack(showCfg);
 const cfgForm = ref({
   enabled: false,
+  useTimeSlots: false,
   workdays: [1, 2, 3, 4, 5] as number[],
   workStart: "08:00",
   workEnd: "17:00",
   lateAfterMin: 10,
   earlyLeaveMin: 10,
   retroDays: 1,
+  slotIds: [] as string[],
+  requireNote: true,
 });
 const cfgSaving = ref(false);
 const DAY_CHIPS = [
   { v: 1, t: "一" }, { v: 2, t: "二" }, { v: 3, t: "三" }, { v: 4, t: "四" },
   { v: 5, t: "五" }, { v: 6, t: "六" }, { v: 0, t: "日" },
 ];
-function openCfg() {
+/** 配置用的时段（打开时若未加载，从全员记录接口补拉——管理者必有权） */
+async function ensureCfgSlots() {
+  if (slots.value.length || !ctx.orgId) return;
+  try {
+    const data = await attendanceApi.records(ctx.orgId, { date: today.value });
+    slots.value = data.slots ?? [];
+  } catch {
+    /* 时段列表拉取失败不阻断配置 */
+  }
+}
+async function openCfg() {
   const s = setting.value;
   cfgForm.value = {
     enabled: !!s?.enabled,
+    useTimeSlots: !!s?.useTimeSlots,
     workdays: s ? (s.workdays || "1,2,3,4,5").split(",").map(Number).filter((n) => n >= 0 && n <= 6) : [1, 2, 3, 4, 5],
     workStart: s?.workStart ?? "08:00",
     workEnd: s?.workEnd ?? "17:00",
     lateAfterMin: s?.lateAfterMin ?? 10,
     earlyLeaveMin: s?.earlyLeaveMin ?? 10,
     retroDays: s?.retroDays ?? 1,
+    slotIds: s?.slotIds ? (JSON.parse(s.slotIds) as string[]) : [],
+    requireNote: s?.requireNote ?? true,
   };
   showCfg.value = true;
+  await ensureCfgSlots();
+}
+function toggleSlot(id: string) {
+  const i = cfgForm.value.slotIds.indexOf(id);
+  if (i >= 0) cfgForm.value.slotIds.splice(i, 1);
+  else cfgForm.value.slotIds.push(id);
 }
 async function saveCfg() {
-  if (!cfgForm.value.workdays.length) return showToast("至少选择一个工作日");
-  if (cfgForm.value.workStart >= cfgForm.value.workEnd) return showToast("下班时间需晚于上班时间");
+  if (cfgForm.value.enabled && !cfgForm.value.useTimeSlots && !cfgForm.value.workdays.length) return showToast("至少选择一个工作日");
+  if (cfgForm.value.enabled && cfgForm.value.useTimeSlots && slots.value.length) {
+    // 全选语义：不选 = 全部时段
+  }
+  if (!cfgForm.value.useTimeSlots && cfgForm.value.workStart >= cfgForm.value.workEnd) return showToast("下班时间需晚于上班时间");
   cfgSaving.value = true;
   try {
     const s = await attendanceApi.saveSetting({
       orgId: ctx.orgId!,
       enabled: cfgForm.value.enabled,
+      useTimeSlots: cfgForm.value.useTimeSlots,
       workdays: [...cfgForm.value.workdays].sort().join(","),
       workStart: cfgForm.value.workStart,
       workEnd: cfgForm.value.workEnd,
       lateAfterMin: cfgForm.value.lateAfterMin,
       earlyLeaveMin: cfgForm.value.earlyLeaveMin,
       retroDays: cfgForm.value.retroDays,
+      slotIds: cfgForm.value.slotIds,
+      requireNote: cfgForm.value.requireNote,
     });
     setting.value = s;
     ctx.attendSetting = s;
     showToast({ type: "success", message: "配置已保存" });
     showCfg.value = false;
+    loadAll();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "保存失败");
   } finally {
@@ -245,21 +482,32 @@ async function saveCfg() {
   }
 }
 
-/* ---------- 全员记录（管理） ---------- */
+/* ---------- 全员记录弹窗（含审核过滤） ---------- */
 const showAll = ref(false);
 usePopupBack(showAll);
 const allRecords = ref<AttendanceRecord[]>([]);
 const allLoading = ref(false);
 const allDate = ref("");
+const allReview = ref("all");
+const REVIEW_FILTERS = [
+  { v: "all", t: "全部" },
+  { v: "pending", t: "待审核" },
+  { v: "done", t: "完成" },
+  { v: "questioned", t: "有疑问" },
+];
 async function openAll() {
   allDate.value = allDate.value || today.value;
   showAll.value = true;
   await loadAllRecords();
+  await ensureTemplates();
 }
 async function loadAllRecords() {
   allLoading.value = true;
   try {
-    const data = await attendanceApi.records(ctx.orgId!, { date: allDate.value });
+    const data = await attendanceApi.records(ctx.orgId!, {
+      date: allDate.value,
+      ...(allReview.value !== "all" ? { reviewStatus: allReview.value } : {}),
+    });
     allRecords.value = data.records;
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
@@ -274,6 +522,7 @@ watch(
   () => {
     month.value = "";
     setting.value = null;
+    templates.value = [];
     loadAll();
   }
 );
@@ -294,35 +543,35 @@ watch(
       </van-empty>
 
       <template v-else-if="setting">
-        <!-- 今日状态卡 -->
-        <div class="today-card">
+        <!-- 固定班次：今日状态卡 -->
+        <div v-if="!isSlotMode" class="today-card">
           <div class="today-head">
             <span class="today-date">{{ dateLabel(today) }}</span>
             <van-tag v-if="!isWorkday(today)" plain type="warning">非工作日</van-tag>
-            <van-tag v-else-if="todayRecord?.status" :type="(STATUS_TAG[todayRecord.status] as 'success')" plain>
-              {{ STATUS_TEXT[todayRecord.status] }}
+            <van-tag v-else-if="todayFixed?.status" :type="(STATUS_TAG[todayFixed.status] as 'success')" plain>
+              {{ STATUS_TEXT[todayFixed.status] }}
             </van-tag>
           </div>
           <div class="clock-show">
             <div class="clock-item">
               <span class="clock-label">上班</span>
-              <span class="clock-time" :class="{ done: !!todayRecord?.clockInAt }">{{ hm(todayRecord?.clockInAt) }}</span>
+              <span class="clock-time" :class="{ done: !!todayFixed?.clockInAt }">{{ hm(todayFixed?.clockInAt) }}</span>
             </div>
             <div class="clock-divider" />
             <div class="clock-item">
               <span class="clock-label">下班</span>
-              <span class="clock-time" :class="{ done: !!todayRecord?.clockOutAt }">{{ hm(todayRecord?.clockOutAt) }}</span>
+              <span class="clock-time" :class="{ done: !!todayFixed?.clockOutAt }">{{ hm(todayFixed?.clockOutAt) }}</span>
             </div>
           </div>
-          <div v-if="todayRecord?.clockInBy && todayRecord.clockInBy.id !== todayRecord.orgMemberId" class="proxy-note">
-            上班由 {{ todayRecord.clockInBy.name }} 代打卡
+          <div v-if="todayFixed?.clockInBy && todayFixed.clockInBy.id !== todayFixed.orgMemberId" class="proxy-note">
+            上班由 {{ todayFixed.clockInBy.name }} 代打卡
           </div>
           <div class="clock-actions">
-            <van-button round block type="primary" :loading="clocking" :disabled="!!todayRecord?.clockInAt || !isWorkday(today)" @click="doClock('in')">
-              {{ todayRecord?.clockInAt ? "已打上班卡" : "上班打卡" }}
+            <van-button round block type="primary" :loading="clocking" :disabled="!!todayFixed?.clockInAt || !isWorkday(today)" @click="clickClock('in')">
+              {{ todayFixed?.clockInAt ? "已打上班卡" : "上班打卡" }}
             </van-button>
-            <van-button round block plain type="success" :loading="clocking" :disabled="!todayRecord?.clockInAt || !!todayRecord?.clockOutAt || !isWorkday(today)" @click="doClock('out')">
-              {{ todayRecord?.clockOutAt ? "已打下班卡" : "下班打卡" }}
+            <van-button round block plain type="success" :loading="clocking" :disabled="!todayFixed?.clockInAt || !!todayFixed?.clockOutAt || !isWorkday(today)" @click="clickClock('out')">
+              {{ todayFixed?.clockOutAt ? "已打下班卡" : "下班打卡" }}
             </van-button>
           </div>
           <div class="cfg-hint">
@@ -331,7 +580,37 @@ watch(
           </div>
         </div>
 
-        <!-- 代打卡 -->
+        <!-- 时段模式：每时段一行 -->
+        <div v-else class="slot-panel">
+          <div class="slot-panel-head">
+            <span class="today-date">{{ dateLabel(today) }}</span>
+            <span class="slot-hint">按时间段打卡</span>
+          </div>
+          <div v-if="!slots.length" class="no-records">组织暂无启用中的时间段，请联系管理员在日程设置中添加</div>
+          <div v-for="s in slots" :key="s.id" class="slot-row">
+            <div class="slot-info">
+              <b>{{ s.name }}</b>
+              <span class="slot-time">{{ s.startTime ?? "--:--" }} ~ {{ s.endTime ?? "--:--" }}</span>
+            </div>
+            <div class="slot-state">
+              <i :class="{ on: slotToday(s.id)?.clockInAt }">上</i>
+              <i :class="{ on: slotToday(s.id)?.clockOutAt }">下</i>
+              <van-tag v-if="slotToday(s.id)?.status" :type="(STATUS_TAG[slotToday(s.id)!.status] as 'success')" plain>
+                {{ STATUS_TEXT[slotToday(s.id)!.status] }}
+              </van-tag>
+            </div>
+            <div class="slot-actions">
+              <van-button size="small" round type="primary" :disabled="!!slotToday(s.id)?.clockInAt" @click="clickSlotClock(s, 'in')">
+                {{ slotToday(s.id)?.clockInAt ? hm(slotToday(s.id)!.clockInAt) : "上班" }}
+              </van-button>
+              <van-button size="small" round plain type="success" :disabled="!slotToday(s.id)?.clockInAt || !!slotToday(s.id)?.clockOutAt" @click="clickSlotClock(s, 'out')">
+                {{ slotToday(s.id)?.clockOutAt ? hm(slotToday(s.id)!.clockOutAt) : "下班" }}
+              </van-button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 代打卡入口 -->
         <div v-if="canProxy" class="proxy-entry" @click="openProxy">
           <van-icon name="friends-o" class="proxy-icon" />
           <div class="proxy-text">
@@ -341,105 +620,281 @@ watch(
           <van-icon name="arrow" class="proxy-arrow" />
         </div>
 
+        <!-- 全员记录入口（管理） -->
+        <div v-if="canManage || canReview" class="proxy-entry" @click="openAll">
+          <van-icon name="apps-o" class="proxy-icon" style="color: #07c160" />
+          <div class="proxy-text">
+            <b>全员考勤</b>
+            <span>{{ canReview ? "审核待处理记录，按模板发分" : "查看全员打卡与审核状态" }}</span>
+          </div>
+          <van-icon name="arrow" class="proxy-arrow" />
+        </div>
+
         <!-- 本月记录 -->
         <div class="sec-bar">
           <van-icon name="arrow-left" @click="switchMonth(-1)" />
           <span class="sec-month">{{ month }}</span>
           <van-icon name="arrow" @click="switchMonth(1)" />
-          <van-tag v-if="canManage" plain type="primary" class="all-tag" @click="openAll">全员记录</van-tag>
         </div>
         <div v-if="!records.length" class="no-records">本月暂无考勤记录</div>
-        <div v-for="r in records" :key="r.id ?? r.date" class="rec-row" :class="{ absent: r.absent }">
-          <div class="rec-date">{{ dateLabel(r.date) }}</div>
-          <div class="rec-times">
-            <span :class="{ dim: !r.clockInAt }">{{ hm(r.clockInAt) }}</span>
-            <span class="rec-sep">~</span>
-            <span :class="{ dim: !r.clockOutAt }">{{ r.absent ? "—" : hm(r.clockOutAt) }}</span>
+        <div v-for="r in records" :key="r.id ?? r.date" class="rec-row" :class="{ absent: r.absent }" @click="r.id && openEvents(r)">
+          <div class="rec-main">
+            <div class="rec-date">
+              {{ dateLabel(r.date) }}
+              <span v-if="r.slotName" class="rec-slot">{{ r.slotName }}</span>
+            </div>
+            <div class="rec-times">
+              <span :class="{ dim: !r.clockInAt }">{{ hm(r.clockInAt) }}</span>
+              <span class="rec-sep">~</span>
+              <span :class="{ dim: !r.clockOutAt }">{{ r.absent ? "—" : hm(r.clockOutAt) }}</span>
+            </div>
           </div>
-          <div class="rec-right">
+          <div class="rec-right" @click.stop>
             <van-tag v-if="r.absent" type="default" plain>缺卡</van-tag>
-            <van-tag v-else :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
+            <template v-else>
+              <van-tag :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
+              <van-tag v-if="r.reviewStatus && r.reviewStatus !== 'pending'" :type="(REVIEW_TAG[r.reviewStatus] as 'success')" plain>
+                {{ REVIEW_TEXT[r.reviewStatus] }}
+              </van-tag>
+              <span v-if="canReview && r.id && r.reviewStatus === 'pending'" class="rec-review" @click="openReview(r)">审核</span>
+              <span v-else-if="canReview && r.id" class="rec-review dim2" @click="openReview(r)">复审</span>
+            </template>
             <span v-if="r.clockInBy && r.clockInBy.id !== r.orgMemberId" class="rec-proxy">{{ r.clockInBy.name }}代</span>
           </div>
         </div>
         <div v-if="!records.length && loadError" class="no-records">加载失败，下拉重试</div>
+        <div class="rec-tip">点记录可查看打卡/审核流水</div>
       </template>
     </van-pull-refresh>
 
-    <!-- 代打卡弹层 -->
-    <van-popup :show="showProxy" position="bottom" round :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showProxy = false)">
-      <div class="popup-title">为组员打卡</div>
+    <!-- 打卡弹窗（本人/代打卡共用） -->
+    <van-popup :show="showClock" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showClock = false)">
+      <div class="popup-title">{{ clockTitle }}</div>
       <div class="popup-body">
-        <!-- 已选成员：操作区 -->
-        <template v-if="proxyTarget">
-          <div class="pt-head" @click="proxyTarget = null">
-            <van-icon name="arrow-left" />
-            <b>{{ proxyTarget.name }}</b>
-            <span class="pt-tip">返回列表</span>
-          </div>
-          <div class="pt-dates">
-            <span v-for="d in proxyDates" :key="d" class="chip" :class="{ on: proxyDate === d }" @click="proxyDate = d">
-              {{ d === today ? "今天" : dateLabel(d) }}
-            </span>
-          </div>
-          <van-field v-model="proxyNote" label="备注" placeholder="选填，如：忘带手机" maxlength="50" />
-          <div class="pt-actions">
-            <van-button round block type="primary" :loading="clocking" @click="doProxyClock('in')">上班打卡</van-button>
-            <van-button round block plain type="success" :loading="clocking" :disabled="proxyDate !== today" @click="doProxyClock('out')">下班打卡</van-button>
-          </div>
-        </template>
-        <!-- 成员列表 -->
-        <template v-else>
-          <div class="pt-list">
-            <div v-for="m in proxyMembers" :key="m.id" class="pt-row" @click="pickMember(m)">
-              <span class="pt-name">{{ m.name }}</span>
-              <span v-if="!m.userId" class="pt-unbound">未绑定账号</span>
-              <template v-else>
-                <span class="pt-state">
-                  <i :class="{ on: memberTodayStatus(m.id)?.clockInAt }">上</i>
-                  <i :class="{ on: memberTodayStatus(m.id)?.clockOutAt }">下</i>
+        <van-cell-group inset>
+          <!-- 打卡动作（本人从按钮进入已定位；代打卡可切换） -->
+          <van-cell title="打卡动作">
+            <van-radio-group v-model="clockAction" direction="horizontal">
+              <van-radio name="in">上班打卡</van-radio>
+              <van-radio name="out">下班打卡</van-radio>
+            </van-radio-group>
+          </van-cell>
+          <!-- 代打卡：可补登日期 -->
+          <van-cell v-if="!clockDateReadonly" title="归属日期">
+            <template #label>
+              <div class="day-chips">
+                <span v-for="d in clockDates" :key="d" class="chip" :class="{ on: clockDate === d }" @click="clockDate = d">
+                  {{ d === today ? "今天" : dateLabel(d) }}
                 </span>
-              </template>
-              <van-icon name="arrow" class="pt-arrow" />
-            </div>
-            <van-empty v-if="!proxyLoading && !proxyMembers.length" description="组织暂无成员" />
+              </div>
+            </template>
+          </van-cell>
+          <!-- 时段模式：本人从时段行进入已锁定；代打卡可选时段 -->
+          <van-cell v-if="isSlotMode && clockSlot" :title="clockAction === 'in' ? '上班时段' : '下班时段'" :value="`${clockSlot.name} ${clockSlot.startTime ?? ''}~${clockSlot.endTime ?? ''}`" />
+          <van-cell v-if="isSlotMode && clockTarget && slots.length" title="选择时段">
+            <template #label>
+              <div class="day-chips">
+                <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: clockSlot?.id === s.id }" @click="clockSlot = s">{{ s.name }}</span>
+              </div>
+            </template>
+          </van-cell>
+          <van-field
+            v-model="clockNote"
+            :label="setting?.requireNote ? '打卡原因' : '原因（选填）'"
+            type="textarea"
+            rows="2"
+            autosize
+            maxlength="200"
+            show-word-limit
+            placeholder="如：现场值班 / 忘带手机由组长代打"
+          />
+        </van-cell-group>
+        <div class="field-label">附件（选填，最多 {{ upLimits.maxCount }} 个，单个 ≤{{ upLimits.maxSizeMb }}MB）</div>
+        <div class="uploader-wrap">
+          <van-uploader
+            v-model="clockFiles"
+            :max-count="upLimits.maxCount"
+            :max-size="upLimits.maxSizeMb * 1024 * 1024"
+            accept=""
+            deletable
+            delete-icon="clear"
+            :after-read="afterRead"
+            @delete="onItemDelete"
+            @click-preview="onClickPreview"
+            @oversize="onOversize"
+          />
+        </div>
+        <div style="height: 16px" />
+        <van-button round block type="primary" :loading="clocking" @click="submitClock">
+          确认{{ clockAction === "in" ? "上班" : "下班" }}打卡
+        </van-button>
+      </div>
+    </van-popup>
+
+    <!-- 代打卡成员列表 -->
+    <van-popup :show="showProxy" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showProxy = false)">
+      <div class="popup-title">为组员打卡（{{ dateLabel(today) }}）</div>
+      <div class="popup-body">
+        <div class="pt-list">
+          <div v-for="m in proxyMembers" :key="m.id" class="pt-row" @click="pickMember(m)">
+            <span class="pt-name">{{ m.name }}</span>
+            <span v-if="!m.userId" class="pt-unbound">未绑定账号</span>
+            <template v-else>
+              <span class="pt-state">
+                <i :class="{ on: memberTodayStatus(m.id)?.clockInAt }">上</i>
+                <i :class="{ on: memberTodayStatus(m.id)?.clockOutAt }">下</i>
+              </span>
+            </template>
+            <van-icon name="arrow" class="pt-arrow" />
           </div>
-        </template>
+          <van-empty v-if="!proxyLoading && !proxyMembers.length" description="组织暂无成员" />
+        </div>
+      </div>
+    </van-popup>
+
+    <!-- 审核弹窗 -->
+    <van-popup :show="showReview" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showReview = false)">
+      <div class="popup-title">考勤审核</div>
+      <div class="popup-body" v-if="reviewRecord">
+        <div class="rv-target">
+          <b>{{ reviewRecord.orgMember?.name ?? "成员" }}</b>
+          <span>{{ dateLabel(reviewRecord.date) }}<template v-if="reviewRecord.slotName"> · {{ reviewRecord.slotName }}</template></span>
+          <span>{{ hm(reviewRecord.clockInAt) }} ~ {{ hm(reviewRecord.clockOutAt) }}</span>
+          <van-tag :type="(STATUS_TAG[reviewRecord.status] as 'success')" plain>{{ STATUS_TEXT[reviewRecord.status] ?? "—" }}</van-tag>
+        </div>
+        <van-cell-group inset>
+          <van-cell title="审核结论">
+            <template #label>
+              <van-radio-group v-model="reviewTargetType" direction="horizontal">
+                <van-radio name="done">完成</van-radio>
+                <van-radio name="questioned">有疑问</van-radio>
+              </van-radio-group>
+            </template>
+          </van-cell>
+          <van-cell
+            is-link
+            :title="reviewTargetType === 'done' ? '积分模板（必选）' : '积分模板（可选）'"
+            :value="currentTemplate ? `${currentTemplate.name}（${currentTemplate.point}分）` : (reviewTargetType === 'done' ? '请选择' : '不发分')"
+            @click="templates.length && (showTplPicker = true)"
+          />
+          <van-cell v-if="currentTemplate && allowOverride" center title="调整分值">
+            <template #label>范围 {{ currentTemplate.minPoint ?? "-∞" }} ~ {{ currentTemplate.maxPoint ?? "+∞" }}；留空按模板默认 {{ currentTemplate.point }} 分</template>
+            <van-stepper v-model="reviewPoint" :min="currentTemplate.minPoint ?? -999" :max="currentTemplate.maxPoint ?? 999" :default-value="currentTemplate.point" />
+          </van-cell>
+          <van-field v-model="reviewContent" label="审核意见" type="textarea" rows="2" autosize maxlength="200" placeholder="选填，将显示在记录与事件流" />
+        </van-cell-group>
+        <div style="height: 16px" />
+        <van-button round block type="primary" :loading="reviewSaving" @click="submitReview">提交审核</van-button>
+      </div>
+    </van-popup>
+    <!-- 模板选择器 -->
+    <van-popup :show="showTplPicker" position="bottom" round>
+      <van-picker :columns="tplColumns" :default-index="tplPickerIndex" @confirm="onTplConfirm" @cancel="showTplPicker = false" />
+    </van-popup>
+
+    <!-- 事件流弹窗 -->
+    <van-popup :show="showEvents" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showEvents = false)">
+      <div class="popup-title">考勤流水</div>
+      <div class="popup-body" v-if="eventsRecord">
+        <div class="rv-target">
+          <b>{{ eventsRecord.orgMember?.name ?? "成员" }}</b>
+          <span>{{ dateLabel(eventsRecord.date) }}<template v-if="eventsRecord.slotName"> · {{ eventsRecord.slotName }}</template></span>
+          <span>{{ hm(eventsRecord.clockInAt) }} ~ {{ hm(eventsRecord.clockOutAt) }}</span>
+          <van-tag :type="(STATUS_TAG[eventsRecord.status] as 'success')" plain>{{ STATUS_TEXT[eventsRecord.status] ?? "—" }}</van-tag>
+          <van-tag v-if="eventsRecord.reviewStatus" :type="(REVIEW_TAG[eventsRecord.reviewStatus] as 'success')" plain>
+            {{ REVIEW_TEXT[eventsRecord.reviewStatus] }}
+          </van-tag>
+        </div>
+        <div v-if="eventsLoading" class="no-records">加载中…</div>
+        <div v-else-if="!events.length" class="no-records">暂无事件</div>
+        <div v-else class="ev-list">
+          <div v-for="ev in events" :key="ev.id" class="ev-row">
+            <div class="ev-dot" :class="ev.type" />
+            <div class="ev-body">
+              <div class="ev-head">
+                <span class="ev-type" :class="ev.type">{{ EVENT_TEXT[ev.type] ?? ev.type }}</span>
+                <span v-if="ev.issuedPoint != null" class="ev-point">{{ ev.issuedPoint > 0 ? "+" : "" }}{{ ev.issuedPoint }} 分</span>
+                <span class="ev-time">{{ eventTime(ev.createdAt) }}</span>
+              </div>
+              <div v-if="ev.content" class="ev-content">{{ ev.content }}</div>
+              <div class="ev-meta">
+                {{ ev.operatorName ?? "系统" }}
+                <template v-if="ev.proxy"> · 代操作</template>
+                <template v-if="ev.attachments.length"> · {{ ev.attachments.length }} 个附件</template>
+              </div>
+              <div v-if="ev.attachments.length" class="ev-files">
+                <a v-for="a in ev.attachments" :key="a.id" class="ev-file" :href="attendanceApi.attachmentUrl(a.id)" target="_blank">
+                  <van-icon :name="a.mimeType.startsWith('image/') ? 'photo-o' : 'description-o'" />
+                  {{ a.fileName }}
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </van-popup>
 
     <!-- 配置弹层 -->
-    <van-popup :show="showCfg" position="bottom" round :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showCfg = false)">
+    <van-popup :show="showCfg" position="bottom" round :style="{ height: '80vh' }" @update:show="(v: boolean) => !v && (showCfg = false)">
       <div class="popup-title">考勤配置</div>
       <div class="popup-body">
         <van-cell-group inset>
           <van-cell center title="启用上班打卡">
             <template #right-icon><van-switch v-model="cfgForm.enabled" size="22" /></template>
           </van-cell>
-          <van-cell title="工作日">
+          <van-cell center title="打卡模式">
             <template #label>
-              <div class="day-chips">
-                <span v-for="d in DAY_CHIPS" :key="d.v" class="chip" :class="{ on: cfgForm.workdays.includes(d.v) }" @click="() => { const i = cfgForm.workdays.indexOf(d.v); i >= 0 ? cfgForm.workdays.splice(i, 1) : cfgForm.workdays.push(d.v); }">周{{ d.t }}</span>
-              </div>
+              <van-radio-group v-model="cfgForm.useTimeSlots" direction="horizontal">
+                <van-radio :name="false">固定班次</van-radio>
+                <van-radio :name="true">时间段打卡</van-radio>
+              </van-radio-group>
             </template>
           </van-cell>
-          <van-cell center title="上班时间">
-            <input v-model="cfgForm.workStart" type="time" class="time-input" />
-          </van-cell>
-          <van-cell center title="下班时间">
-            <input v-model="cfgForm.workEnd" type="time" class="time-input" />
-          </van-cell>
+          <!-- 固定班次字段 -->
+          <template v-if="!cfgForm.useTimeSlots">
+            <van-cell title="工作日">
+              <template #label>
+                <div class="day-chips">
+                  <span v-for="d in DAY_CHIPS" :key="d.v" class="chip" :class="{ on: cfgForm.workdays.includes(d.v) }" @click="() => { const i = cfgForm.workdays.indexOf(d.v); i >= 0 ? cfgForm.workdays.splice(i, 1) : cfgForm.workdays.push(d.v); }">周{{ d.t }}</span>
+                </div>
+              </template>
+            </van-cell>
+            <van-cell center title="上班时间">
+              <input v-model="cfgForm.workStart" type="time" class="time-input" />
+            </van-cell>
+            <van-cell center title="下班时间">
+              <input v-model="cfgForm.workEnd" type="time" class="time-input" />
+            </van-cell>
+          </template>
+          <!-- 时段模式字段 -->
+          <template v-else>
+            <van-cell title="可打卡时段">
+              <template #label>
+                <div class="day-chips">
+                  <span v-if="!slots.length" class="cfg-empty">组织暂无时间段，请先在「日程管理-时间段」中添加</span>
+                  <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: !cfgForm.slotIds.length || cfgForm.slotIds.includes(s.id) }" @click="toggleSlot(s.id)">
+                    {{ s.name }}<template v-if="s.startTime"> {{ s.startTime }}~{{ s.endTime }}</template>
+                  </span>
+                  <span class="cfg-empty">不勾选 = 全部时段可打卡</span>
+                </div>
+              </template>
+            </van-cell>
+          </template>
           <van-cell center title="迟到阈值">
-            <template #label>上班时间后 N 分钟内算正常</template>
+            <template #label>{{ cfgForm.useTimeSlots ? "时段开始后 N 分钟内算正常" : "上班时间后 N 分钟内算正常" }}</template>
             <van-stepper v-model="cfgForm.lateAfterMin" :min="0" :max="240" />
           </van-cell>
           <van-cell center title="早退阈值">
-            <template #label>下班时间前 N 分钟内算早退</template>
+            <template #label>{{ cfgForm.useTimeSlots ? "时段结束前 N 分钟内算早退" : "下班时间前 N 分钟内算早退" }}</template>
             <van-stepper v-model="cfgForm.earlyLeaveMin" :min="0" :max="240" />
           </van-cell>
           <van-cell center title="补登天数">
             <template #label>允许代打卡补登的过去天数</template>
             <van-stepper v-model="cfgForm.retroDays" :min="0" :max="30" />
+          </van-cell>
+          <van-cell center title="打卡原因必填">
+            <template #label>关闭后成员打卡可不填原因</template>
+            <template #right-icon><van-switch v-model="cfgForm.requireNote" size="22" /></template>
           </van-cell>
         </van-cell-group>
         <div style="height: 16px" />
@@ -448,28 +903,39 @@ watch(
     </van-popup>
 
     <!-- 全员记录弹层 -->
-    <van-popup :show="showAll" position="bottom" round :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showAll = false)">
+    <van-popup :show="showAll" position="bottom" round :style="{ height: '80vh' }" @update:show="(v: boolean) => !v && (showAll = false)">
       <div class="popup-title">全员考勤</div>
       <div class="popup-body">
         <div class="pt-dates">
           <span class="chip" :class="{ on: allDate === today }" @click="() => { allDate = today; loadAllRecords(); }">今天</span>
           <input v-model="allDate" type="date" class="time-input" @change="loadAllRecords" />
         </div>
+        <div class="pt-dates">
+          <span v-for="f in REVIEW_FILTERS" :key="f.v" class="chip" :class="{ on: allReview === f.v }" @click="() => { allReview = f.v; loadAllRecords(); }">{{ f.t }}</span>
+        </div>
         <div v-if="allLoading" class="no-records">加载中…</div>
         <template v-else>
           <div v-if="!allRecords.length" class="no-records">当日暂无记录</div>
-          <div v-for="r in allRecords" :key="r.id" class="rec-row">
-            <div class="rec-date">{{ r.orgMember?.name ?? "?" }}</div>
-            <div class="rec-times">
-              <span :class="{ dim: !r.clockInAt }">{{ hm(r.clockInAt) }}</span>
-              <span class="rec-sep">~</span>
-              <span :class="{ dim: !r.clockOutAt }">{{ hm(r.clockOutAt) }}</span>
+          <div v-for="r in allRecords" :key="r.id" class="rec-row" @click="openEvents(r)">
+            <div class="rec-main">
+              <div class="rec-date">
+                {{ r.orgMember?.name ?? "?" }}
+                <span v-if="r.slotName" class="rec-slot">{{ r.slotName }}</span>
+              </div>
+              <div class="rec-times">
+                <span :class="{ dim: !r.clockInAt }">{{ hm(r.clockInAt) }}</span>
+                <span class="rec-sep">~</span>
+                <span :class="{ dim: !r.clockOutAt }">{{ hm(r.clockOutAt) }}</span>
+              </div>
             </div>
-            <div class="rec-right">
+            <div class="rec-right" @click.stop>
               <van-tag :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
+              <van-tag v-if="r.reviewStatus" :type="(REVIEW_TAG[r.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[r.reviewStatus] }}</van-tag>
+              <span v-if="canReview && r.reviewStatus === 'pending'" class="rec-review" @click="openReview(r)">审核</span>
               <span v-if="r.clockInBy && r.clockInBy.id !== r.orgMemberId" class="rec-proxy">{{ r.clockInBy.name }}代</span>
             </div>
           </div>
+          <div v-if="allRecords.length" class="rec-tip">点记录查看流水；审核后可重复审核覆盖结论</div>
         </template>
       </div>
     </van-popup>
@@ -492,6 +958,19 @@ watch(
 .clock-actions { display: flex; gap: 12px; margin-top: 12px; }
 .clock-actions .van-button { flex: 1; }
 .cfg-hint { margin-top: 12px; text-align: center; font-size: 12px; opacity: 0.85; }
+/* 时段模式 */
+.slot-panel { margin: 12px 16px; padding: 14px 16px; border-radius: 14px; background: linear-gradient(135deg, #1989fa, #36d399); color: #fff; }
+.slot-panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.slot-hint { font-size: 12px; opacity: 0.85; }
+.slot-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.2); }
+.slot-row:last-child { border-bottom: none; }
+.slot-info { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.slot-info b { font-size: 14px; }
+.slot-time { font-size: 12px; opacity: 0.85; font-variant-numeric: tabular-nums; }
+.slot-state { display: flex; align-items: center; gap: 4px; }
+.slot-state i { font-style: normal; width: 20px; height: 20px; line-height: 20px; border-radius: 50%; background: rgba(255, 255, 255, 0.25); color: rgba(255, 255, 255, 0.7); font-size: 11px; text-align: center; }
+.slot-state i.on { background: #fff; color: #1989fa; }
+.slot-actions { display: flex; gap: 6px; }
 .proxy-entry { display: flex; align-items: center; gap: 12px; margin: 12px 16px; padding: 14px; border-radius: 12px; background: #fff; cursor: pointer; }
 .proxy-icon { font-size: 22px; color: #1989fa; }
 .proxy-text { flex: 1; display: flex; flex-direction: column; gap: 2px; }
@@ -500,25 +979,27 @@ watch(
 .proxy-arrow { color: #c8c9cc; }
 .sec-bar { display: flex; align-items: center; gap: 12px; padding: 14px 16px 8px; font-size: 16px; color: #646566; }
 .sec-month { font-weight: 600; color: #323233; }
-.all-tag { margin-left: auto; }
 .no-records { text-align: center; color: #969799; font-size: 13px; padding: 24px 0; }
-.rec-row { display: flex; align-items: center; gap: 10px; padding: 11px 16px; background: #fff; border-bottom: 1px solid #f7f8fa; }
+.rec-row { display: flex; align-items: center; gap: 10px; padding: 11px 16px; background: #fff; border-bottom: 1px solid #f7f8fa; cursor: pointer; }
 .rec-row.absent { color: #c8c9cc; }
-.rec-date { width: 92px; font-size: 13px; font-weight: 500; }
-.rec-times { flex: 1; font-variant-numeric: tabular-nums; font-size: 14px; display: flex; gap: 6px; }
+.rec-main { flex: 1; min-width: 0; }
+.rec-date { font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 6px; }
+.rec-slot { font-size: 11px; color: #1989fa; background: #eef4ff; padding: 1px 6px; border-radius: 4px; font-weight: 400; }
+.rec-times { font-variant-numeric: tabular-nums; font-size: 14px; display: flex; gap: 6px; margin-top: 2px; }
 .rec-times .dim { opacity: 0.4; }
 .rec-sep { opacity: 0.4; }
-.rec-right { display: flex; align-items: center; gap: 6px; }
+.rec-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .rec-proxy { font-size: 11px; color: #1989fa; }
+.rec-review { font-size: 12px; color: #ee0a24; font-weight: 600; padding: 2px 6px; }
+.rec-review.dim2 { color: #969799; font-weight: 400; }
+.rec-tip { text-align: center; color: #c8c9cc; font-size: 11px; padding: 12px 0 4px; }
 .popup-title { padding: 16px; font-size: 16px; font-weight: 600; text-align: center; }
 .popup-body { padding: 0 0 24px; height: calc(100% - 56px); overflow-y: auto; }
-.pt-head { display: flex; align-items: center; gap: 8px; padding: 4px 16px 12px; font-size: 15px; cursor: pointer; }
-.pt-tip { margin-left: auto; font-size: 12px; color: #969799; }
+.field-label { padding: 12px 16px 8px; font-size: 13px; color: #646566; }
+.uploader-wrap { padding: 0 16px; }
 .pt-dates { display: flex; gap: 8px; padding: 4px 16px 10px; flex-wrap: wrap; align-items: center; }
 .chip { padding: 5px 12px; border-radius: 999px; background: #f2f3f5; color: #646566; font-size: 12px; cursor: pointer; }
 .chip.on { background: #1989fa; color: #fff; }
-.pt-actions { display: flex; gap: 12px; padding: 12px 16px; }
-.pt-actions .van-button { flex: 1; }
 .pt-list { padding: 0 8px; }
 .pt-row { display: flex; align-items: center; gap: 10px; padding: 13px 12px; border-bottom: 1px solid #f7f8fa; cursor: pointer; }
 .pt-row:active { background: #f7f8fa; }
@@ -530,4 +1011,27 @@ watch(
 .pt-arrow { color: #c8c9cc; }
 .time-input { border: none; text-align: right; font-size: 14px; color: #323233; background: transparent; }
 .day-chips { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 6px; }
+.cfg-empty { font-size: 11px; color: #c8c9cc; width: 100%; }
+/* 审核 */
+.rv-target { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 20px 12px; font-size: 14px; }
+.rv-target span { color: #969799; font-size: 12px; }
+/* 事件流 */
+.ev-list { padding: 4px 16px; }
+.ev-row { display: flex; gap: 12px; padding: 10px 0; }
+.ev-dot { width: 10px; height: 10px; border-radius: 50%; background: #1989fa; margin-top: 5px; flex-shrink: 0; }
+.ev-dot.review_done { background: #07c160; }
+.ev-dot.review_questioned { background: #ee0a24; }
+.ev-dot.clock_out { background: #ff976a; }
+.ev-body { flex: 1; min-width: 0; border-bottom: 1px solid #f7f8fa; padding-bottom: 10px; }
+.ev-head { display: flex; align-items: center; gap: 8px; }
+.ev-type { font-size: 13px; font-weight: 600; color: #1989fa; }
+.ev-type.review_done { color: #07c160; }
+.ev-type.review_questioned { color: #ee0a24; }
+.ev-type.clock_out { color: #ff976a; }
+.ev-point { font-size: 12px; color: #07c160; font-weight: 600; }
+.ev-time { margin-left: auto; font-size: 11px; color: #c8c9cc; font-variant-numeric: tabular-nums; }
+.ev-content { font-size: 13px; color: #323233; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+.ev-meta { font-size: 11px; color: #969799; margin-top: 4px; }
+.ev-files { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.ev-file { font-size: 12px; color: #1989fa; display: flex; align-items: center; gap: 4px; text-decoration: none; }
 </style>

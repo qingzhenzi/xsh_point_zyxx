@@ -9,19 +9,25 @@ import { getAttendanceSetting, validateSettingInput } from "@/lib/attendance";
 const putSchema = z.object({
   orgId: z.string().min(1),
   enabled: z.boolean().optional(),
-  /** 打卡日 CSV "0-6"（0=周日），如 "1,2,3,4,5" */
+  /** 打卡模式：false 固定班次 / true 按时间段逐段打卡 */
+  useTimeSlots: z.boolean().optional(),
+  /** 固定班次：打卡日 CSV "0-6"（0=周日），如 "1,2,3,4,5" */
   workdays: z.string().optional(),
-  /** 上班时间 HH:MM */
+  /** 固定班次：上班时间 HH:MM */
   workStart: z.string().optional(),
-  /** 下班时间 HH:MM */
+  /** 固定班次：下班时间 HH:MM */
   workEnd: z.string().optional(),
   lateAfterMin: z.number().int().optional(),
   earlyLeaveMin: z.number().int().optional(),
   /** 允许代打卡补登的过去天数 */
   retroDays: z.number().int().optional(),
+  /** 时段模式：限定可打卡的时段 id（空数组 = 全部启用中时段） */
+  slotIds: z.array(z.string()).max(50).optional(),
+  /** 打卡是否必须填写原因 */
+  requireNote: z.boolean().optional(),
 });
 
-/** 组织考勤配置（登录即可读：成员端需知道是否启用/上下班时间以渲染打卡页） */
+/** 组织考勤配置（登录即可读：成员端需知道是否启用/模式/班次以渲染打卡页） */
 export async function GET(req: Request) {
   try {
     const auth = await requireUser();
@@ -61,27 +67,38 @@ export async function PUT(req: Request) {
     const parsed = putSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, ...rest } = parsed.data;
+    const { orgId, slotIds, ...rest } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.attendance.manage");
     if (!wr.ok) return fail(wr.error, wr.status);
 
     const invalid = validateSettingInput(rest);
     if (invalid) return fail(invalid, 400);
 
+    // 时段白名单校验：必须都是本组织的时段
+    let slotIdsJson: string | null | undefined;
+    if (slotIds != null) {
+      const uniq = [...new Set(slotIds)];
+      if (uniq.length) {
+        const found = await prisma.timeSlot.count({ where: { orgId, id: { in: uniq } } });
+        if (found !== uniq.length) return fail("打卡时段配置包含无效时段", 400);
+      }
+      slotIdsJson = JSON.stringify(uniq);
+    }
+
     const setting = await prisma.attendanceSetting.upsert({
       where: { orgId },
-      create: { orgId, ...rest },
-      update: rest,
+      create: { orgId, ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }) },
+      update: { ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }) },
     });
 
     await recordAudit({
       ...userOperator(auth.user),
       orgId,
       scope: "attendance",
-      action: "update",
+      action: "setting",
       targetType: "考勤配置",
       targetId: setting.id,
-      targetLabel: "考勤配置",
+      targetLabel: "组织考勤配置",
       detail: briefDetail(rest),
     });
 

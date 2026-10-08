@@ -65,6 +65,8 @@ export const useOrgCtx = defineStore("orgctx", () => {
   const attendLoaded = ref(false);
   /** 是否启用上班打卡（首页入口门控；未配置视为未启用） */
   const attendEnabled = computed(() => !!attendSetting.value?.enabled);
+  /** 考勤审核权限（审核动作/审核面板；owner/super 全过） */
+  const attendReview = computed(() => perm("org.attendance.review"));
   async function loadAttendance(force = false) {
     if (!org.value) return;
     if (attendLoaded.value && !force && attendSetting.value?.orgId === org.value.id) return;
@@ -91,5 +93,5 @@ export const useOrgCtx = defineStore("orgctx", () => {
     localStorage.removeItem("m:orgId");
   }
 
-  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, isOwnerAnywhere, permsMap, isSuper, attendSetting, attendEnabled, loadAttendance };
+  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, isOwnerAnywhere, permsMap, isSuper, attendSetting, attendEnabled, attendReview, loadAttendance };
 });

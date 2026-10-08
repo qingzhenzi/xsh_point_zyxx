@@ -1,11 +1,18 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { ok, fail, handleError } from "@/lib/response";
-import { getAttendanceContext, listAttendanceRecords, parseWorkdays, localDateAndMinute, addDaysStr } from "@/lib/attendance";
+import {
+  getAttendanceContext,
+  getAttendanceSlots,
+  listAttendanceRecords,
+  parseWorkdays,
+  localDateAndMinute,
+  addDaysStr,
+} from "@/lib/attendance";
 
 /**
  * 我的考勤：今日状态 + 指定月份记录（默认当月）。
- * 返回配置（成员端渲染打卡按钮/时间）、今日记录、月记录（含动态缺卡：过往工作日无记录）。
+ * 返回配置（成员端渲染打卡按钮/时间/时段）、今日记录（时段模式为每时段一条）、月记录（含动态缺卡：过往工作日无记录）。
  */
 export async function GET(req: Request) {
   try {
@@ -30,21 +37,23 @@ export async function GET(req: Request) {
     const start = `${ym}-01`;
     const end = ym === today.slice(0, 7) ? today : lastDayOfMonth(ym);
 
-    const { records } = await listAttendanceRecords({ orgId, start, end, orgMemberIds: [self.id] });
+    const { records, slots } = await listAttendanceRecords({ orgId, start, end, orgMemberIds: [self.id] });
 
-    const todayRecord = records.find((r) => r.date === today) ?? null;
+    const todayRecords = records.filter((r) => r.date === today);
 
-    // 动态缺卡：范围 end 在今天之前的工作日里没有记录 → 标记 absent（不落库）
+    // 动态缺卡：固定班次模式下，范围 end 在今天之前的工作日里没有记录 → 标记 absent（不落库）
     const workdays = setting ? parseWorkdays(setting.workdays) : null;
-    const withAbsent = workdays && setting?.enabled ? markAbsent(records, start, end, today, workdays) : records;
+    const withAbsent =
+      workdays && setting?.enabled && !setting.useTimeSlots ? markAbsent(records, start, end, today, workdays) : records;
 
     return ok({
       setting: setting ?? null,
       today,
       month: ym,
       member: { id: self.id, name: self.name, canProxy: false },
-      todayRecord,
+      todayRecords,
       records: withAbsent,
+      slots,
     });
   } catch (e) {
     return handleError(e, "org/attendance/me");
@@ -58,7 +67,7 @@ function lastDayOfMonth(ym: string): string {
   return `${ym}-${String(d).padStart(2, "0")}`;
 }
 
-/** 为范围内无记录的工作日补 absent 占位（用于渲染灰点） */
+/** 为范围内无记录的工作日补 absent 占位（用于渲染灰点；仅固定班次模式） */
 function markAbsent<T extends { date: string }>(
   records: T[],
   start: string,

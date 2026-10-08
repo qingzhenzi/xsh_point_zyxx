@@ -5,9 +5,10 @@ import { ok, fail, handleError } from "@/lib/response";
 import { listAttendanceRecords, localDateAndMinute, getAttendanceContext } from "@/lib/attendance";
 
 /**
- * 全员考勤记录（考勤管理权限）：
+ * 全员考勤记录（考勤管理/审核权限，或持成员级「上班代打卡」权限的组长）：
  * - date=yyyy-MM-dd 查某日全员；或 start/end 区间 + 可选 orgMemberIds
- * - 返回记录 + 打卡对象/操作人姓名（代打卡留痕）
+ * - reviewStatus=pending|done|questioned 过滤（审核工作台用）
+ * - 返回记录（含审核状态与打卡操作人）+ 成员名单 + 时段模式时段 + 积分模板（审核发分选择器）
  */
 export async function GET(req: Request) {
   try {
@@ -18,8 +19,12 @@ export async function GET(req: Request) {
     const orgId = searchParams.get("orgId");
     if (!orgId) return fail("缺少 orgId", 400);
 
-    // 考勤管理权限，或持成员级「上班代打卡」权限的组长（需查看谁未打卡以代打）
-    const rd = await canReadOrg(auth.user, orgId, ["org.attendance.manage", "member.attendance.proxy"]);
+    // 考勤管理/审核权限，或持成员级「上班代打卡」权限的组长（需查看谁未打卡以代打）
+    const rd = await canReadOrg(auth.user, orgId, [
+      "org.attendance.manage",
+      "org.attendance.review",
+      "member.attendance.proxy",
+    ]);
     if (!rd) return fail("无权查看全员考勤", 403);
 
     const date = searchParams.get("date"); // 某日全员
@@ -37,8 +42,9 @@ export async function GET(req: Request) {
     }
 
     const orgMemberIds = searchParams.get("orgMemberIds")?.split(",").filter(Boolean);
+    const reviewStatus = searchParams.get("reviewStatus") || undefined;
 
-    const { setting, records } = await listAttendanceRecords({ orgId, start, end, orgMemberIds });
+    const { setting, records, slots } = await listAttendanceRecords({ orgId, start, end, orgMemberIds, reviewStatus });
 
     // 活跃成员名单（代打卡选择器/空缺对照）
     const members = await prisma.orgMember.findMany({
@@ -47,7 +53,14 @@ export async function GET(req: Request) {
       orderBy: { name: "asc" },
     });
 
-    return ok({ setting, start, end, records, members });
+    // 积分模板（审核发分选择器；仅启用中）
+    const pointTemplates = await prisma.pointTemplate.findMany({
+      where: { orgId, active: true },
+      select: { id: true, name: true, point: true, minPoint: true, maxPoint: true },
+      orderBy: { name: "asc" },
+    });
+
+    return ok({ setting, start, end, records, members, slots, pointTemplates });
   } catch (e) {
     return handleError(e, "org/attendance/records");
   }

@@ -23,13 +23,19 @@ export async function POST(req: Request) {
     if (!orgId) return fail("缺少组织 id", 400);
     await assertOrgActive(orgId); // 组织已归档 → 不可上传（与提交端点一致）
 
-    // 提交资格：启用中的成员，或日程管理/审核权限的组织用户；两者皆非则拒（防止任意账号往组织灌附件占配额）
+    // 提交资格：启用中的成员，或日程/考勤管理审核权限的组织用户；两者皆非则拒（防止任意账号往组织灌附件占配额）
     const mine = await prisma.orgMember.findFirst({ where: { orgId, userId: auth.user.id } });
     if (!mine?.active) {
-      const wr = await canWriteOrg(auth.user, orgId, ["org.schedule.manage", "org.schedule.review"]);
+      const wr = await canWriteOrg(auth.user, orgId, [
+        "org.schedule.manage",
+        "org.schedule.review",
+        "org.attendance.manage",
+        "org.attendance.review",
+        "member.attendance.proxy",
+      ]);
       if (!wr.ok) {
         if (mine) return fail("成员已归档，无法上传附件", 400);
-        return fail("未绑定该组织的成员，且无日程管理权限", 403);
+        return fail("未绑定该组织的成员，且无日程/考勤管理权限", 403);
       }
     }
 

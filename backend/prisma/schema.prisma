@@ -144,6 +144,8 @@ model User {
   pointRequestsSubmitted PointRequest[]
   notifyPref             NotifyPref?
   alertReads             AlertRead[]
+  /// 考勤事件（本人操作）
+  attendanceEvents       AttendanceEvent[]
 
   @@map("user")
 }
@@ -226,6 +228,7 @@ model Org {
   orgUsers            OrgUser[]
   attendanceSetting   AttendanceSetting?
   attendanceRecords   AttendanceRecord[]
+  attendanceEvents    AttendanceEvent[]
   workTemplates       WorkTemplate[]
   groupPresets        GroupPreset[]
   groupMembers        GroupMember[]
@@ -281,6 +284,8 @@ model OrgMember {
   /// 代打卡的上班/下班记录
   attendanceClockIns  AttendanceRecord[] @relation("attendanceClockInBy")
   attendanceClockOuts AttendanceRecord[] @relation("attendanceClockOutBy")
+  /// 被审核/被打卡的考勤事件（操作人视角）
+  attendanceEvents    AttendanceEvent[]
 
   @@unique([orgId, userId])
   @@map("org_member")
@@ -425,6 +430,9 @@ model PointLog {
   attachments   PointLogAttachment[]
   /// 来源积分申请（通过积分申请落地时回写；空 = 其他途径）
   pointRequest  PointRequest?
+  /// 考勤审核发放的流水
+  attendanceRecords AttendanceRecord[]
+  attendanceEvents  AttendanceEvent[]
 
   @@index([orgId, active, createdAt])
   @@index([orgMemberId, active, createdAt])
@@ -469,6 +477,8 @@ model TimeSlot {
   scheduledTasks ScheduledTask[]
   scheduleSlots  ScheduleSlot[]
   taskSlots      ScheduledTaskSlot[]
+  /// 时段模式考勤记录
+  attendanceRecords AttendanceRecord[]
 
   @@map("time_slot")
 }
@@ -968,6 +978,12 @@ model AttendanceSetting {
   earlyLeaveMin   Int @default(10)  @map("early_leave_min")
   /// 允许代打卡补登的过去天数（0 = 仅当天）
   retroDays       Int @default(1)   @map("retro_days")
+  /// 时间段模式：true = 按组织时间段（TimeSlot）逐段打卡；false = 固定班次（workdays/workStart/workEnd）
+  useTimeSlots Boolean @default(false) @map("use_time_slots")
+  /// 时段模式限定可打卡的时间段 id（JSON 数组；空/空数组 = 全部启用中的时段）
+  slotIds      String? @map("slot_ids")
+  /// 打卡是否必须填写原因（默认必须；关闭后原因选填）
+  requireNote  Boolean @default(true) @map("require_note")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -976,13 +992,19 @@ model AttendanceSetting {
   @@map("attendance_setting")
 }
 
-// ===== 考勤记录（每成员每日一条；打卡/代打卡落库） =====
+// ===== 考勤记录（固定班次模式每成员每日一条；时段模式每成员每日每时段一条） =====
 model AttendanceRecord {
   id           String    @id @default(cuid())
   orgId        String    @map("org_id")
   orgMemberId  String    @map("org_member_id")
   /// 归属日期（组织本地时区 yyyy-MM-dd；跨零点下班按打卡时刻归属当日记录）
   date         String
+  /// 记录键：固定班次 = "-"；时段模式 = 时段 id（与 orgMemberId+date 组成唯一，规避 PG 唯一索引对 NULL 不去重）
+  slotKey      String    @default("-") @map("slot_key")
+  /// 时段外键（时段模式；时段删除后置空，历史由 slotName 快照保留）
+  timeSlotId   String?   @map("time_slot_id")
+  /// 时段名快照（时段改名/删除不影响历史展示）
+  slotName     String?   @map("slot_name")
   /// 上班打卡时间（空 = 未打）
   clockInAt    DateTime? @map("clock_in_at")
   /// 上班打卡操作人成员（本人打卡 = 与 orgMemberId 相同；代打卡 = 授权成员）
@@ -991,10 +1013,20 @@ model AttendanceRecord {
   clockOutAt   DateTime? @map("clock_out_at")
   /// 下班打卡操作人成员
   clockOutByMemberId String? @map("clock_out_by_member_id")
-  /// normal 正常 / late 迟到 / early 早退 / late_early 迟到+早退（随打卡即时计算）
+  /// normal 正常 / late 迟到 / early 早退 / late_early 迟到+早退（随打卡即时计算；补登视为正常）
   status       String    @default("normal")
-  /// 备注（代打卡原因等）
-  note         String?
+  /// 审核状态：pending 待审核 / done 完成 / questioned 有疑问
+  reviewStatus String    @default("pending") @map("review_status")
+  /// 审核意见
+  reviewNote   String?   @map("review_note")
+  /// 审核人成员（空 = 未审核）
+  reviewedByMemberId String? @map("reviewed_by_member_id")
+  /// 审核人姓名快照
+  reviewedByName String? @map("reviewed_by_name")
+  /// 审核时间
+  reviewedAt   DateTime? @map("reviewed_at")
+  /// 审核发放的积分流水（重复审核时指向最新一次）
+  pointLogId   String?   @map("point_log_id")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
@@ -1002,9 +1034,63 @@ model AttendanceRecord {
   orgMember  OrgMember  @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
   clockInBy  OrgMember? @relation("attendanceClockInBy", fields: [clockInByMemberId], references: [id], onDelete: SetNull)
   clockOutBy OrgMember? @relation("attendanceClockOutBy", fields: [clockOutByMemberId], references: [id], onDelete: SetNull)
+  timeSlot   TimeSlot?  @relation(fields: [timeSlotId], references: [id], onDelete: SetNull)
+  pointLog   PointLog?  @relation(fields: [pointLogId], references: [id], onDelete: SetNull)
+  events     AttendanceEvent[]
 
-  @@unique([orgMemberId, date])
+  @@unique([orgMemberId, date, slotKey])
   @@index([orgId, date])
   @@index([orgMemberId, date])
+  @@index([orgId, reviewStatus])
   @@map("attendance_record")
+}
+
+// ===== 考勤事件流（打卡/补登/审核全动作留痕，支持附件） =====
+model AttendanceEvent {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  recordId  String   @map("record_id")
+  /// clock_in 上班打卡 / clock_out 下班打卡 / review_done 审核完成 / review_questioned 审核疑问
+  type      String
+  /// 原因/说明（打卡原因、审核意见）
+  content   String?
+  /// 审核发放积分（review 事件；空 = 未发分）
+  issuedPoint Int?   @map("issued_point")
+  pointLogId  String? @map("point_log_id")
+  /// 操作人（用户账号 + 成员档案 + 姓名快照；代打卡 = 操作者成员，目标成员在记录上）
+  operatorUserId   String? @map("operator_user_id")
+  operatorMemberId String? @map("operator_member_id")
+  operatorName     String? @map("operator_name")
+  /// 是否代操作（代打卡 / 有审核权限者代打）
+  proxy     Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  record      AttendanceRecord             @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  org         Org                          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  pointLog    PointLog?                    @relation(fields: [pointLogId], references: [id], onDelete: SetNull)
+  orgUser     User?                        @relation(fields: [operatorUserId], references: [id], onDelete: SetNull)
+  orgMember   OrgMember?                   @relation(fields: [operatorMemberId], references: [id], onDelete: SetNull)
+  attachments AttendanceEventAttachment[]
+
+  @@index([recordId])
+  @@index([orgId, createdAt])
+  @@map("attendance_event")
+}
+
+// ===== 考勤事件附件（同日程事件附件：先传后提，暂存转正） =====
+model AttendanceEventAttachment {
+  id         String   @id @default(cuid())
+  orgId      String   @map("org_id")
+  eventId    String   @map("event_id")
+  fileName   String   @map("file_name")
+  fileSize   Int      @map("file_size")
+  mimeType   String   @map("mime_type")
+  storageKey String   @map("storage_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  event AttendanceEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+  @@map("attendance_event_attachment")
 }

@@ -3,8 +3,9 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
-import { clockInOrg } from "@/lib/attendance";
+import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY } from "@/lib/attendance";
 import { memberPermsAllow } from "@/lib/permissions";
+import { saveUpload, getMaxAttachmentSize, getMaxAttachmentsPerLog, assertOrgQuota, deleteStoredFile } from "@/lib/storage";
 
 const clockSchema = z.object({
   orgId: z.string().min(1),
@@ -12,23 +13,53 @@ const clockSchema = z.object({
   orgMemberId: z.string().optional(),
   /** in 上班 / out 下班 */
   action: z.enum(["in", "out"]),
-  /** 归属日期 yyyy-MM-dd（缺省 = 今天；过去日期仅限代打卡补登，受配置 retroDays 限制） */
+  /** 归属日期 yyyy-MM-dd（缺省 = 今天；过去日期为补登，受配置 retroDays 限制） */
   date: z.string().optional(),
-  /** 备注（代打卡原因等） */
-  note: z.string().max(200).optional().nullable(),
+  /** 时段 id（时段模式必填；固定模式不传） */
+  timeSlotId: z.string().optional(),
+  /** 打卡原因（配置 requireNote 时必填） */
+  note: z.string().max(500).optional().nullable(),
+  /** 暂存附件 id（先传后提） */
+  attachmentIds: z.array(z.string()).max(10).optional(),
 });
 
-/** 上班打卡：本人打卡，或持「上班代打卡」权限的成员为他人打卡 */
+/**
+ * 上班打卡：本人打卡，或持「上班代打卡」权限的成员为他人打卡。
+ * 支持multipart（files 直传）或 JSON（attachmentIds 引用暂存件）两种附件方式；
+ * 打卡原因按组织配置必填/选填；所有动作写事件流（AttendanceEvent + 附件）。
+ */
 export async function POST(req: Request) {
   try {
     const auth = await requireUser();
     if (!auth.ok) return fail(auth.error, auth.status);
 
-    const body = await req.json().catch(() => null);
-    const parsed = clockSchema.safeParse(body);
-    if (!parsed.success) return fail(zodMessage(parsed.error));
+    // JSON 与 multipart 双协议：multipart 时 data 字段承载 JSON、files 为附件
+    const ct = req.headers.get("content-type") ?? "";
+    const isForm = ct.includes("multipart/form-data");
+    let parsedRaw: z.infer<typeof clockSchema> | null = null;
+    let form: FormData | null = null;
+    if (isForm) {
+      form = await req.formData().catch(() => null);
+      if (!form) return fail("缺少表单数据", 400);
+      const dataRaw = form.get("data");
+      let json: unknown = null;
+      try {
+        json = typeof dataRaw === "string" ? JSON.parse(dataRaw) : null;
+      } catch {
+        return fail("data 字段需为合法 JSON", 400);
+      }
+      const parsedForm = clockSchema.safeParse(json);
+      if (!parsedForm.success) return fail(zodMessage(parsedForm.error));
+      parsedRaw = parsedForm.data;
+    } else {
+      const body = await req.json().catch(() => null);
+      const parsed = clockSchema.safeParse(body);
+      if (!parsed.success) return fail(zodMessage(parsed.error));
+      parsedRaw = parsed.data;
+    }
 
-    const { orgId, action, date, note } = parsed.data;
+    const { orgId, action, date, timeSlotId, note, attachmentIds } = parsedRaw;
+    const targetId = parsedRaw.orgMemberId || "";
 
     // 操作人必须在该组织有启用中的成员档案（本人打卡资格）
     const self = await prisma.orgMember.findFirst({
@@ -37,25 +68,91 @@ export async function POST(req: Request) {
     });
     if (!self) return fail("未找到你在该组织的成员档案", 404);
 
-    const targetId = parsed.data.orgMemberId || self.id;
-    const isProxy = targetId !== self.id;
+    const finalTargetId = targetId || self.id;
+    const isProxy = finalTargetId !== self.id;
 
     // 代打卡校验：持成员级权限 member.attendance.proxy；操作人档案即授权凭证
     if (isProxy && !memberPermsAllow(self.permissions, "member.attendance.proxy")) {
       return fail("无上班代打卡权限", 403);
     }
 
-    const record = await clockInOrg({
+    // 打卡原因必填校验（按组织配置）
+    const { setting } = await getAttendanceContext(orgId);
+    if (!setting || !setting.enabled) return fail("该组织未启用上班打卡", 400);
+    const noteTrim = note?.trim() || "";
+    if (setting.requireNote && !noteTrim) return fail("请填写打卡原因", 400);
+
+    // 附件预检（事务外）：直传文件数量/大小/空文件/配额 + 暂存件归属
+    const stagingIds = attachmentIds ?? [];
+    let pendingFiles: File[] = [];
+    if (form) {
+      pendingFiles = form.getAll("files").filter((f): f is File => f instanceof File);
+      if (pendingFiles.length) {
+        const maxSize = await getMaxAttachmentSize();
+        const maxCount = await getMaxAttachmentsPerLog();
+        if (pendingFiles.length + stagingIds.length > maxCount) return fail(`附件数量不能超过 ${maxCount} 个`, 400);
+        for (const f of pendingFiles) {
+          if (f.size > maxSize) return fail(`附件「${f.name}」超过 ${Math.round(maxSize / 1024 / 1024)}MB 限制`, 400);
+          if (f.size === 0) return fail(`附件「${f.name}」为空文件`, 400);
+        }
+        await assertOrgQuota(orgId, pendingFiles.reduce((s, f) => s + f.size, 0));
+      }
+    }
+    if (stagingIds.length) {
+      const staged = await prisma.attachmentStaging.findMany({
+        where: { id: { in: stagingIds }, orgId, userId: auth.user.id },
+      });
+      if (staged.length !== stagingIds.length) return fail("部分上传附件已失效或不存在，请重新上传", 400);
+    }
+
+    // 打卡 + 事件流落库
+    const { record, eventId } = await clockAttendance({
       orgId,
-      orgMemberId: targetId,
+      orgMemberId: finalTargetId,
       byMemberId: self.id,
+      byUserId: auth.user.id,
+      byName: auth.user.name,
+      proxy: isProxy,
       action,
       date,
-      note: isProxy ? note || null : null, // 本人打卡无需备注
+      timeSlotId: setting.useTimeSlots ? timeSlotId : undefined,
+      note: noteTrim || null,
     });
 
+    // 附件转正到本次打卡事件（直传落盘 / 暂存引用）
+    try {
+      if (pendingFiles.length) {
+        const saved = [];
+        for (const f of pendingFiles) saved.push(await saveUpload(orgId, f));
+        await prisma.attendanceEventAttachment.createMany({
+          data: saved.map((a) => ({ ...a, orgId, eventId })),
+        });
+      }
+      if (stagingIds.length) {
+        const staged = await prisma.attachmentStaging.findMany({
+          where: { id: { in: stagingIds }, orgId, userId: auth.user.id },
+        });
+        await prisma.$transaction([
+          prisma.attendanceEventAttachment.createMany({
+            data: staged.map((s) => ({
+              orgId: s.orgId,
+              eventId,
+              fileName: s.fileName,
+              fileSize: s.fileSize,
+              mimeType: s.mimeType,
+              storageKey: s.storageKey,
+            })),
+          }),
+          prisma.attachmentStaging.deleteMany({ where: { id: { in: staged.map((s) => s.id) } } }),
+        ]);
+      }
+    } catch (err) {
+      // 附件失败不影响打卡本身（打卡已生效）；抛错由上层返回失败，但打卡与事件已在库
+      console.error("[attendance/clock] 附件转正失败", err);
+    }
+
     const target = isProxy
-      ? await prisma.orgMember.findUnique({ where: { id: targetId }, select: { name: true } })
+      ? await prisma.orgMember.findUnique({ where: { id: finalTargetId }, select: { name: true } })
       : null;
 
     await recordAudit({
@@ -65,12 +162,14 @@ export async function POST(req: Request) {
       action: "create",
       targetType: "考勤记录",
       targetId: record.id,
-      targetLabel: target ? `${target.name} ${date ?? ""}` : record.date,
+      targetLabel: target ? `${target.name} ${record.date}` : record.date,
       detail: briefDetail({
         action,
         proxy: isProxy,
         operatorMemberId: self.id,
-        ...(note && { note }),
+        slot: record.slotKey !== FIXED_SLOT_KEY ? record.slotKey : undefined,
+        ...(noteTrim && { note: noteTrim }),
+        ...(stagingIds.length && { attachments: stagingIds.length + pendingFiles.length }),
       }),
     });
 

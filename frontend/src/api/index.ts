@@ -1869,52 +1869,103 @@ export const pointRequestApi = {
   attachmentUrl: (id: string, download = false) => `/api/org/point-request/attachment/${id}${download ? "?download=1" : ""}`,
 };
 
-// ===== 考勤（上班打卡） =====
+// ===== 考勤（上班打卡）：固定班次/时间段双模式 + 审核流 + 事件流 =====
 /** 考勤配置（每组织一条；date 归属按系统 task_timezone） */
 export interface AttendanceSetting {
   id: string;
   orgId: string;
   enabled: boolean;
-  /** 打卡日 CSV "0-6"（0=周日） */
+  /** 时段模式：按组织 TimeSlot 逐段打卡 */
+  useTimeSlots: boolean;
+  /** 打卡日 CSV "0-6"（0=周日），仅固定班次模式 */
   workdays: string;
-  /** 上班时间 HH:MM */
+  /** 上班时间 HH:MM，仅固定班次模式 */
   workStart: string;
-  /** 下班时间 HH:MM */
+  /** 下班时间 HH:MM，仅固定班次模式 */
   workEnd: string;
   lateAfterMin: number;
   earlyLeaveMin: number;
   /** 允许代打卡补登的过去天数 */
   retroDays: number;
+  /** 时段模式：限定可打卡的时段 id（null/空数组 = 全部启用中时段） */
+  slotIds: string | null;
+  /** 打卡是否必须填写原因 */
+  requireNote: boolean;
 }
 
-/** 考勤记录（absent 为动态缺卡占位，后端不落库） */
+/** 考勤时段（时段模式可选项；来自组织 TimeSlot） */
+export interface AttendanceSlot {
+  id: string;
+  name: string;
+  startTime: string | null;
+  endTime: string | null;
+  sort: number;
+}
+
+/** 考勤记录（absent 为动态缺卡占位，后端不落库；slotKey="-"=固定模式，否则时段 id） */
 export interface AttendanceRecord {
   id?: string;
   orgId?: string;
   orgMemberId: string;
   date: string;
+  /** 记录键：固定班次 = "-"；时段模式 = 时段 id */
+  slotKey?: string;
+  timeSlotId?: string | null;
+  /** 时段名快照（时段改名/删除不影响历史） */
+  slotName?: string | null;
   clockInAt: string | null;
   clockInByMemberId?: string | null;
   clockOutAt: string | null;
   clockOutByMemberId?: string | null;
   /** normal/late/early/late_early；absent 占位无 id */
   status: string;
-  note?: string | null;
+  /** 审核状态：pending 待审核 / done 完成 / questioned 有疑问 */
+  reviewStatus?: string;
+  reviewNote?: string | null;
+  reviewedByMemberId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  /** 审核发放的积分流水（最新一次） */
+  pointLogId?: string | null;
+  pointLog?: { id: string; point: number; note: string } | null;
   absent?: true;
   orgMember?: { id: string; name: string; active: boolean };
   clockInBy?: { id: string; name: string } | null;
   clockOutBy?: { id: string; name: string } | null;
 }
 
+/** 考勤事件流（打卡/补登/审核全动作留痕） */
+export interface AttendanceEvent {
+  id: string;
+  recordId: string;
+  /** clock_in / clock_out / review_done / review_questioned */
+  type: string;
+  /** 原因/审核意见 */
+  content: string | null;
+  /** 审核发放积分（review 事件；空 = 未发分） */
+  issuedPoint: number | null;
+  pointLogId: string | null;
+  pointLog?: { id: string; point: number; note: string } | null;
+  operatorUserId: string | null;
+  operatorMemberId: string | null;
+  operatorName: string | null;
+  proxy: boolean;
+  createdAt: string;
+  attachments: { id: string; fileName: string; fileSize: number; mimeType: string }[];
+}
+
 export interface AttendanceSettingInput {
   orgId: string;
   enabled?: boolean;
+  useTimeSlots?: boolean;
   workdays?: string;
   workStart?: string;
   workEnd?: string;
   lateAfterMin?: number;
   earlyLeaveMin?: number;
   retroDays?: number;
+  slotIds?: string[];
+  requireNote?: boolean;
 }
 
 export const attendanceApi = {
@@ -1924,34 +1975,69 @@ export const attendanceApi = {
   /** 保存考勤配置（需 org.attendance.manage） */
   saveSetting: (data: AttendanceSettingInput) =>
     request<AttendanceSetting>({ method: "PUT", url: "/org/attendance/setting", data }),
-  /** 上班/下班打卡（本人；orgMemberId 缺省 = 自己） */
-  clock: (data: { orgId: string; action: "in" | "out"; date?: string; note?: string }) =>
+  /** 上班/下班打卡（本人；orgMemberId 缺省 = 自己；时段模式必传 timeSlotId；attachmentIds = 暂存附件） */
+  clock: (data: {
+    orgId: string;
+    action: "in" | "out";
+    date?: string;
+    timeSlotId?: string;
+    note?: string;
+    attachmentIds?: string[];
+  }) =>
     request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
       method: "POST",
       url: "/org/attendance/clock",
       data,
     }),
-  /** 代打卡（需成员级 member.attendance.proxy） */
-  clockFor: (data: { orgId: string; orgMemberId: string; action: "in" | "out"; date?: string; note?: string }) =>
+  /** 代打卡（需成员级 member.attendance.proxy）；multipart 直传文件走 clockForForm */
+  clockFor: (data: {
+    orgId: string;
+    orgMemberId: string;
+    action: "in" | "out";
+    date?: string;
+    timeSlotId?: string;
+    note?: string;
+    attachmentIds?: string[];
+  }) =>
     request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
       method: "POST",
       url: "/org/attendance/clock",
       data,
     }),
-  /** 我的考勤：配置 + 今日状态 + 月记录（含动态缺卡占位） */
+  /** 打卡（multipart 直传附件；data 为 JSON 字符串，files 为文件） */
+  clockForm: (
+    data: { orgId: string; orgMemberId?: string; action: "in" | "out"; date?: string; timeSlotId?: string; note?: string },
+    files: File[],
+    onProgress?: (loaded: number, total: number) => void
+  ) => {
+    const fd = new FormData();
+    fd.append("data", JSON.stringify(data));
+    for (const f of files) fd.append("files", f);
+    return request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
+      method: "POST",
+      url: "/org/attendance/clock",
+      data: fd,
+      timeout: 120000,
+      onUploadProgress: (e: { loaded?: number; total?: number }) => {
+        if (onProgress && e.total) onProgress(e.loaded ?? 0, e.total);
+      },
+    });
+  },
+  /** 我的考勤：配置 + 今日记录（时段模式为每时段一条）+ 月记录（含动态缺卡占位）+ 时段列表 */
   me: (orgId: string, month?: string) =>
     request<{
       setting: AttendanceSetting | null;
       today: string;
       month: string;
       member: { id: string; name: string; canProxy: boolean };
-      todayRecord: AttendanceRecord | null;
+      todayRecords: AttendanceRecord[];
       records: AttendanceRecord[];
+      slots: AttendanceSlot[];
     }>({ method: "GET", url: "/org/attendance/me", params: { orgId, ...(month && { month }) } }),
-  /** 全员考勤（需 org.attendance.manage）：date 某日全员，或 start/end 区间 + orgMemberIds */
+  /** 全员考勤（考勤管理/审核/代打卡权限）：date 某日全员，或 start/end 区间 + orgMemberIds + reviewStatus 过滤 */
   records: (
     orgId: string,
-    params?: { date?: string; start?: string; end?: string; orgMemberIds?: string }
+    params?: { date?: string; start?: string; end?: string; orgMemberIds?: string; reviewStatus?: string }
   ) =>
     request<{
       setting: AttendanceSetting | null;
@@ -1959,5 +2045,30 @@ export const attendanceApi = {
       end: string;
       records: AttendanceRecord[];
       members: { id: string; name: string; userId: string | null; description: string | null }[];
+      slots: AttendanceSlot[];
+      pointTemplates: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[];
     }>({ method: "GET", url: "/org/attendance/records", params: { orgId, ...params } }),
+  /** 审核（需 org.attendance.review）：done 完成必选模板发分；questioned 疑问可选模板发分；可重复审核覆盖 */
+  review: (data: {
+    orgId: string;
+    recordId: string;
+    targetType: "done" | "questioned";
+    pointTemplateId?: string;
+    point?: number;
+    content?: string;
+  }) =>
+    request<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string }>({
+      method: "POST",
+      url: "/org/attendance/review",
+      data,
+    }),
+  /** 考勤事件附件下载/预览地址 */
+  attachmentUrl: (id: string, download = false) => `/api/org/attendance/attachment/${id}${download ? "?download=1" : ""}`,
+  /** 考勤事件流（单条记录完整动作历史，含附件；普通成员仅本人记录） */
+  events: (orgId: string, recordId: string) =>
+    request<{ record: AttendanceRecord; today: string; events: AttendanceEvent[] }>({
+      method: "GET",
+      url: "/org/attendance/events",
+      params: { orgId, recordId },
+    }),
 };

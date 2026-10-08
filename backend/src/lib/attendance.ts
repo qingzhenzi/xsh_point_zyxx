@@ -1,15 +1,21 @@
 /**
  * 上班打卡（考勤）核心逻辑：
- * - 配置：每组织一条 AttendanceSetting（enabled/workdays/workStart/workEnd/阈值/补登天数）
- * - 记录：AttendanceRecord 每成员每日一条（orgMemberId+date 唯一），上下班各可打一次
- * - 代打卡：持 member.attendance.proxy 权限的成员可为本组织任意启用中成员打卡（写入操作人留痕）
- * - 状态：打卡时即时计算 normal/late/early/late_early；过往工作日无记录 = 旷工（动态计算，不落库）
- * - 日期归属：按系统设置 task_timezone 的「本地日期」归档（与定时任务一致，服务器多为 UTC）
+ * - 配置：每组织一条 AttendanceSetting。
+ *   两种模式：固定班次（workdays/workStart/workEnd）或时间段模式（useTimeSlots，按组织 TimeSlot 逐段打卡）。
+ *   requireNote 控制打卡是否必须填写原因；retroDays 限制补登范围。
+ * - 记录：AttendanceRecord 固定班次每成员每日一条（slotKey="-"），时段模式每成员每日每时段一条（slotKey=时段 id）。
+ * - 审核：打卡后由持考勤审核权限者标记 done（完成，必选积分模板发分）或 questioned（疑问，可选模板发分）。
+ * - 事件流：打卡/补登/审核全动作写 AttendanceEvent（支持附件），审核发分走 issueTemplatePoints（流水+余额+通知）。
+ * - 代打卡：持 member.attendance.proxy 权限的成员可为本组织任意启用中成员打卡（写入操作人留痕）。
+ * - 状态：打卡时即时计算 normal/late/early/late_early；补登视为正常。
+ * - 日期归属：按系统设置 task_timezone 的「本地日期」归档（与定时任务一致，服务器多为 UTC）。
  */
 import { prisma } from "./prisma";
 import { BizError } from "./response";
 import { getTaskTimezone } from "./settings";
 import { zonedParts } from "./tz";
+import { issueTemplatePoints } from "./schedule";
+import type { Prisma } from "@prisma/client";
 
 /** 考勤状态文案（前端字典对齐） */
 export const ATTENDANCE_STATUS: Record<string, string> = {
@@ -18,6 +24,24 @@ export const ATTENDANCE_STATUS: Record<string, string> = {
   early: "早退",
   late_early: "迟到+早退",
 };
+
+/** 审核状态文案 */
+export const ATTENDANCE_REVIEW_STATUS: Record<string, string> = {
+  pending: "待审核",
+  done: "完成",
+  questioned: "有疑问",
+};
+
+/** 事件类型文案 */
+export const ATTENDANCE_EVENT_TYPE: Record<string, string> = {
+  clock_in: "上班打卡",
+  clock_out: "下班打卡",
+  review_done: "审核完成",
+  review_questioned: "审核疑问",
+};
+
+/** 固定班次记录的 slotKey 占位（时段模式存时段 id） */
+export const FIXED_SLOT_KEY = "-";
 
 /** "HH:MM" → 当日分钟数；非法返回 null */
 export function parseHM(v: string | null | undefined): number | null {
@@ -38,6 +62,16 @@ export function parseWorkdays(csv: string | null | undefined): Set<number> {
   }
   if (!out.size) for (const d of [1, 2, 3, 4, 5]) out.add(d);
   return out;
+}
+
+/** 解析时段白名单 JSON（null/空数组 = 全部启用中时段） */
+export function parseSlotIds(json: string | null | undefined): string[] {
+  try {
+    const arr = json ? (JSON.parse(json) as unknown) : [];
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** yyyy-MM-dd +n 天 */
@@ -73,6 +107,9 @@ export function validateSettingInput(v: {
   lateAfterMin?: number;
   earlyLeaveMin?: number;
   retroDays?: number;
+  useTimeSlots?: boolean;
+  slotIds?: string[];
+  requireNote?: boolean;
 }): string | null {
   if (v.workdays != null) {
     const parts = v.workdays.split(",");
@@ -86,6 +123,10 @@ export function validateSettingInput(v: {
   if (v.workEnd != null && parseHM(v.workEnd) == null) return "下班时间格式应为 HH:MM";
   if (v.workStart != null && v.workEnd != null && parseHM(v.workStart)! >= parseHM(v.workEnd)!) {
     return "下班时间需晚于上班时间";
+  }
+  if (v.slotIds != null) {
+    if (!Array.isArray(v.slotIds) || v.slotIds.some((s) => typeof s !== "string")) return "时段配置不正确";
+    if (v.slotIds.length > 50) return "打卡时段最多 50 个";
   }
   for (const [k, label, max] of [
     ["lateAfterMin", "迟到阈值", 240],
@@ -115,87 +156,252 @@ export function computeStatus(
 }
 
 /**
- * 打卡（上班/下班）。事务外校验 + 事务内 upsert（唯一键防并发重复）。
- * 返回打卡后的当日记录。
+ * 时段模式下可打卡的时段（按配置白名单过滤 + 仅启用中；按 sort/startTime 排序）。
+ * 时段必须配置 startTime/endTime 才参与迟到/早退判定，但都允许打卡。
  */
-export async function clockInOrg(args: {
+export async function getAttendanceSlots(orgId: string, setting: { useTimeSlots: boolean; slotIds: string | null }) {
+  if (!setting.useTimeSlots) return [];
+  const allowed = parseSlotIds(setting.slotIds);
+  const rows = await prisma.timeSlot.findMany({
+    where: { orgId, active: true, ...(allowed.length ? { id: { in: allowed } } : {}) },
+    select: { id: true, name: true, startTime: true, endTime: true, sort: true },
+    orderBy: [{ sort: "asc" }, { startTime: "asc" }],
+  });
+  return rows;
+}
+
+/** 打卡配置摘要（时段模式返回时段列表；供前端选择器） */
+export async function getAttendanceSnapshot(orgId: string) {
+  const { setting, tz } = await getAttendanceContext(orgId);
+  const slots = setting ? await getAttendanceSlots(orgId, setting) : [];
+  return { setting, tz: tz || "UTC", slots };
+}
+
+/**
+ * 打卡（上班/下班）。事务外校验 + 事务内 upsert（唯一键防并发重复）+ 写事件流。
+ * 附件由调用方在事务内转正到事件上（先传后提或 multipart 直传）。
+ * 返回 { record, eventId }。
+ */
+export async function clockAttendance(args: {
   orgId: string;
   /** 打卡对象成员 */
   orgMemberId: string;
   /** 操作人成员（本人 = 同 orgMemberId；代打卡 = 授权成员 id） */
   byMemberId: string;
+  /** 操作人用户 id（事件留痕） */
+  byUserId: string;
+  /** 操作人姓名快照 */
+  byName: string;
+  /** 是否代操作 */
+  proxy: boolean;
   /** in 上班 / out 下班 */
   action: "in" | "out";
-  /** 归属日期 yyyy-MM-dd（默认今天；代理补登受 retroDays 限制） */
+  /** 归属日期 yyyy-MM-dd（默认今天；过去日期受 retroDays 限制） */
   date?: string;
+  /** 时段 id（时段模式必填） */
+  timeSlotId?: string;
+  /** 打卡原因（requireNote 时必填，由调用方校验） */
   note?: string | null;
-}) {
+}): Promise<{ record: { id: string; date: string; slotKey: string; status: string }; eventId: string }> {
   const { setting, tz } = await getAttendanceContext(args.orgId);
   if (!setting || !setting.enabled) throw new BizError("该组织未启用上班打卡", 400);
   const today = localDateAndMinute(new Date(), tz).date;
   const date = args.date?.trim() || today;
-  // 日期格式与范围校验：不允许未来日期；过去日期仅限代理补登范围内
+  // 日期格式与范围校验：不允许未来日期；过去日期限补登范围内
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BizError("日期格式应为 yyyy-MM-dd", 400);
   if (date > today) throw new BizError("不能为未来日期打卡", 400);
-  if (date < today) {
+  const isRetro = date < today;
+  if (isRetro) {
     const days = (new Date(today + "T00:00:00Z").getTime() - new Date(date + "T00:00:00Z").getTime()) / 86400000;
     if (days > setting.retroDays) throw new BizError(`仅允许补登最近 ${setting.retroDays} 天内的考勤`, 400);
-    if (args.action === "out") throw new BizError("过去日期仅支持补登上班打卡", 400);
   }
 
   const member = await prisma.orgMember.findFirst({ where: { id: args.orgMemberId, orgId: args.orgId } });
   if (!member) throw new BizError("打卡对象不存在", 404);
   if (!member.active) throw new BizError("打卡对象已归档", 400);
 
-  // 工作日校验（补登也校验归属日是否为工作日；未配置的周末打卡拒绝）
-  const wd = parseWorkdays(setting.workdays);
-  const weekday = new Date(date + "T00:00:00Z").getUTCDay();
-  if (!wd.has(weekday)) throw new BizError("该日期不是工作日，无需打卡", 400);
+  // 时段解析：时段模式必须带有效时段；固定模式 slotKey="-"
+  let slotKey = FIXED_SLOT_KEY;
+  let slotName: string | null = null;
+  let slotCfg: { workStart: number | null; workEnd: number | null } = { workStart: null, workEnd: null };
+  let timeSlotId: string | null = null;
+  if (setting.useTimeSlots) {
+    const slot = (await getAttendanceSlots(args.orgId, setting)).find((s) => s.id === args.timeSlotId);
+    if (!slot) throw new BizError("请选择有效的打卡时段", 400);
+    slotKey = slot.id;
+    slotName = slot.name;
+    timeSlotId = slot.id;
+    slotCfg = { workStart: parseHM(slot.startTime), workEnd: parseHM(slot.endTime) };
+  } else {
+    if (args.timeSlotId) throw new BizError("该组织未启用时段打卡", 400);
+    // 固定模式：校验工作日（补登也校验；时段模式不校验工作日，时段本身即活动日）
+    const wd = parseWorkdays(setting.workdays);
+    const weekday = new Date(date + "T00:00:00Z").getUTCDay();
+    if (!wd.has(weekday)) throw new BizError("该日期不是工作日，无需打卡", 400);
+  }
 
   const now = new Date();
-  const cfg = {
-    workStart: parseHM(setting.workStart) ?? 8 * 60,
-    workEnd: parseHM(setting.workEnd) ?? 17 * 60,
-    lateAfterMin: setting.lateAfterMin,
-    earlyLeaveMin: setting.earlyLeaveMin,
-  };
 
   // upsert 落库打卡时刻（唯一键防并发重复），随后按最终上下班时间重算状态
   const record = await prisma.attendanceRecord.upsert({
-    where: { orgMemberId_date: { orgMemberId: args.orgMemberId, date } },
+    where: { orgMemberId_date_slotKey: { orgMemberId: args.orgMemberId, date, slotKey } },
     create: {
       orgId: args.orgId,
       orgMemberId: args.orgMemberId,
       date,
+      slotKey,
+      ...(timeSlotId && { timeSlotId, slotName }),
       ...(args.action === "in"
         ? { clockInAt: now, clockInByMemberId: args.byMemberId }
         : { clockOutAt: now, clockOutByMemberId: args.byMemberId }),
       status: "normal",
-      note: args.note?.trim() || null,
     },
-    update: args.action === "in"
-      ? { clockInAt: now, clockInByMemberId: args.byMemberId }
-      : { clockOutAt: now, clockOutByMemberId: args.byMemberId },
-    select: { id: true, date: true, clockInAt: true, clockOutAt: true, note: true },
+    update:
+      args.action === "in"
+        ? { clockInAt: now, clockInByMemberId: args.byMemberId }
+        : { clockOutAt: now, clockOutByMemberId: args.byMemberId },
+    select: { id: true, date: true, slotKey: true, clockInAt: true, clockOutAt: true, createdAt: true },
   });
+
+  // 下班先于上班：数据矛盾，拒绝（含补登场景）
+  if (record.clockInAt && record.clockOutAt && record.clockOutAt < record.clockInAt) {
+    throw new BizError("下班打卡需晚于上班打卡", 400);
+  }
+
   const inMin = record.clockInAt ? localDateAndMinute(record.clockInAt, tz).minute : null;
   const outMin = record.clockOutAt ? localDateAndMinute(record.clockOutAt, tz).minute : null;
-  // 补登（过去日期）：迟到/早退无法从当下时刻推断，代打卡确认出勤即视为正常
-  const status = date < today ? "normal" : computeStatus(inMin, outMin, cfg);
-  const final = await prisma.attendanceRecord.update({
-    where: { id: record.id },
-    data: {
-      status,
-      ...(args.note != null ? { note: args.note.trim() || null } : {}),
-    },
-    select: { id: true, orgMemberId: true, date: true, clockInAt: true, clockOutAt: true, status: true, note: true, clockInByMemberId: true, clockOutByMemberId: true },
+  // 迟到/早退判定基准：时段用时段自身起止；固定模式用配置班次；时段缺起止或补登 → 正常
+  let status = "normal";
+  if (!isRetro) {
+    if (setting.useTimeSlots && slotCfg.workStart != null && slotCfg.workEnd != null) {
+      status = computeStatus(inMin, outMin, {
+        workStart: slotCfg.workStart,
+        workEnd: slotCfg.workEnd,
+        lateAfterMin: setting.lateAfterMin,
+        earlyLeaveMin: setting.earlyLeaveMin,
+      });
+    } else if (!setting.useTimeSlots) {
+      status = computeStatus(inMin, outMin, {
+        workStart: parseHM(setting.workStart) ?? 8 * 60,
+        workEnd: parseHM(setting.workEnd) ?? 17 * 60,
+        lateAfterMin: setting.lateAfterMin,
+        earlyLeaveMin: setting.earlyLeaveMin,
+      });
+    }
+  }
+  // 打卡动作推翻既有审核结论的场景（如审核后补打下班卡）：重置回待审核，需重新审核
+  const final = await prisma.$transaction(async (tx) => {
+    const updated = await tx.attendanceRecord.update({
+      where: { id: record.id },
+      data: { status },
+      select: { id: true, orgMemberId: true, date: true, slotKey: true, status: true },
+    });
+    const event = await tx.attendanceEvent.create({
+      data: {
+        orgId: args.orgId,
+        recordId: record.id,
+        type: args.action === "in" ? "clock_in" : "clock_out",
+        content: args.note?.trim() || null,
+        operatorUserId: args.byUserId,
+        operatorMemberId: args.byMemberId,
+        operatorName: args.byName,
+        proxy: args.proxy,
+      },
+      select: { id: true },
+    });
+    return { record: updated, eventId: event.id };
   });
   return final;
 }
 
 /**
- * 汇总一段日期范围的考勤记录（含动态旷工标记）。
- * 返回按日期 desc 的记录列表 + 该范围内的工作日天数。
+ * 考勤审核：标记完成（必选积分模板发分）或疑问（可选模板发分）。
+ * 事务内发分（issueTemplatePoints：流水 + 余额 + 通知）→ 写审核事件 → 回写记录审核字段。
+ * 可重复审核（覆盖结论；每次独立事件与发分）。
+ */
+export async function reviewAttendance(args: {
+  recordId: string;
+  operatorUserId: string;
+  operatorMemberId: string | null;
+  operatorName: string;
+  targetType: "done" | "questioned";
+  pointTemplateId?: string;
+  point?: number;
+  content?: string | null;
+}): Promise<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string }> {
+  const record = await prisma.attendanceRecord.findUnique({
+    where: { id: args.recordId },
+    include: { orgMember: { select: { id: true, name: true, active: true } } },
+  });
+  if (!record) throw new BizError("考勤记录不存在", 404);
+  if (!record.orgMember.active) throw new BizError("成员已归档，无法审核", 400);
+  if (!record.clockInAt) throw new BizError("该记录未打上班卡，无法审核", 400);
+
+  if (args.targetType === "done" && !args.pointTemplateId) {
+    throw new BizError("标记完成需选择积分模板", 400);
+  }
+
+  const slotLabel = record.slotName ? `（时段：${record.slotName}）` : "";
+  const result = await prisma.$transaction(async (tx) => {
+    let issuedPoint: number | null = null;
+    let pointLogId: string | null = null;
+    if (args.pointTemplateId) {
+      const issued = await issueTemplatePoints(tx, {
+        orgId: record.orgId,
+        orgMemberId: record.orgMemberId,
+        templateId: args.pointTemplateId,
+        amountOverride: args.point ?? null,
+        note: `考勤${args.targetType === "done" ? "完成" : "疑问"}${slotLabel}：${record.date}`,
+        timeSlotId: record.timeSlotId,
+        operator: { id: args.operatorUserId, name: args.operatorName },
+        notify: true,
+      });
+      issuedPoint = issued.point;
+      pointLogId = issued.logId;
+    }
+    const event = await tx.attendanceEvent.create({
+      data: {
+        orgId: record.orgId,
+        recordId: record.id,
+        type: args.targetType === "done" ? "review_done" : "review_questioned",
+        content: args.content?.trim() || null,
+        issuedPoint,
+        pointLogId,
+        operatorUserId: args.operatorUserId,
+        operatorMemberId: args.operatorMemberId,
+        operatorName: args.operatorName,
+      },
+      select: { id: true },
+    });
+    const updated = await tx.attendanceRecord.update({
+      where: { id: record.id },
+      data: {
+        reviewStatus: args.targetType,
+        reviewNote: args.content?.trim() || null,
+        reviewedByMemberId: args.operatorMemberId,
+        reviewedByName: args.operatorName,
+        reviewedAt: new Date(),
+        pointLogId,
+      },
+      select: { id: true, reviewStatus: true },
+    });
+    return { issuedPoint, pointLogId, eventId: event.id, reviewStatus: updated.reviewStatus };
+  });
+  return { recordId: record.id, reviewStatus: result.reviewStatus, issuedPoint: result.issuedPoint, eventId: result.eventId };
+}
+
+/** 记录关联查询（列表与详情共用）：含成员/操作人/时段/审核流水 */
+const recordInclude = {
+  orgMember: { select: { id: true, name: true, active: true } },
+  clockInBy: { select: { id: true, name: true } },
+  clockOutBy: { select: { id: true, name: true } },
+  timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+  pointLog: { select: { id: true, point: true, note: true } },
+} satisfies Prisma.AttendanceRecordInclude;
+
+/**
+ * 汇总一段日期范围的考勤记录。
+ * 返回记录列表（含审核状态）+ 时段模式时段列表。
  */
 export async function listAttendanceRecords(args: {
   orgId: string;
@@ -203,6 +409,7 @@ export async function listAttendanceRecords(args: {
   start: string;
   end: string;
   orgMemberIds?: string[];
+  reviewStatus?: string;
 }) {
   const { setting, tz } = await getAttendanceContext(args.orgId);
   const today = localDateAndMinute(new Date(), tz).date;
@@ -211,13 +418,11 @@ export async function listAttendanceRecords(args: {
       orgId: args.orgId,
       date: { gte: args.start, lte: args.end },
       ...(args.orgMemberIds?.length ? { orgMemberId: { in: args.orgMemberIds } } : {}),
+      ...(args.reviewStatus && args.reviewStatus !== "all" ? { reviewStatus: args.reviewStatus } : {}),
     },
     orderBy: [{ date: "desc" }, { createdAt: "asc" }],
-    include: {
-      orgMember: { select: { id: true, name: true, active: true } },
-      clockInBy: { select: { id: true, name: true } },
-      clockOutBy: { select: { id: true, name: true } },
-    },
+    include: recordInclude,
   });
-  return { setting, tz, today, records };
+  const slots = setting ? await getAttendanceSlots(args.orgId, setting) : [];
+  return { setting, tz, today, records, slots };
 }

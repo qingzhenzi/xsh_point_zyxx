@@ -50,6 +50,7 @@ export async function canWriteOrg(
   }
   const perms = Array.isArray(perm) ? perm : [perm];
   const mine = await collectOrgPerms(orgId, user.id);
+
   if (!perms.some((p) => mine.includes(p))) {
     return { ok: false, status: 403, error: "无权操作该组织" };
   }
