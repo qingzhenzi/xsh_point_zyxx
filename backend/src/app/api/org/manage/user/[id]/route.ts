@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
+import { MEMBER_PERM_KEYS, sanitizePerms } from "@/lib/permissions";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
@@ -28,6 +29,8 @@ const updateSchema = z.object({
     .refine((v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "邮箱格式不正确")
     .nullable()
     .optional(),
+  /** 成员级权限（白名单见 lib/permissions.ts；仅绑定账号的成员生效） */
+  permissions: z.array(z.string()).nullable().optional(),
 });
 
 /** 更新组织用户 */
@@ -67,6 +70,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         ...(parsed.data.gender !== undefined && { gender: parsed.data.gender }),
         ...(parsed.data.phone !== undefined && { phone: parsed.data.phone || null }),
         ...(parsed.data.email !== undefined && { email: parsed.data.email || null }),
+        // 成员级权限：白名单过滤 + 去重（空数组/空串归一为 null）
+        ...(parsed.data.permissions !== undefined && {
+          permissions: (() => {
+            const list = sanitizePerms(parsed.data.permissions, MEMBER_PERM_KEYS);
+            return list.length ? JSON.stringify(list) : null;
+          })(),
+        }),
       },
     });
 

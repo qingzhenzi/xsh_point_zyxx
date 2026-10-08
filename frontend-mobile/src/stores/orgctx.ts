@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { orgApi, type Org } from "@/api";
+import { orgApi, attendanceApi, type AttendanceSetting, type Org } from "@/api";
 
 /**
  * 移动端组织上下文：登录后拉取我参与的组织，多组织可切换（localStorage 记忆）。
@@ -60,11 +60,24 @@ export const useOrgCtx = defineStore("orgctx", () => {
     loaded.value = true;
   }
 
+  /** 当前组织考勤配置（懒加载缓存；组织切换后由 loadAttendance 刷新） */
+  const attendSetting = ref<AttendanceSetting | null>(null);
+  const attendLoaded = ref(false);
+  /** 是否启用上班打卡（首页入口门控；未配置视为未启用） */
+  const attendEnabled = computed(() => !!attendSetting.value?.enabled);
+  async function loadAttendance(force = false) {
+    if (!org.value) return;
+    if (attendLoaded.value && !force && attendSetting.value?.orgId === org.value.id) return;
+    attendLoaded.value = true;
+    attendSetting.value = await attendanceApi.getSetting(org.value.id).catch(() => null);
+  }
+
   function select(id: string) {
     const found = orgs.value.find((o) => o.id === id);
     if (!found) return;
     org.value = found;
     localStorage.setItem("m:orgId", id);
+    loadAttendance(true).catch(() => {});
   }
 
   function clear() {
@@ -72,9 +85,11 @@ export const useOrgCtx = defineStore("orgctx", () => {
     org.value = null;
     permsMap.value = {};
     isSuper.value = false;
+    attendSetting.value = null;
+    attendLoaded.value = false;
     loaded.value = false;
     localStorage.removeItem("m:orgId");
   }
 
-  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, isOwnerAnywhere, permsMap, isSuper };
+  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, isOwnerAnywhere, permsMap, isSuper, attendSetting, attendEnabled, loadAttendance };
 });

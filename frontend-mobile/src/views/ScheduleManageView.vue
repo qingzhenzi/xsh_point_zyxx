@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 日程管理列表：创建（多时段+多选池+覆盖模板）/组日程（批次聚合卡片+成员列表+批量结评+动态增删成员）/批量编辑/归档(填原因)/搜索/过期筛选；详情/审核/代提交在独立详情页 schedule-manage/:id */
 import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import {
   orgApi,
@@ -12,6 +12,7 @@ import {
   type PointTemplate,
   type WorkTemplate,
 } from "@/api";
+import { myApi } from "@app/api/my";
 import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
@@ -22,6 +23,7 @@ import { hydrateObj, trackSync, writeCache } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
+const route = useRoute();
 const router = useRouter();
 const ctx = useOrgCtx();
 
@@ -206,6 +208,26 @@ const form = ref({
 /** 代打卡人（可选）：创建后对本次全部日程生效，也可之后在日程详情中单独修改 */
 const proxyPool = ref<{ id: string; name: string }[]>([]);
 const showProxyPick = ref(false);
+const addingSelf = ref(false);
+/** 快选：把我自己加入代打卡人（组长代组员打卡的常见场景） */
+async function addSelfProxy() {
+  if (addingSelf.value) return;
+  addingSelf.value = true;
+  try {
+    const s = await myApi.summary(ctx.orgId!);
+    if (!proxyPool.value.some((p) => p.id === s.member.id)) {
+      proxyPool.value = [...proxyPool.value, { id: s.member.id, name: `${s.member.name}（我）` }];
+      showProxyPick.value = true;
+      showToast({ type: "success", message: "已授权自己代打卡" });
+    } else {
+      showToast("你已在代打卡人中");
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "获取档案失败");
+  } finally {
+    addingSelf.value = false;
+  }
+}
 
 function openCreate() {
   form.value = { title: "", content: "", slotIds: [], pool: [], workTemplateId: "", pointTemplateId: "", failPointTemplateId: "", expireTime: "" };
@@ -887,6 +909,11 @@ onMounted(async () => {
   });
   await loadBase();
   loadPage();
+  // 从「我的日程」页跳转创建（?create=1）：基础数据就绪后自动弹出新建面板
+  if (route.query.create === "1") {
+    router.replace({ query: {} });
+    openCreate();
+  }
 });
 </script>
 
@@ -1206,6 +1233,7 @@ onMounted(async () => {
         <div class="form-sec proxy-sec">
           <span>代打卡人（可选）</span>
           <van-tag v-if="proxyPool.length" plain type="primary" size="mini">已选 {{ proxyPool.length }} 人</van-tag>
+          <span class="sec-action" @click="addSelfProxy">授权自己</span>
           <span class="sec-action" @click="showProxyPick = !showProxyPick">{{ showProxyPick ? "收起" : proxyPool.length ? "修改" : "添加" }}</span>
         </div>
         <div v-if="showProxyPick" class="proxy-pick">

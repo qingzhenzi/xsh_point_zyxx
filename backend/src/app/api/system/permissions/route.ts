@@ -3,6 +3,7 @@ import { ok, fail, handleError } from "@/lib/response";
 import {
   SYSTEM_PERMISSIONS,
   ORG_PERMISSIONS,
+  MEMBER_PERMISSIONS,
   SYSTEM_PERM_TEMPLATES,
   ORG_PERM_TEMPLATES,
 } from "@/lib/permissions";
@@ -21,6 +22,8 @@ export async function GET() {
     return ok({
       system: SYSTEM_PERMISSIONS,
       org: ORG_PERMISSIONS,
+      /** 成员级权限白名单（授予对象：绑定账号的组织成员） */
+      member: MEMBER_PERMISSIONS,
       templates: { system: SYSTEM_PERM_TEMPLATES, org: ORG_PERM_TEMPLATES },
     });
   } catch (e) {

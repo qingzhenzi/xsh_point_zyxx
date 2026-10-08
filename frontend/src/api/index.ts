@@ -208,6 +208,8 @@ export interface OrgMember {
   phone: string | null;
   /** 邮箱（仅编辑页展示） */
   email: string | null;
+  /** 成员级权限（原始 JSON 串；白名单见 systemApi.getPermissions().member；仅绑定账号的成员生效） */
+  permissions?: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -919,6 +921,8 @@ export const orgApi = {
     description?: string;
     userId?: string | null;
     active?: boolean;
+    /** 成员级权限键（白名单见 systemApi.getPermissions().member） */
+    permissions?: string[] | null;
   }) => request<OrgMember>({ method: "POST", url: "/org/manage/user", data }),
   /** 批量添加成员（姓名用空格/换行分隔，后端再去重/跳重）；返回创建与跳过明细 */
   createUsersBatch: (data: { orgId: string; names: string[]; description?: string; active?: boolean }) =>
@@ -937,6 +941,8 @@ export const orgApi = {
       gender?: "male" | "female" | null;
       phone?: string | null;
       email?: string | null;
+      /** 成员级权限键（白名单见 systemApi.getPermissions().member；null/[] = 清空） */
+      permissions?: string[] | null;
     }
   ) => request<OrgMember>({ method: "PATCH", url: `/org/manage/user/${id}`, data }),
   /** 组织用户列表（邀请加入、持 RBAC 权限；查看需 member.manage，编辑仅 owner/超管） */
@@ -1090,6 +1096,8 @@ export const orgApi = {
         phone?: string | null;
         email?: string | null;
         gender?: string | null;
+        /** 成员级权限（原始 JSON 串；仅绑定账号的成员生效） */
+        permissions?: string | null;
       };
       balance: number;
       summary: {
@@ -1584,6 +1592,8 @@ export interface PermTemplate {
 export interface PermissionCatalog {
   system: PermDef[];
   org: PermDef[];
+  /** 成员级权限白名单（授予对象：绑定账号的组织成员） */
+  member: PermDef[];
   templates: { system: PermTemplate[]; org: PermTemplate[] };
 }
 
@@ -1857,4 +1867,97 @@ export const pointRequestApi = {
     }),
   /** 附件地址（移动端 image 预览直接用；下载加 download=1） */
   attachmentUrl: (id: string, download = false) => `/api/org/point-request/attachment/${id}${download ? "?download=1" : ""}`,
+};
+
+// ===== 考勤（上班打卡） =====
+/** 考勤配置（每组织一条；date 归属按系统 task_timezone） */
+export interface AttendanceSetting {
+  id: string;
+  orgId: string;
+  enabled: boolean;
+  /** 打卡日 CSV "0-6"（0=周日） */
+  workdays: string;
+  /** 上班时间 HH:MM */
+  workStart: string;
+  /** 下班时间 HH:MM */
+  workEnd: string;
+  lateAfterMin: number;
+  earlyLeaveMin: number;
+  /** 允许代打卡补登的过去天数 */
+  retroDays: number;
+}
+
+/** 考勤记录（absent 为动态缺卡占位，后端不落库） */
+export interface AttendanceRecord {
+  id?: string;
+  orgId?: string;
+  orgMemberId: string;
+  date: string;
+  clockInAt: string | null;
+  clockInByMemberId?: string | null;
+  clockOutAt: string | null;
+  clockOutByMemberId?: string | null;
+  /** normal/late/early/late_early；absent 占位无 id */
+  status: string;
+  note?: string | null;
+  absent?: true;
+  orgMember?: { id: string; name: string; active: boolean };
+  clockInBy?: { id: string; name: string } | null;
+  clockOutBy?: { id: string; name: string } | null;
+}
+
+export interface AttendanceSettingInput {
+  orgId: string;
+  enabled?: boolean;
+  workdays?: string;
+  workStart?: string;
+  workEnd?: string;
+  lateAfterMin?: number;
+  earlyLeaveMin?: number;
+  retroDays?: number;
+}
+
+export const attendanceApi = {
+  /** 组织考勤配置（登录成员即可读；未配置返回 null） */
+  getSetting: (orgId: string) =>
+    request<AttendanceSetting | null>({ method: "GET", url: "/org/attendance/setting", params: { orgId } }),
+  /** 保存考勤配置（需 org.attendance.manage） */
+  saveSetting: (data: AttendanceSettingInput) =>
+    request<AttendanceSetting>({ method: "PUT", url: "/org/attendance/setting", data }),
+  /** 上班/下班打卡（本人；orgMemberId 缺省 = 自己） */
+  clock: (data: { orgId: string; action: "in" | "out"; date?: string; note?: string }) =>
+    request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
+      method: "POST",
+      url: "/org/attendance/clock",
+      data,
+    }),
+  /** 代打卡（需成员级 member.attendance.proxy） */
+  clockFor: (data: { orgId: string; orgMemberId: string; action: "in" | "out"; date?: string; note?: string }) =>
+    request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
+      method: "POST",
+      url: "/org/attendance/clock",
+      data,
+    }),
+  /** 我的考勤：配置 + 今日状态 + 月记录（含动态缺卡占位） */
+  me: (orgId: string, month?: string) =>
+    request<{
+      setting: AttendanceSetting | null;
+      today: string;
+      month: string;
+      member: { id: string; name: string; canProxy: boolean };
+      todayRecord: AttendanceRecord | null;
+      records: AttendanceRecord[];
+    }>({ method: "GET", url: "/org/attendance/me", params: { orgId, ...(month && { month }) } }),
+  /** 全员考勤（需 org.attendance.manage）：date 某日全员，或 start/end 区间 + orgMemberIds */
+  records: (
+    orgId: string,
+    params?: { date?: string; start?: string; end?: string; orgMemberIds?: string }
+  ) =>
+    request<{
+      setting: AttendanceSetting | null;
+      start: string;
+      end: string;
+      records: AttendanceRecord[];
+      members: { id: string; name: string; userId: string | null; description: string | null }[];
+    }>({ method: "GET", url: "/org/attendance/records", params: { orgId, ...params } }),
 };

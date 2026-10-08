@@ -51,6 +51,8 @@ onMounted(() => {
   loadBanners();
   // 组织上下文后台刷新；orgId 校正/首次出现时由 watch 触发重载（含新组织缓存先行）
   void ctx.load().catch(() => {});
+  // 考勤启用状态（决定「上班打卡」入口；失败静默）
+  void ctx.loadAttendance().catch(() => {});
   document.addEventListener("visibilitychange", onVisible);
 });
 
@@ -136,6 +138,7 @@ interface GridItem {
 const basicItems = computed<GridItem[]>(() => [
   { icon: "calendar-o", text: "我的日程", to: "/schedule", show: true },
   { icon: "gold-coin-o", text: "我的积分", to: "/points", show: true },
+  { icon: "clock-o", text: "上班打卡", to: "/attendance", show: ctx.attendEnabled },
   { icon: "edit", text: "提交申请", to: "/schedule", show: true },
   { icon: "volume-o", text: "组织公告", to: "/notices", show: true },
 ]);

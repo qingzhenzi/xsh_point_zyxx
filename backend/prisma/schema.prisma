@@ -224,6 +224,8 @@ model Org {
   owner               User                 @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
   orgMembers          OrgMember[]
   orgUsers            OrgUser[]
+  attendanceSetting   AttendanceSetting?
+  attendanceRecords   AttendanceRecord[]
   workTemplates       WorkTemplate[]
   groupPresets        GroupPreset[]
   groupMembers        GroupMember[]
@@ -255,6 +257,8 @@ model OrgMember {
   phone       String?
   /// 邮箱（选填；仅编辑页展示）
   email       String?
+  /// 成员级权限（JSON 数组；白名单见 lib/permissions.ts MEMBER_PERMISSIONS；仅绑定账号的成员生效）
+  permissions String?
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
@@ -272,6 +276,11 @@ model OrgMember {
   taskTargets      ScheduledTaskTarget[]
   /// 被授权代打卡的日程（ScheduleProxySubmitter）
   proxySubmissions ScheduleProxySubmitter[] @relation("ScheduleProxySubmitters")
+  /// 考勤记录（本人）
+  attendanceRecords AttendanceRecord[]
+  /// 代打卡的上班/下班记录
+  attendanceClockIns  AttendanceRecord[] @relation("attendanceClockInBy")
+  attendanceClockOuts AttendanceRecord[] @relation("attendanceClockOutBy")
 
   @@unique([orgId, userId])
   @@map("org_member")
@@ -939,4 +948,63 @@ model RateCounter {
 
   @@index([updatedAt])
   @@map("rate_counter")
+}
+
+// ===== 考勤（上班打卡）配置：每组织一条 =====
+model AttendanceSetting {
+  id        String  @id @default(cuid())
+  orgId     String  @unique @map("org_id")
+  /// 是否启用上班打卡（关闭时成员端入口隐藏/接口拦截）
+  enabled   Boolean @default(false)
+  /// 打卡日（周几），逗号分隔 "0-6"（0=周日），如 "1,2,3,4,5"
+  workdays  String  @default("1,2,3,4,5")
+  /// 上班时间 HH:MM（此前打卡视为正常；超过 workStart+lateAfterMin 记迟到）
+  workStart String  @default("08:00")
+  /// 下班时间 HH:MM（此后打卡视为正常；早于 workEnd-earlyLeaveMin 记早退）
+  workEnd   String  @default("17:00")
+  /// 迟到阈值（分钟；上班时间后 N 分钟内仍算正常）
+  lateAfterMin    Int @default(10)  @map("late_after_min")
+  /// 早退阈值（分钟；下班时间前 N 分钟内离开仍算正常）
+  earlyLeaveMin   Int @default(10)  @map("early_leave_min")
+  /// 允许代打卡补登的过去天数（0 = 仅当天）
+  retroDays       Int @default(1)   @map("retro_days")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org Org @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("attendance_setting")
+}
+
+// ===== 考勤记录（每成员每日一条；打卡/代打卡落库） =====
+model AttendanceRecord {
+  id           String    @id @default(cuid())
+  orgId        String    @map("org_id")
+  orgMemberId  String    @map("org_member_id")
+  /// 归属日期（组织本地时区 yyyy-MM-dd；跨零点下班按打卡时刻归属当日记录）
+  date         String
+  /// 上班打卡时间（空 = 未打）
+  clockInAt    DateTime? @map("clock_in_at")
+  /// 上班打卡操作人成员（本人打卡 = 与 orgMemberId 相同；代打卡 = 授权成员）
+  clockInByMemberId  String? @map("clock_in_by_member_id")
+  /// 下班打卡时间（空 = 未打）
+  clockOutAt   DateTime? @map("clock_out_at")
+  /// 下班打卡操作人成员
+  clockOutByMemberId String? @map("clock_out_by_member_id")
+  /// normal 正常 / late 迟到 / early 早退 / late_early 迟到+早退（随打卡即时计算）
+  status       String    @default("normal")
+  /// 备注（代打卡原因等）
+  note         String?
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  org        Org        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgMember  OrgMember  @relation(fields: [orgMemberId], references: [id], onDelete: Cascade)
+  clockInBy  OrgMember? @relation("attendanceClockInBy", fields: [clockInByMemberId], references: [id], onDelete: SetNull)
+  clockOutBy OrgMember? @relation("attendanceClockOutBy", fields: [clockOutByMemberId], references: [id], onDelete: SetNull)
+
+  @@unique([orgMemberId, date])
+  @@index([orgId, date])
+  @@index([orgMemberId, date])
+  @@map("attendance_record")
 }

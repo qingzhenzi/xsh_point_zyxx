@@ -65,14 +65,15 @@ export default defineConfig({
     host: true,
     // 允许通过绑定域名访问 dev server（否则 Vite 会拦截 Host 不在白名单的请求）
     allowedHosts: ["edu.sgrkvp.top"],
-    proxy: { "/api": "http://localhost:3000" },
+    // 后端地址可用 BACKEND 环境变量覆盖（如连生产：BACKEND=https://sc-edu.example.com），默认本地 :3000
+    proxy: { "/api": { target: process.env.BACKEND || "http://localhost:3000", changeOrigin: true } },
   },
   // preview 同样需要 LAN 监听 + API 代理（手机真机验证生产构建）
   preview: {
     port: 4174,
     host: true,
     allowedHosts: ["edu.sgrkvp.top"],
-    proxy: { "/api": "http://localhost:3000" },
+    proxy: { "/api": { target: process.env.BACKEND || "http://localhost:3000", changeOrigin: true } },
   },
   build: { outDir: "dist" },
 });

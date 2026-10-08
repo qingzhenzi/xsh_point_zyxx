@@ -170,6 +170,12 @@ function openDetail(item: Schedule) {
 
 const emptyText = computed(() => (proxy.value === "1" ? "暂无待代打卡的日程" : ctx.org ? "当前组织暂无日程" : "请先在「我的」中选择组织"));
 
+/** 跳转日程管理并直接打开新建面板（需 org.schedule.submit，成员级权限亦可） */
+function goCreate() {
+  navigator.vibrate?.(10);
+  router.push({ path: "/schedule-manage", query: { create: "1" } });
+}
+
 /** 代打卡视图按批次聚合：同 batchId（同一次创建的组日程）合为一张卡；单条授权仍走原详情页。 */
 const proxyGroups = computed(() => {
   if (proxy.value !== "1") return null;
@@ -232,7 +238,11 @@ watch(
 
 <template>
   <div class="schedule-page">
-    <van-nav-bar title="我的日程" fixed placeholder />
+    <van-nav-bar title="我的日程" fixed placeholder>
+      <template #right>
+        <span v-if="ctx.perm('org.schedule.submit')" class="nav-create" @click="goCreate">＋ 创建</span>
+      </template>
+    </van-nav-bar>
     <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="status-chips">
       <van-tag
@@ -326,6 +336,7 @@ watch(
 
 <style scoped>
 .schedule-page { padding-bottom: calc(66px + var(--safe-bottom)); }
+.nav-create { color: #1989fa; font-weight: 500; }
 .status-chips {
   display: flex;
   gap: 8px;

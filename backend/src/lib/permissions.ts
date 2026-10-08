@@ -22,6 +22,7 @@ export const SYSTEM_PERMISSIONS: PermDef[] = [
 
 /** 组织级权限（授予对象：绑定账号的组织成员；owner / superadmin 全有） */
 export const ORG_PERMISSIONS: PermDef[] = [
+  { key: "org.attendance.manage", label: "考勤管理", desc: "上班打卡配置与全员考勤记录查看" },
   { key: "org.member.manage", label: "成员管理", desc: "添加/编辑/删除成员、绑定账号、查看成员统计" },
   { key: "org.member.export", label: "成员导出", desc: "查看成员列表并导出 CSV" },
   { key: "org.point.exec", label: "积分发放", desc: "发放/扣减积分（写入流水）" },
@@ -44,6 +45,21 @@ export const ORG_PERMISSIONS: PermDef[] = [
 
 export const SYSTEM_PERM_KEYS = SYSTEM_PERMISSIONS.map((p) => p.key);
 export const ORG_PERM_KEYS = ORG_PERMISSIONS.map((p) => p.key);
+
+/**
+ * 成员级权限白名单（挂在 OrgMember.permissions，JSON 数组）。
+ * 与组织用户（OrgUser）共用组织级权限键（org.*），另含成员专属键（member.*）。
+ * 仅绑定系统账号且启用中的成员生效；owner / superadmin 天然全有。
+ */
+export const MEMBER_PERMISSIONS: PermDef[] = [
+  { key: "org.schedule.submit", label: "日程创建", desc: "为组织内成员创建日程（可配置时段/模板/代打卡人）" },
+  { key: "org.schedule.review", label: "日程审核", desc: "查看与审核成员提交的日程申请" },
+  { key: "org.point.request", label: "积分申请", desc: "自助提交积分申请" },
+  { key: "org.point.review", label: "积分审核", desc: "审核成员提交的积分申请" },
+  { key: "member.attendance.proxy", label: "上班代打卡", desc: "为组织内成员上班打卡（组员无手机时由组长代打）" },
+];
+
+export const MEMBER_PERM_KEYS = MEMBER_PERMISSIONS.map((p) => p.key);
 
 /** 组织权限默认模板（owner 授权快捷预设） */
 export const ORG_PERM_TEMPLATES: { key: string; name: string; description: string; permissions: string[] }[] = [
@@ -115,6 +131,12 @@ export function parsePerms(json: string | null | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+/** 成员级权限判定：仅白名单内键有效 */
+export function memberPermsAllow(permsJson: string | null | undefined, key: string): boolean {
+  if (!permsJson) return false;
+  return parsePerms(permsJson).includes(key) && MEMBER_PERM_KEYS.includes(key);
 }
 
 /** 系统级权限判定：superadmin 忽略权限表全有 */

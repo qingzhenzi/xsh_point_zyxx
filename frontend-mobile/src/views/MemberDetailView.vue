@@ -3,12 +3,13 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, type PointTemplate, type PointLog, type TimeSlot } from "@/api";
+import { orgApi, systemApi, type PointTemplate, type PointLog, type TimeSlot, type PermDef } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import TrendBars from "@app/components/TrendBars.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import PermEditor from "@app/components/PermEditor.vue";
 import { useSafeBack } from "@app/composables/navigation";
 
 const onBack = useSafeBack();
@@ -149,6 +150,49 @@ async function saveEdit() {
     load();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "保存失败");
+  }
+}
+
+/* ---------- 成员级权限（日程创建/审核、积分申请/审核、上班代打卡；仅绑定账号生效） ---------- */
+const memberPermCatalog = ref<PermDef[]>([]);
+const showPerms = ref(false);
+const permKeys = ref<string[]>([]);
+const permSaving = ref(false);
+const permLabels = computed(() =>
+  permKeys.value.map((k) => memberPermCatalog.value.find((p) => p.key === k)?.label ?? k).join("、")
+);
+async function openPerms() {
+  if (!member.value) return;
+  if (!memberPermCatalog.value.length) {
+    try {
+      memberPermCatalog.value = (await systemApi.getPermissions()).member;
+    } catch {
+      memberPermCatalog.value = [];
+    }
+  }
+  // 从 stats.user 原始 JSON 串解析已选键（白名单外键忽略）
+  let saved: string[] = [];
+  try {
+    const raw = (stats.value?.user as { permissions?: string | null } | null)?.permissions;
+    saved = raw ? (JSON.parse(raw) as string[]) : [];
+  } catch {
+    saved = [];
+  }
+  const valid = new Set(memberPermCatalog.value.map((p) => p.key));
+  permKeys.value = saved.filter((k) => valid.has(k));
+  showPerms.value = true;
+}
+async function savePerms() {
+  permSaving.value = true;
+  try {
+    await orgApi.updateUser(memberId, { orgId: ctx.orgId!, permissions: permKeys.value });
+    showToast({ type: "success", message: "权限已保存" });
+    showPerms.value = false;
+    load();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    permSaving.value = false;
   }
 }
 
@@ -409,6 +453,16 @@ onMounted(() => {
         <van-button round :type="member.active ? 'danger' : 'success'" plain @click="toggleArchive">{{ member.active ? "归档" : "恢复" }}</van-button>
       </div>
 
+      <!-- 成员级权限（仅绑定账号的成员生效） -->
+      <div class="m-card perm-card" @click="openPerms">
+        <div class="perm-head">
+          <span class="sec-title-plain">成员权限</span>
+          <van-icon name="arrow" class="perm-arrow" />
+        </div>
+        <div class="perm-val" :class="{ none: !permLabels }">{{ permLabels || "未授予（可授予日程创建/审核、积分申请/审核、上班代打卡等）" }}</div>
+        <div v-if="!member.boundEmail" class="perm-tip">该成员未绑定系统账号，权限暂不生效</div>
+      </div>
+
       <!-- 流水（默认折叠，展开查看全部） -->
       <div class="sec-title log-title logs-toggle" @click="toggleLogs">
         积分流水
@@ -491,6 +545,19 @@ onMounted(() => {
       </div>
     </van-popup>
 
+    <!-- 成员级权限编辑弹层 -->
+    <van-popup v-model:show="showPerms" position="bottom" round :style="{ height: '70vh' }">
+      <div class="popup-title">成员权限</div>
+      <div class="perm-popup-body">
+        <div class="perm-warn" v-if="!member?.boundEmail">该成员未绑定系统账号，保存后权限暂不生效（绑定后自动生效）</div>
+        <PermEditor v-model="permKeys" :catalog="memberPermCatalog" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showPerms = false">取消</van-button>
+        <van-button block round type="primary" :loading="permSaving" @click="savePerms">保存</van-button>
+      </div>
+    </van-popup>
+
     <!-- 流水详情弹层 -->
     <van-popup :show="showLogDetail" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showLogDetail = false)">
       <template v-if="logDetail">
@@ -567,6 +634,15 @@ onMounted(() => {
 .tpl-sum.minus { color: #ee0a24; }
 .actions-row { display: flex; gap: 12px; padding: 16px; }
 .actions-row .van-button { flex: 1; }
+/* 成员级权限卡片 */
+.perm-card { margin: 0 16px 8px; padding: 12px 14px; border-radius: 10px; cursor: pointer; }
+.perm-head { display: flex; align-items: center; justify-content: space-between; }
+.perm-arrow { color: #c8c9cc; }
+.perm-val { margin-top: 6px; font-size: 13px; color: #323233; line-height: 1.5; }
+.perm-val.none { color: #969799; }
+.perm-tip { margin-top: 4px; font-size: 12px; color: #ff976a; }
+.perm-popup-body { overflow-y: auto; padding: 8px 16px 16px; height: calc(100% - 100px); }
+.perm-warn { margin-bottom: 10px; padding: 8px 12px; border-radius: 8px; background: #fff7f0; color: #ff976a; font-size: 12px; }
 .log-date-row { display: flex; align-items: center; gap: 8px; padding: 8px 16px; }
 .date-tag { display: inline-flex; align-items: center; gap: 4px; }
 .log-row { display: flex; align-items: center; gap: 10px; background: #fff; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; cursor: pointer; }

@@ -7,6 +7,7 @@ import { buildOrgMemberWhere } from "@/lib/org-user";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { runMemberCreatedTasks } from "@/lib/scheduler";
+import { MEMBER_PERM_KEYS, sanitizePerms } from "@/lib/permissions";
 
 /** 组织用户列表（含积分余额，分页；支持关键词/状态/绑定/组/工作/余额范围筛选与排序） */
 export async function GET(req: Request) {
@@ -46,6 +47,8 @@ const createSchema = z.object({
   description: z.string().nullish(),
   userId: z.string().nullable().optional(), // 绑定系统用户（可为空，仅组织内成员）
   active: z.boolean().default(true),
+  /** 成员级权限（白名单见 lib/permissions.ts；仅绑定账号的成员生效） */
+  permissions: z.array(z.string()).nullable().optional(),
 });
 
 /** 添加组织用户 */
@@ -58,7 +61,7 @@ export async function POST(req: Request) {
     const parsed = createSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, name, description, userId, active } = parsed.data;
+    const { orgId, name, description, userId, active, permissions } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.member.manage");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
@@ -73,7 +76,19 @@ export async function POST(req: Request) {
     }
 
     const orgMember = await prisma.orgMember.create({
-      data: { orgId, name, description, userId, active },
+      data: {
+        orgId,
+        name,
+        description,
+        userId,
+        active,
+        ...(permissions !== undefined && {
+          permissions: (() => {
+            const list = sanitizePerms(permissions, MEMBER_PERM_KEYS);
+            return list.length ? JSON.stringify(list) : null;
+          })(),
+        }),
+      },
     });
 
     await recordAudit({

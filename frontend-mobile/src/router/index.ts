@@ -33,6 +33,7 @@ const router = createRouter({
         { path: "schedule-manage", name: "scheduleManage", component: () => import("@app/views/ScheduleManageView.vue") },
         { path: "schedule-manage/:id", name: "scheduleManageDetail", component: () => import("@app/views/ScheduleManageDetailView.vue") },
         { path: "point-request", name: "pointRequest", component: () => import("@app/views/PointRequestView.vue") },
+        { path: "attendance", name: "attendance", component: () => import("@app/views/AttendanceView.vue") },
         { path: "point-review", name: "pointReview", component: () => import("@app/views/PointReviewView.vue") },
         { path: "archive", name: "archive", component: () => import("@app/views/ArchiveView.vue") },
         { path: "orgusers", name: "orgusers", component: () => import("@app/views/OrgUsersView.vue") },
