@@ -1142,7 +1142,7 @@ onMounted(async () => {
         <van-cell-group inset>
           <van-field v-model="proxyBatchForm.title" label="标题" placeholder="申请标题（选填）" maxlength="60" />
           <van-field v-model="proxyBatchForm.content" label="说明" type="textarea" rows="2" autosize placeholder="补充说明（选填），建议注明代提交原因" maxlength="500" />
-          <van-field v-if="proxyBatchAllowPoint" v-model.number="proxyBatchForm.point" label="期望分值" type="digit" placeholder="留空按模板默认分值" />
+          <van-field v-if="proxyBatchAllowPoint" v-model.number="proxyBatchForm.point" label="期望分值" type="number" placeholder="留空按模板默认分值；可填负数（范围内）" />
         </van-cell-group>
         <div class="form-hint">预计提交 {{ proxyBatchTargets.length }} × {{ proxyBatchForm.slotIds.length }} = {{ proxyBatchJobCount }} 条申请；提交后可在本弹层勾选后批量结评</div>
         <div style="height: 12px" />

@@ -746,7 +746,7 @@ async function doRestore() {
         </div>
         <van-field v-model="proxyForm.title" label="标题" placeholder="申请标题（选填）" maxlength="60" />
         <van-field v-model="proxyForm.content" label="说明" type="textarea" rows="2" autosize placeholder="补充说明（选填），建议注明代提交原因" maxlength="500" />
-        <van-field v-if="allowCustomPoint" v-model.number="proxyForm.point" label="期望分值" type="digit" placeholder="留空按模板默认分值" />
+        <van-field v-if="allowCustomPoint" v-model.number="proxyForm.point" label="期望分值" type="number" placeholder="留空按模板默认分值；可填负数（范围内）" />
         <!-- 附件 -->
         <div class="form-sec">附件（最多 {{ Math.min(3, upLimits.maxCount) }} 个，单个 ≤{{ upLimits.maxSizeMb }}MB）</div>
         <div class="up-area">

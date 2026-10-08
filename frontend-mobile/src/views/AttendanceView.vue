@@ -311,6 +311,11 @@ const showProxy = ref(false);
 usePopupBack(showProxy);
 const proxyRecords = ref<AttendanceRecord[]>([]);
 const proxyMembers = ref<{ id: string; name: string; userId: string | null }[]>([]);
+const proxyQ = ref("");
+const proxyMembersFiltered = computed(() => {
+  const q = proxyQ.value.trim();
+  return q ? proxyMembers.value.filter((m) => m.name.includes(q)) : proxyMembers.value;
+});
 const proxyLoading = ref(false);
 function memberTodayStatus(memberId: string): AttendanceRecord | undefined {
   return proxyRecords.value.find((r) => r.orgMemberId === memberId);
@@ -767,8 +772,8 @@ watch(
         <div v-if="canProxy" class="proxy-entry" @click="openProxy">
           <van-icon name="friends-o" class="proxy-icon" />
           <div class="proxy-text">
-            <b>为组员打卡</b>
-            <span>组员没手机时由你代打（可补登最近 {{ setting.retroDays }} 天）</span>
+            <b>为其他成员打卡</b>
+            <span>其他成员没手机时由你代打（可补登最近 {{ setting.retroDays }} 天）</span>
           </div>
           <van-icon name="arrow" class="proxy-arrow" />
         </div>
@@ -884,8 +889,9 @@ watch(
 
     <!-- 代打卡成员列表（单选代打 / 勾选批量） -->
     <van-popup :show="showProxy" position="bottom" round :style="{ height: '76vh' }" @update:show="(v: boolean) => !v && (showProxy = false)">
-      <div class="popup-title">为组员打卡（{{ dateLabel(today) }}）</div>
+      <div class="popup-title">为其他成员打卡（{{ dateLabel(today) }}）</div>
       <div class="popup-body">
+        <van-search v-model="proxyQ" placeholder="搜索成员姓名" />
         <div class="batch-bar">
           <span class="batch-check" @click="toggleBatchAll">
             <van-icon :name="batchAll ? 'checked' : 'circle'" :class="{ on: batchAll }" />
@@ -898,7 +904,7 @@ watch(
         </div>
         <div class="batch-tip">点成员单独打卡（可附照片）；勾选后批量打卡（填统一原因）</div>
         <div class="pt-list">
-          <div v-for="m in proxyMembers" :key="m.id" class="pt-row" @click="pickMember(m)">
+          <div v-for="m in proxyMembersFiltered" :key="m.id" class="pt-row" @click="pickMember(m)">
             <span class="batch-check row" @click.stop="toggleBatchMember(m.id)">
               <van-icon :name="batchSelected.includes(m.id) ? 'checked' : 'circle'" :class="{ on: batchSelected.includes(m.id) }" />
             </span>
@@ -912,7 +918,7 @@ watch(
             </template>
             <van-icon name="arrow" class="pt-arrow" />
           </div>
-          <van-empty v-if="!proxyLoading && !proxyMembers.length" description="组织暂无成员" />
+          <van-empty v-if="!proxyLoading && !proxyMembersFiltered.length" :description="proxyMembers.length ? '无匹配成员' : '组织暂无成员'" />
         </div>
       </div>
     </van-popup>

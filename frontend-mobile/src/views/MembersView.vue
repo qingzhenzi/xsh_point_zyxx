@@ -830,8 +830,8 @@ onMounted(() => {
           <span class="chip" :class="{ on: !filters.workTemplateId }" @click="filters.workTemplateId = ''">全部工作</span>
           <span v-for="w in works" :key="w.id" class="chip" :class="{ on: filters.workTemplateId === w.id }" @click="filters.workTemplateId = w.id">{{ w.name }}</span>
         </div>
-        <van-field v-model.number="filters.minPoint" label="积分 ≥" type="digit" placeholder="下限" />
-        <van-field v-model.number="filters.maxPoint" label="积分 ≤" type="digit" placeholder="上限" />
+        <van-field v-model.number="filters.minPoint" label="积分 ≥" type="number" placeholder="下限" />
+        <van-field v-model.number="filters.maxPoint" label="积分 ≤" type="number" placeholder="上限（可负）" />
         <van-field label="排序">
           <template #input>
             <div class="chips" style="padding: 0">
