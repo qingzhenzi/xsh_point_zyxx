@@ -36,8 +36,9 @@ const STATUS: Record<string, { text: string; type: "primary" | "success" | "dang
 
 const isExpired = (r: Schedule) => !!r.expireTime && new Date(r.expireTime) < new Date();
 /** 行是否可代提交（与后端拦截规则对齐的前端预判；多时段待审时仍可能有余下时段，交后端逐时段判定） */
+/** 已过期但未处理的日程允许代提交（代打卡的核心场景即过期补交，后端同样放行） */
 const rowSubmittable = (r: Schedule) => {
-  if (r.status !== "pending" || isExpired(r)) return false;
+  if (r.status !== "pending") return false;
   if (r.openAwaiting) return (r.slots?.length ?? 0) > 1;
   return true;
 };
@@ -50,8 +51,9 @@ const stat = computed(() => {
   const expired = pending.filter(isExpired).length;
   const done = rows.value.filter((r) => r.status === "done").length;
   const failed = rows.value.filter((r) => r.status === "failed").length;
-  const auditing = pending.filter((r) => !isExpired(r) && (r._count?.changeRequests ?? 0) > 0).length;
-  return { n: rows.value.length, done, failed, auditing, expired, todo: pending.length - expired - auditing };
+  const auditing = pending.filter((r) => (r._count?.changeRequests ?? 0) > 0 && (r.slots?.length ?? 0) <= 1).length;
+  // 已过期未处理日程现在可代提交，计入待办；已过期数仅作角标提示
+  return { n: rows.value.length, done, failed, auditing, expired, todo: pending.length - auditing };
 });
 const slotNames = computed(() => {
   const seen = new Map<string, string>();

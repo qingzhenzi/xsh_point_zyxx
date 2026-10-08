@@ -1002,6 +1002,10 @@ watch(
             <template #label>范围 {{ currentTemplate.minPoint ?? "-∞" }} ~ {{ currentTemplate.maxPoint ?? "+∞" }}；留空按模板默认 {{ currentTemplate.point }} 分</template>
             <van-stepper v-model="reviewPoint" :min="currentTemplate.minPoint ?? -999" :max="currentTemplate.maxPoint ?? 999" :default-value="currentTemplate.point" />
           </van-cell>
+          <van-cell v-else-if="currentTemplate" center title="分值">
+            <template #label>固定分模板，分值不可调整</template>
+            <span>{{ currentTemplate.point }} 分</span>
+          </van-cell>
           <van-field v-model="reviewContent" label="审核意见" type="textarea" rows="2" autosize maxlength="200" placeholder="选填，将显示在记录与事件流" />
         </van-cell-group>
         <div style="height: 16px" />
