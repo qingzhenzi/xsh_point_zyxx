@@ -506,17 +506,17 @@ const reviewTitle = computed(() => {
   if (t.length === 1) return `直接结评 · ${t[0].title}${t[0].orgMember?.name ? ` · ${t[0].orgMember.name}` : ""}`;
   return `批量结评 · ${t.length} 名成员`;
 });
-/** 所选成员日程时段并集（组日程时段一致；个别成员缺失时提交时按各自日程过滤） */
-function slotsUnion(rows: Schedule[]): ScheduleSlotInfo[] {
+/** 所选成员的时段并集（按 timeSlotId 去重）：同一时段在每个成员日程里是独立记录，不去重会把「3人×3时段」展开成 9 个重复时段 */
+function timeSlotUnion(rows: Schedule[]): ScheduleSlotInfo[] {
   const map = new Map<string, ScheduleSlotInfo>();
-  for (const r of rows) for (const s of r.slots ?? []) if (!map.has(s.id)) map.set(s.id, s);
+  for (const r of rows) for (const s of r.slots ?? []) if (!map.has(s.timeSlotId)) map.set(s.timeSlotId, s);
   return [...map.values()];
 }
-/** 结评可选时段：单条 = 该日程的时段；批量 = 所选成员时段并集 */
+/** 结评可选时段：单条 = 该日程的时段；批量 = 所选成员时段并集（按时段去重） */
 const reviewSlots = computed<ScheduleSlotInfo[]>(() => {
   const rows = reviewTargets.value;
   if (!rows.length) return [];
-  return rows.length === 1 ? rows[0].slots ?? [] : slotsUnion(rows);
+  return timeSlotUnion(rows);
 });
 const reviewAllPicked = computed(() => reviewSlots.value.length > 0 && reviewForm.value.slotIds.length === reviewSlots.value.length);
 function toggleReviewSlot(id: string) {
@@ -531,13 +531,13 @@ function toggleReviewSlotsAll() {
 const canReject = computed(() => reviewTargets.value.length === 1 && !!reviewTargets.value[0].openRequestId);
 function openReviewSingle(s: Schedule) {
   reviewTargets.value = [s];
-  // 默认全选时段：多时段日程按时段结评，每个时段各记一条状态记录并独立发分
-  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: (s.slots ?? []).map((x) => x.id) };
+  // 默认全选时段（存 timeSlotId，提交时逐成员映射到各自的时段记录）：多时段日程按时段结评，每个时段各记一条状态记录并独立发分
+  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: [...new Set((s.slots ?? []).map((x) => x.timeSlotId))] };
 }
 function openBatchReview() {
   if (!selPending.value.length) return showToast("请先勾选进行中的成员");
   reviewTargets.value = selPending.value;
-  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: slotsUnion(selPending.value).map((s) => s.id) };
+  reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: timeSlotUnion(selPending.value).map((s) => s.timeSlotId) };
   showBatch.value = false;
 }
 async function doReview() {
@@ -574,15 +574,16 @@ async function doReview() {
     }
     const multiSlot = reviewSlots.value.length > 1;
     if (multiSlot && !reviewForm.value.slotIds.length) return showToast("请至少勾选一个结评时段");
-    // 逐成员构造结评时段：所选时段 ∩ 该成员自己的时段（个别成员缺失时段时回退为其全部时段）。
+    // 逐成员构造结评时段：勾选的是时段模板 id（timeSlotId），映射到该成员自己的时段记录 id（后端校验时段必须属于该日程）。
+    // 该成员没有所选时段时跳过（不回退全部时段，避免误结评用户未勾选的时段）。
     // 多时段日程一律按时段结评：每个时段各记一条状态记录并独立发分，全部时段处理后日程自动完成；
     // 整条结评不会标记时段发放，会留下时段“未发放”的残留状态
     const buildBody = (t: Schedule) => {
       let timeSlotIds: string[] | undefined;
       if (multiSlot) {
-        const own = (t.slots ?? []).map((s) => s.id);
-        const picked = reviewForm.value.slotIds.filter((id) => own.includes(id));
-        timeSlotIds = picked.length ? picked : own;
+        const own = (t.slots ?? []).filter((s) => reviewForm.value.slotIds.includes(s.timeSlotId)).map((s) => s.id);
+        if (!own.length) return null;
+        timeSlotIds = own;
       }
       return {
         targetType: reviewForm.value.targetType as "done" | "failed",
@@ -592,8 +593,13 @@ async function doReview() {
       };
     };
     for (const t of targets) {
+      const body = buildBody(t);
+      if (!body) {
+        errs.push(`${t.orgMember?.name ?? "成员"}：无所选结评时段，已跳过`);
+        continue;
+      }
       try {
-        await orgApi.schedule.review(t.id, buildBody(t));
+        await orgApi.schedule.review(t.id, body);
         okN++;
       } catch (e) {
         errs.push(`${t.orgMember?.name ?? "成员"}：${e instanceof Error ? e.message : "失败"}`);
@@ -640,19 +646,19 @@ function toggleProxyBatchSlot(id: string) {
   navigator.vibrate?.(8);
 }
 function toggleProxyBatchSlotsAll() {
-  proxyBatchForm.value.slotIds = proxyBatchForm.value.slotIds.length === proxyBatchSlots.value.length ? [] : proxyBatchSlots.value.map((s) => s.id);
+  proxyBatchForm.value.slotIds = proxyBatchForm.value.slotIds.length === proxyBatchSlots.value.length ? [] : proxyBatchSlots.value.map((s) => s.timeSlotId);
 }
 function openBatchProxy() {
   if (!selPending.value.length) return showToast("请先勾选进行中的成员");
   proxyBatchTargets.value = selPending.value;
-  proxyBatchSlots.value = slotsUnion(selPending.value);
-  proxyBatchForm.value = { targetType: "done", slotIds: proxyBatchSlots.value.map((s) => s.id), title: "", content: "", point: undefined };
+  proxyBatchSlots.value = timeSlotUnion(selPending.value);
+  proxyBatchForm.value = { targetType: "done", slotIds: proxyBatchSlots.value.map((s) => s.timeSlotId), title: "", content: "", point: undefined };
   showBatch.value = false;
   showProxyBatch.value = true;
 }
-/** 某成员某时段是否不可代提交：已发放 / 已有待审申请 / 无此时段 */
-function proxyBatchSkipReason(row: Schedule, slotId: string): string | null {
-  const slot = (row.slots ?? []).find((s) => s.id === slotId);
+/** 某成员某时段（按时段模板 id 匹配该成员自己的时段记录）是否不可代提交：已发放 / 已有待审申请 / 无此时段 */
+function proxyBatchSkipReason(row: Schedule, timeSlotId: string): string | null {
+  const slot = (row.slots ?? []).find((s) => s.timeSlotId === timeSlotId);
   if (!slot) return "无此时段";
   if (proxyBatchForm.value.targetType === "done" && slot.rewardIssuedAt) return "已发奖励";
   if (proxyBatchForm.value.targetType === "failed" && slot.punishIssuedAt) return "已发负奖励";
@@ -673,12 +679,13 @@ async function doProxyBatch() {
   const jobs: { row: Schedule; slot: ScheduleSlotInfo }[] = [];
   const skips: string[] = [];
   for (const row of proxyBatchTargets.value) {
-    for (const sid of f.slotIds) {
-      const slot = proxyBatchSlots.value.find((s) => s.id === sid);
-      if (!slot) continue;
-      const reason = proxyBatchSkipReason(row, sid);
-      if (reason) skips.push(`${row.orgMember?.name ?? "—"}·${slot.timeSlot?.name ?? "时段"}：${reason}`);
-      else jobs.push({ row, slot });
+    for (const tsid of f.slotIds) {
+      const tpl = proxyBatchSlots.value.find((s) => s.timeSlotId === tsid);
+      if (!tpl) continue;
+      const reason = proxyBatchSkipReason(row, tsid);
+      if (reason) skips.push(`${row.orgMember?.name ?? "—"}·${tpl.timeSlot?.name ?? "时段"}：${reason}`);
+      // 勾选的是时段模板 id：落到该成员自己的时段记录上提交（后端按 scheduleSlotId 校验授权/状态/时段占用）
+      else jobs.push({ row, slot: (row.slots ?? []).find((s) => s.timeSlotId === tsid)! });
     }
   }
   if (!jobs.length) {
@@ -1102,7 +1109,7 @@ onMounted(async () => {
           <span v-if="proxyBatchSlots.length" class="sec-action" @click="toggleProxyBatchSlotsAll">{{ proxyBatchForm.slotIds.length === proxyBatchSlots.length ? "清空" : "全选" }}</span>
         </div>
         <div class="chips">
-          <span v-for="s in proxyBatchSlots" :key="s.id" class="chip" :class="{ on: proxyBatchForm.slotIds.includes(s.id) }" @click="toggleProxyBatchSlot(s.id)">{{ s.timeSlot?.name ?? s.timeSlotId }}</span>
+          <span v-for="s in proxyBatchSlots" :key="s.timeSlotId" class="chip" :class="{ on: proxyBatchForm.slotIds.includes(s.timeSlotId) }" @click="toggleProxyBatchSlot(s.timeSlotId)">{{ s.timeSlot?.name ?? s.timeSlotId }}</span>
           <span v-if="!proxyBatchSlots.length" class="chip-empty">所选成员日程无时段</span>
         </div>
         <van-cell-group inset>
@@ -1278,7 +1285,7 @@ onMounted(async () => {
           <span class="sec-action" @click="toggleReviewSlotsAll">{{ reviewAllPicked ? "清空" : "全选" }}</span>
         </div>
         <div class="chips">
-          <span v-for="s in reviewSlots" :key="s.id" class="chip" :class="{ on: reviewForm.slotIds.includes(s.id) }" @click="toggleReviewSlot(s.id)">{{ s.timeSlot?.name ?? s.timeSlotId }}</span>
+          <span v-for="s in reviewSlots" :key="s.timeSlotId" class="chip" :class="{ on: reviewForm.slotIds.includes(s.timeSlotId) }" @click="toggleReviewSlot(s.timeSlotId)">{{ s.timeSlot?.name ?? s.timeSlotId }}</span>
         </div>
         <div class="form-hint">每个所选时段各记一条状态记录并独立发分（按各成员模板）；全部时段处理完毕后日程自动完成</div>
       </template>
