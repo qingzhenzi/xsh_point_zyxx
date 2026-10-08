@@ -320,6 +320,9 @@ const proxyLoading = ref(false);
 function memberTodayStatus(memberId: string): AttendanceRecord | undefined {
   return proxyRecords.value.find((r) => r.orgMemberId === memberId);
 }
+function memberTodayTimes(memberId: string): number {
+  return proxyRecords.value.filter((r) => r.orgMemberId === memberId).length;
+}
 async function openProxy() {
   showProxy.value = true;
   proxyLoading.value = true;
@@ -908,9 +911,15 @@ watch(
             <span class="batch-check row" @click.stop="toggleBatchMember(m.id)">
               <van-icon :name="batchSelected.includes(m.id) ? 'checked' : 'circle'" :class="{ on: batchSelected.includes(m.id) }" />
             </span>
-            <span class="pt-name">{{ m.name }}</span>
-            <span v-if="!m.userId" class="pt-unbound">未绑定账号</span>
-            <template v-else>
+            <div class="pt-avatar">{{ m.name.slice(0, 1) }}</div>
+            <div class="pt-info">
+              <div class="pt-name-line">
+                <span class="pt-name">{{ m.name }}</span>
+                <van-tag v-if="!m.userId" plain type="warning">未绑定账号</van-tag>
+              </div>
+              <div v-if="m.userId" class="pt-sub">{{ memberTodayTimes(m.id) ? `今日已打卡 ${memberTodayTimes(m.id)} 次` : "今日未打卡" }}</div>
+            </div>
+            <template v-if="m.userId">
               <span class="pt-state">
                 <i :class="{ on: memberTodayStatus(m.id)?.clockInAt }">上</i>
                 <i :class="{ on: memberTodayStatus(m.id)?.clockOutAt }">下</i>
@@ -1239,7 +1248,7 @@ watch(
 .pt-dates { display: flex; gap: 8px; padding: 4px 16px 10px; flex-wrap: wrap; align-items: center; }
 .chip { padding: 5px 12px; border-radius: 999px; background: #f2f3f5; color: #646566; font-size: 12px; cursor: pointer; }
 .chip.on { background: #1989fa; color: #fff; }
-.pt-list { padding: 0 8px; }
+.pt-list { padding: 4px 12px 8px; }
 /* 批量打卡选择条 */
 .batch-bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px 2px; }
 .batch-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #323233; cursor: pointer; }
@@ -1248,10 +1257,13 @@ watch(
 .batch-check.row { flex: none; }
 .batch-count { flex: 1; font-size: 13px; color: #969799; }
 .batch-tip { padding: 6px 14px 0; font-size: 12px; color: #969799; }
-.pt-row { display: flex; align-items: center; gap: 10px; padding: 13px 12px; border-bottom: 1px solid #f7f8fa; cursor: pointer; }
-.pt-row:active { background: #f7f8fa; }
-.pt-name { flex: 1; font-size: 14px; }
-.pt-unbound { font-size: 11px; color: #c8c9cc; }
+.pt-row { display: flex; align-items: center; gap: 10px; padding: 12px; background: #fff; border-radius: 10px; margin-bottom: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04); cursor: pointer; }
+.pt-row:active { background: #f2f3f5; }
+.pt-avatar { width: 38px; height: 38px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 16px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.pt-info { flex: 1; min-width: 0; }
+.pt-name-line { display: flex; align-items: center; gap: 6px; }
+.pt-name { font-size: 15px; font-weight: 500; color: #323233; }
+.pt-sub { font-size: 11px; color: #969799; margin-top: 2px; }
 .pt-state { display: flex; gap: 4px; }
 .pt-state i { font-style: normal; width: 22px; height: 22px; line-height: 22px; border-radius: 50%; background: #f2f3f5; color: #c8c9cc; font-size: 12px; text-align: center; }
 .pt-state i.on { background: #07c160; color: #fff; }
