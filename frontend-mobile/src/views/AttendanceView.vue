@@ -326,6 +326,7 @@ function memberTodayTimes(memberId: string): number {
 async function openProxy() {
   showProxy.value = true;
   proxyLoading.value = true;
+  proxyBatchMode.value = false;
   batchSelected.value = [];
   try {
     const data = await attendanceApi.records(ctx.orgId!, { date: today.value });
@@ -344,25 +345,58 @@ function pickMember(m: { id: string; name: string }) {
   openClock({ target: m, action: "in", slot: slots.value[0] ?? null, date: today.value });
 }
 
-/* ---------- 批量代打卡 ---------- */
+/* ---------- 批量代打卡（复刻成员管理：普通/批量双模式 + 快照已选条） ---------- */
 const showBatch = ref(false);
 usePopupBack(showBatch);
 const batchSelected = ref<string[]>([]);
+/** 勾选时的成员快照：搜索过滤后「已选」条仍能显示全部已选姓名 */
+const batchSelectedMap = ref(new Map<string, { id: string; name: string }>());
+const proxyBatchMode = ref(false);
+const batchSelectedMembers = computed(() =>
+  batchSelected.value.map((id) => batchSelectedMap.value.get(id)).filter((m): m is { id: string; name: string } => !!m)
+);
 const batchAction = ref<"in" | "out">("in");
 const batchSlotId = ref("");
 const batchDate = ref("");
 const batchNote = ref("");
 const batchSaving = ref(false);
 const batchAll = computed(
-  () => proxyMembers.value.length > 0 && batchSelected.value.length === proxyMembers.value.length
+  () => proxyMembersFiltered.value.length > 0 && proxyMembersFiltered.value.every((m) => batchSelected.value.includes(m.id))
 );
+function toggleProxyBatch() {
+  proxyBatchMode.value = !proxyBatchMode.value;
+  batchSelected.value = [];
+  batchSelectedMap.value = new Map();
+  navigator.vibrate?.(8);
+}
+function closeProxy() {
+  showProxy.value = false;
+  proxyBatchMode.value = false;
+  batchSelected.value = [];
+  batchSelectedMap.value = new Map();
+  proxyQ.value = "";
+}
 function toggleBatchAll() {
-  batchSelected.value = batchAll.value ? [] : proxyMembers.value.map((m) => m.id);
+  if (batchAll.value) {
+    batchSelected.value = [];
+    batchSelectedMap.value = new Map();
+  } else {
+    batchSelected.value = proxyMembersFiltered.value.map((m) => m.id);
+    batchSelectedMap.value = new Map(proxyMembersFiltered.value.map((m) => [m.id, m] as const));
+  }
+  navigator.vibrate?.(8);
 }
 function toggleBatchMember(id: string) {
   const i = batchSelected.value.indexOf(id);
-  if (i >= 0) batchSelected.value.splice(i, 1);
-  else batchSelected.value.push(id);
+  if (i >= 0) {
+    batchSelected.value.splice(i, 1);
+    batchSelectedMap.value.delete(id);
+  } else {
+    batchSelected.value.push(id);
+    const m = proxyMembers.value.find((x) => x.id === id);
+    if (m) batchSelectedMap.value.set(id, m);
+  }
+  navigator.vibrate?.(8);
 }
 const batchSlot = computed(() => slots.value.find((s) => s.id === batchSlotId.value) ?? null);
 const batchDateText = computed(() =>
@@ -403,9 +437,11 @@ async function submitBatch() {
     if (!failed.length) {
       showToast({ type: "success", message: `已为 ${r.created} 名成员打卡` });
       showBatch.value = false;
+      batchSelectedMap.value = new Map();
+      proxyBatchMode.value = false; // 全部成功退出批量模式
     } else {
       showToast({ type: "fail", message: `成功 ${r.created} 人，失败 ${failed.length} 人：${failed[0].error ?? ""}` });
-      batchSelected.value = failed.map((x) => x.memberId); // 保留失败的，可改后重试
+      batchSelectedMap.value = new Map(failed.map((x) => [x.memberId, { id: x.memberId, name: proxyMembers.value.find((m) => m.id === x.memberId)?.name ?? "" }]).filter(([, m]) => m.name)); // 保留失败的，可改后重试
     }
     loadAll();
     // 刷新代打卡列表状态
@@ -890,25 +926,26 @@ watch(
       </div>
     </van-popup>
 
-    <!-- 代打卡成员列表（单选代打 / 勾选批量） -->
-    <van-popup :show="showProxy" position="bottom" round :style="{ height: '76vh' }" @update:show="(v: boolean) => !v && (showProxy = false)">
-      <div class="popup-title">为其他成员打卡（{{ dateLabel(today) }}）</div>
+    <!-- 代打卡成员列表（点行直接打卡；右上「批量」进入多选，交互对齐成员管理） -->
+    <van-popup :show="showProxy" position="bottom" round :style="{ height: '76vh' }" @update:show="(v: boolean) => !v && closeProxy()">
+      <div class="popup-title proxy-title">
+        <span>为其他成员打卡（{{ dateLabel(today) }}）</span>
+        <span class="proxy-batch-toggle" @click="toggleProxyBatch">{{ proxyBatchMode ? "取消" : "批量" }}</span>
+      </div>
       <div class="popup-body">
         <van-search v-model="proxyQ" placeholder="搜索成员姓名" />
-        <div class="batch-bar">
-          <span class="batch-check" @click="toggleBatchAll">
-            <van-icon :name="batchAll ? 'checked' : 'circle'" :class="{ on: batchAll }" />
-            全选
-          </span>
-          <span class="batch-count">已选 {{ batchSelected.length }} 人</span>
-          <van-button size="small" round type="primary" :disabled="!batchSelected.length" @click="openBatch">
-            批量打卡
-          </van-button>
+        <div v-if="proxyBatchMode && batchSelected.length" class="psel-strip">
+          <span class="psel-label">已选 {{ batchSelected.length }}</span>
+          <div class="psel-chips">
+            <span v-for="m in batchSelectedMembers" :key="m.id" class="psel-chip" @click="toggleBatchMember(m.id)">
+              {{ m.name }}<van-icon name="cross" size="10" />
+            </span>
+          </div>
         </div>
-        <div class="batch-tip">点成员单独打卡（可附照片）；勾选后批量打卡（填统一原因）</div>
-        <div class="pt-list">
-          <div v-for="m in proxyMembersFiltered" :key="m.id" class="pt-row" @click="pickMember(m)">
-            <span class="batch-check row" @click.stop="toggleBatchMember(m.id)">
+        <div class="batch-tip">{{ proxyBatchMode ? "点成员勾选/取消，选好后点底部「批量打卡」" : "点成员直接打卡（可附照片）；多人一起打点右上「批量」" }}</div>
+        <div class="pt-list" :class="{ 'has-bar': proxyBatchMode }">
+          <div v-for="m in proxyMembersFiltered" :key="m.id" class="pt-row" @click="proxyBatchMode ? toggleBatchMember(m.id) : pickMember(m)">
+            <span v-if="proxyBatchMode" class="batch-check row" @click.stop="toggleBatchMember(m.id)">
               <van-icon :name="batchSelected.includes(m.id) ? 'checked' : 'circle'" :class="{ on: batchSelected.includes(m.id) }" />
             </span>
             <div class="pt-avatar">{{ m.name.slice(0, 1) }}</div>
@@ -929,6 +966,14 @@ watch(
           </div>
           <van-empty v-if="!proxyLoading && !proxyMembersFiltered.length" :description="proxyMembers.length ? '无匹配成员' : '组织暂无成员'" />
         </div>
+      </div>
+      <!-- 批量模式底部悬浮操作条 -->
+      <div v-if="proxyBatchMode" class="pbatch-bar">
+        <div class="pbatch-left" @click="toggleBatchAll">
+          <van-icon :name="batchAll ? 'checked' : 'circle'" :class="{ on: batchAll }" />
+          <span>全选（{{ batchSelected.length }}）</span>
+        </div>
+        <van-button size="small" round type="primary" :disabled="!batchSelected.length" @click="openBatch">批量打卡</van-button>
       </div>
     </van-popup>
 
@@ -1249,13 +1294,21 @@ watch(
 .chip { padding: 5px 12px; border-radius: 999px; background: #f2f3f5; color: #646566; font-size: 12px; cursor: pointer; }
 .chip.on { background: #1989fa; color: #fff; }
 .pt-list { padding: 4px 12px 8px; }
-/* 批量打卡选择条 */
-.batch-bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px 2px; }
+.proxy-title { position: relative; display: flex; align-items: center; justify-content: center; }
+.proxy-batch-toggle { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); font-size: 14px; color: #1989fa; cursor: pointer; }
+.psel-strip { display: flex; align-items: center; gap: 8px; padding: 4px 16px 0; }
+.psel-label { flex-shrink: 0; font-size: 12px; color: #969799; }
+.psel-chips { display: flex; gap: 8px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.psel-chip { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 14px; background: #e8f3ff; color: #1989fa; font-size: 12px; cursor: pointer; }
+.pbatch-bar { position: absolute; left: 12px; right: 12px; bottom: calc(10px + var(--safe-bottom, 0px)); display: flex; align-items: center; gap: 8px; background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(6px); border-radius: 24px; padding: 8px 14px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12); z-index: 10; }
+.pbatch-left { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #323233; flex: 1; cursor: pointer; }
+.pbatch-left .van-icon { font-size: 20px; color: #c8c9cc; }
+.pbatch-left .van-icon.on { color: #1989fa; }
+.pt-list.has-bar { padding-bottom: 64px; }
 .batch-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #323233; cursor: pointer; }
 .batch-check .van-icon { font-size: 18px; color: #c8c9cc; }
 .batch-check .van-icon.on { color: #1989fa; }
 .batch-check.row { flex: none; }
-.batch-count { flex: 1; font-size: 13px; color: #969799; }
 .batch-tip { padding: 6px 14px 0; font-size: 12px; color: #969799; }
 .pt-row { display: flex; align-items: center; gap: 10px; padding: 12px; background: #fff; border-radius: 10px; margin-bottom: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04); cursor: pointer; }
 .pt-row:active { background: #f2f3f5; }
