@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /** 日程管理列表：创建（多时段+多选池+覆盖模板）/组日程（批次聚合卡片+成员列表+批量结评+动态增删成员）/批量编辑/归档(填原因)/搜索/过期筛选；详情/审核/代提交在独立详情页 schedule-manage/:id */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import {
   orgApi,
+  uploadAttachment,
+  deleteStagingAttachment,
   type Schedule,
   type ScheduleEvent,
   type ScheduleSlotInfo,
@@ -13,6 +15,7 @@ import {
   type WorkTemplate,
 } from "@/api";
 import { myApi } from "@app/api/my";
+import { systemApi } from "@/api";
 import { scheduleEventChanges, scheduleEventInitial } from "@/utils/scheduleEventDiff";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
@@ -638,6 +641,116 @@ async function doReview() {
   }
 }
 
+/* ---------- 直接完成（不结评）：整组待完成成员直接标记完成，不发分、不产生任何积分流水 ---------- */
+const showDoneNoPoint = ref(false);
+usePopupBack(showDoneNoPoint);
+const doneNoPointTargets = ref<Schedule[]>([]);
+const doneNoPointForm = ref({ content: "" });
+const doneNoPointBusy = ref(false);
+/** 附件（选填）：同批次日程复用同一组暂存附件，后端转正挂到各日程的直审申请事件 */
+const doneNoPointFiles = ref<{ file?: File; content?: string; status?: string; message?: string }[]>([]);
+const doneNoPointUploaded = new Map<object, string>();
+const doneNoPointLimits = reactive({ maxSizeMb: 5, maxCount: 5 });
+systemApi.uploadLimits().then((d) => Object.assign(doneNoPointLimits, d)).catch(() => {});
+
+function openDoneNoPoint() {
+  if (!batch.value) return;
+  const rows = batch.value.rows.filter((r) => r.status === "pending" && r.active);
+  if (!rows.length) return showToast("没有进行中的成员日程");
+  doneNoPointTargets.value = rows;
+  doneNoPointForm.value = { content: "" };
+  doneNoPointFiles.value = [];
+  doneNoPointUploaded.clear();
+  showBatch.value = false;
+  showDoneNoPoint.value = true;
+}
+
+/** 客户端计算文件 SHA-256（秒传：同组织同用户同 hash 直接复用暂存件） */
+async function doneNoPointHash(f: File): Promise<string | null> {
+  try {
+    const buf = await f.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
+
+async function doneNoPointUploadItem(it: { file?: File }, f: File) {
+  const box = it as { status?: string; message?: string };
+  const kb = (n: number) => (n / 1024).toFixed(n < 1024 * 1024 ? 0 : 1);
+  box.status = "uploading";
+  box.message = "准备上传…";
+  try {
+    const hash = await doneNoPointHash(f);
+    const r = await uploadAttachment(ctx.orgId!, f, (loaded, total) => {
+      box.message = `${kb(loaded)}KB / ${kb(total)}KB`;
+    }, hash ?? undefined);
+    doneNoPointUploaded.set(it, r.id);
+    box.status = "done";
+    box.message = "";
+  } catch (e) {
+    box.status = "failed";
+    box.message = e instanceof Error ? "重试" : "上传失败";
+    showToast(e instanceof Error ? e.message : "附件上传失败");
+  }
+}
+
+async function doneNoPointAfterRead(items: { file?: File } | { file?: File }[]) {
+  const arr = Array.isArray(items) ? items : [items];
+  for (const it of arr) {
+    const f = it.file;
+    if (!f || !ctx.orgId) continue;
+    await doneNoPointUploadItem(it, f);
+  }
+}
+
+function doneNoPointOnItemDelete(item: { file?: File }) {
+  const it = doneNoPointFiles.value.find((x) => x.file === item.file);
+  if (it) {
+    const id = doneNoPointUploaded.get(it);
+    if (id) {
+      doneNoPointUploaded.delete(it);
+      deleteStagingAttachment(id).catch(() => {});
+    }
+  }
+}
+
+function doneNoPointClickPreview(item: { file?: File; status?: string }) {
+  if (item.status === "failed" && item.file) {
+    const it = doneNoPointFiles.value.find((x) => x.file === item.file);
+    if (it) doneNoPointUploadItem(it, item.file);
+  }
+}
+
+async function submitDoneNoPoint() {
+  const reason = doneNoPointForm.value.content.trim();
+  if (!reason) return showToast("请填写完成原因");
+  if (doneNoPointFiles.value.some((f) => f.status === "uploading")) return showToast("附件上传中，请稍候");
+  const attIds = [...new Set(doneNoPointFiles.value.map((f) => doneNoPointUploaded.get(f)).filter(Boolean))] as string[];
+  const targets = doneNoPointTargets.value;
+  doneNoPointBusy.value = true;
+  let okN = 0;
+  const errs: string[] = [];
+  try {
+    for (const t of targets) {
+      try {
+        await orgApi.schedule.review(t.id, { targetType: "done", noPoint: true, content: reason, ...(attIds.length && { attachmentIds: attIds }) });
+        okN++;
+      } catch (e) {
+        errs.push(`${t.orgMember?.name ?? "成员"}：${e instanceof Error ? e.message : "失败"}`);
+      }
+    }
+    navigator.vibrate?.(20);
+    showToast({ type: "success", message: `已直接完成 ${okN}/${targets.length}${errs.length ? `（${errs.length} 条失败）` : ""}，未产生积分流水` });
+    showDoneNoPoint.value = false;
+    if (batch.value) await reloadKeepBatch();
+    else loadPage();
+  } finally {
+    doneNoPointBusy.value = false;
+  }
+}
+
 /* ---------- 批量代提交（代打卡）：对勾选的进行中成员，按所选时段逐条代提交申请 ---------- */
 const showProxyBatch = ref(false);
 const proxyBatchRunning = ref(false);
@@ -1089,9 +1202,57 @@ onMounted(async () => {
             <van-button round type="warning" :disabled="!selPending.length" @click="openBatchReview">批量结评（{{ selPending.length }}）</van-button>
             <van-button round type="primary" plain :disabled="!selPending.length" @click="openBatchProxy">批量代提交</van-button>
           </div>
-          <van-button round icon="delete-o" type="danger" plain :disabled="!selActive.length" @click="removeSelectedMembers">移除所选（{{ selActive.length }}）</van-button>
+          <div class="foot-row">
+            <van-button round type="success" plain :disabled="!batch.anyPending" @click="openDoneNoPoint">直接完成（不结评）</van-button>
+            <van-button round icon="delete-o" type="danger" plain :disabled="!selActive.length" @click="removeSelectedMembers">移除所选（{{ selActive.length }}）</van-button>
+          </div>
         </div>
       </template>
+    </van-popup>
+
+    <!-- 直接完成（不结评）：待完成成员直接标记完成，不发分、不产生任何积分流水 -->
+    <van-popup :show="showDoneNoPoint" position="bottom" round :style="{ height: '82vh' }" @update:show="(v: boolean) => !v && (showDoneNoPoint = false)">
+      <div class="popup-title popup-title-row"><span>直接完成（不结评）</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showDoneNoPoint = false" /></div>
+      <div class="form-scroll">
+        <van-cell-group inset>
+          <van-cell title="将完成" :value="`${doneNoPointTargets.length} 名待完成成员`" />
+          <van-cell title="积分" label="不按模板发放任何积分，不产生积分流水；状态记为已完成，原因与附件记入状态/申请记录，成员可见" />
+        </van-cell-group>
+        <div class="form-sec"><span>完成原因（必填，成员可见）</span></div>
+        <van-cell-group inset>
+          <van-field
+            v-model="doneNoPointForm.content"
+            type="textarea"
+            rows="2"
+            autosize
+            maxlength="500"
+            show-word-limit
+            placeholder="请填写原因，如：值日已按时完成，无需发分"
+          />
+        </van-cell-group>
+        <div class="form-sec"><span>附件（选填，最多 {{ Math.min(3, doneNoPointLimits.maxCount) }} 个，单个 ≤{{ doneNoPointLimits.maxSizeMb }}MB）</span></div>
+        <van-cell-group inset>
+          <div style="padding: 10px 16px">
+            <van-uploader
+              v-model="doneNoPointFiles"
+              :max-count="Math.min(3, doneNoPointLimits.maxCount)"
+              :max-size="doneNoPointLimits.maxSizeMb * 1024 * 1024"
+              accept=""
+              :deletable="true"
+              delete-icon="clear"
+              :after-read="doneNoPointAfterRead"
+              @delete="doneNoPointOnItemDelete"
+              @click-preview="doneNoPointClickPreview"
+              @oversize="showToast(`单个附件不能超过 ${doneNoPointLimits.maxSizeMb}MB`)"
+            />
+            <div class="form-hint">选中后自动上传，全部传完即可提交；相同文件重复选择秒传；上传失败点缩略图重试</div>
+          </div>
+        </van-cell-group>
+        <div style="height: 12px" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button round type="success" block :loading="doneNoPointBusy" @click="submitDoneNoPoint">确认直接完成（{{ doneNoPointTargets.length }}）</van-button>
+      </div>
     </van-popup>
 
     <!-- 动态添加成员 -->

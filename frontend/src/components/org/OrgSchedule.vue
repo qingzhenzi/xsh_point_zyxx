@@ -40,7 +40,7 @@ async function batchReview(targetType: "done" | "failed") {
   let note = "";
   try {
     const { value } = await ElMessageBox.prompt(
-      `将把选中的 ${rows.length} 条日程直接标记为「${label}」，分值按各自模板默认发放（未配模板不发分）。`,
+      `将把选中的 ${rows.length} 条日程直接标记为「${label}」，分值按各自模板默认发放（未配模板不发分）；如需不发分（不产生流水），请逐条直审并勾选「不发分」。`,
       `批量标记${label}`,
       {
         inputPlaceholder: "结评原因（必填）",
@@ -286,6 +286,8 @@ const reviewForm = reactive({
   content: "",
   /** 结评时段（多时段日程可选：本次完成/失败覆盖哪些时段） */
   timeSlotIds: [] as string[],
+  /** 直接标记状态但不结评发分：不产生任何积分流水（仅整条结评支持） */
+  noPoint: false,
 });
 
 /** 当前结论对应的发放模板（done→完成奖励，failed→失败模板） */
@@ -329,6 +331,7 @@ function openReview(row: Schedule) {
   reviewForm.point = undefined;
   reviewForm.content = "";
   reviewForm.timeSlotIds = [];
+  reviewForm.noPoint = false;
   reviewFromRequest.value = false;
   reviewRequestId.value = null;
   reviewVisible.value = true;
@@ -364,12 +367,16 @@ async function submitReview() {
       targetType: reviewForm.targetType,
       ...(reviewForm.point != null && { point: reviewForm.point }),
       content: reviewForm.content,
-      ...(reviewForm.targetType !== "reject" && reviewForm.timeSlotIds.length && { timeSlotIds: reviewForm.timeSlotIds }),
+      // 不发分仅支持整条结评：勾了时段且不发分时去掉时段，按整条提交（后端时段级不支持 noPoint/附件）
+      ...(!(reviewForm.targetType !== "reject" && reviewForm.noPoint) && reviewForm.timeSlotIds.length && { timeSlotIds: reviewForm.timeSlotIds }),
+      ...(reviewForm.targetType !== "reject" && reviewForm.noPoint && { noPoint: true }),
     });
     ElMessage.success(
-      res.issuedPoint != null
-        ? `已标记${reviewForm.targetType === "done" ? "完成" : "失败"}并发放 ${res.issuedPoint} 分`
-        : "已标记"
+      reviewForm.noPoint && reviewForm.targetType !== "reject"
+        ? `已直接标记${reviewForm.targetType === "done" ? "完成" : "失败"}（未结评发分，无积分流水）`
+        : res.issuedPoint != null
+          ? `已标记${reviewForm.targetType === "done" ? "完成" : "失败"}并发放 ${res.issuedPoint} 分`
+          : "已标记"
     );
     reviewVisible.value = false;
     load();
@@ -718,9 +725,13 @@ onMounted(async () => {
             v-model="reviewForm.point"
             :min="reviewPointBounds.min"
             :max="reviewPointBounds.max"
-            :disabled="reviewForm.targetType === 'reject' || reviewNoTpl || reviewPointLocked"
+            :disabled="reviewForm.targetType === 'reject' || reviewNoTpl || reviewPointLocked || reviewForm.noPoint"
           />
           <div class="field-hint">{{ reviewPointHint }}</div>
+        </el-form-item>
+        <el-form-item v-if="reviewForm.targetType !== 'reject'" label="不发分">
+          <el-checkbox v-model="reviewForm.noPoint">直接标记状态，不按模板发分（不产生任何积分流水）</el-checkbox>
+          <div v-if="reviewForm.noPoint" class="field-hint">勾选后不可调整分值、结评时段将被忽略（按时段结评需发分）</div>
         </el-form-item>
         <el-form-item v-if="reviewForm.targetType !== 'reject' && (reviewRow?.slots?.length ?? 0) > 1" label="结评时段">
           <el-checkbox-group v-model="reviewForm.timeSlotIds">

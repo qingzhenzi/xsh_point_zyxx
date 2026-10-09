@@ -1349,7 +1349,16 @@ export const orgApi = {
     /** 管理者直接标记完成/失败；若有待审申请则回写结论并关闭（closedRequests） */
     review: (
       id: string,
-      data: { targetType: "done" | "failed"; point?: number; content?: string; timeSlotIds?: string[] }
+      data: {
+        targetType: "done" | "failed";
+        point?: number;
+        content?: string;
+        timeSlotIds?: string[];
+        /** 直接标记状态但不结评发分：不按模板发放任何积分、不产生积分流水（仅整条结评支持） */
+        noPoint?: boolean;
+        /** 直审附件（先传后提的暂存附件 id，挂到申请事件上，成员端申请记录可见） */
+        attachmentIds?: string[];
+      }
     ) =>
       request<{
         schedule: Schedule;

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
-import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { ok, fail, handleError, zodMessage, BizError } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { buildScheduleSnapshot, issueTemplatePoints, maybeCompleteSchedule } from "@/lib/schedule";
 import { notifyScheduleMarked } from "@/lib/notify";
@@ -18,14 +18,20 @@ const reviewSchema = z.object({
   content: z.string().trim().min(1, "直接结评需填写原因").max(500),
   /** 结评时段（可选，多时段日程：指定本次完成/失败覆盖哪些时段，每个时段各记一条状态事件） */
   timeSlotIds: z.array(z.string()).max(20).optional(),
+  /** 直接标记状态但不结评发分：不按模板发放任何积分、不产生积分流水（仅整条结评支持） */
+  noPoint: z.boolean().optional(),
+  /** 直审附件（先传后提：暂存附件 id，挂到自提自批/回写的申请事件上，成员端申请记录可见） */
+  attachmentIds: z.array(z.string()).max(5).optional(),
 });
 
 /**
  * 管理者直接标记完成/失败。
  * 若该日程存在未决状态申请：回写审核结论（getActive=targetType、审核人、备注）并关闭申请，不再另建合并记录；
  * 否则自提自批：一次性创建申请 + 提交审核合并事件。
- * done → 按 target_template_point_id 发分（可覆盖，走模板范围校验）；
- * failed → 仅在标记失败时触发 fail_point_template_id；
+ * done → 按 target_template_point_id 发分（可覆盖，走模板范围校验）；failed → 仅在标记失败时触发 fail_point_template_id；
+ * noPoint → 跳过发分（不产生积分流水），状态事件备注注明「未结评发分」；
+ * attachmentIds → 暂存附件转正挂到申请事件（自提自批的合并事件，或回写的待审事件）；同一批附件会复用于
+ *   同批次多条日程的循环直审，故转正不删除 staging（24h 未引用自动清理，且 staging 不计入组织配额）。
  * 过期不在此流程内（仅前端展示，不改状态）。
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -34,7 +40,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!auth.ok) return fail(auth.error, auth.status);
     const parsed = reviewSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { targetType, point, content, timeSlotIds } = parsed.data;
+    const { targetType, point, content, timeSlotIds, noPoint, attachmentIds = [] } = parsed.data;
     const { id } = await params;
 
     const schedule = await prisma.schedule.findUnique({ where: { id }, include: { slots: { include: { timeSlot: { select: { name: true } } } } } });
@@ -52,6 +58,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const slotMode = reviewedSlots.length > 0; // 时段级结评：只处理所选时段，全部时段有结论后日程自动完成
     const skippedSlotNames = reviewedSlots.filter((s) => s.rewardIssuedAt || s.punishIssuedAt).map((s) => s.timeSlot?.name ?? s.id);
     const actionableSlots = reviewedSlots.filter((s) => !s.rewardIssuedAt && !s.punishIssuedAt);
+
+    // noPoint/附件约束预检：时段级结评涉及「已发放」时间戳标记，不发分语义不适用；附件只挂申请事件（时段级无合并/回写事件兜底）
+    if (noPoint && point != null) return fail("不发分结评时不能同时调整分值", 400);
+    if (noPoint && slotMode) return fail("时段级结评需按模板发分；不发分请使用整条直接完成", 400);
+    if (slotMode && attachmentIds.length) return fail("时段级结评暂不支持附件，请使用整条结评", 400);
+    if (attachmentIds.length) {
+      const staged = await prisma.attachmentStaging.findMany({ where: { id: { in: attachmentIds }, orgId: schedule.orgId, userId: auth.user.id }, select: { id: true } });
+      if (staged.length !== attachmentIds.length) return fail("部分上传附件已失效或不存在，请重新上传", 400);
+    }
 
     const result = await prisma.$transaction(async (tx) => {
       // 0. 挂起的 open 申请回写：整条结评 → 全部回写关闭；时段级结评 → 仅回写对应时段的申请（其余保持受理中）
@@ -76,7 +91,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               getActive: targetType,
               reviewerUserId: auth.user.id,
               reviewerName: auth.user.name,
-              reviewContent: content ?? null,
+              reviewContent: noPoint ? [content?.trim() || null, "未结评发分"].filter(Boolean).join("；") : content ?? null,
             },
           });
         }
@@ -214,7 +229,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             failPointTemplateId: schedule.failPointTemplateId,
             expireTime: schedule.expireTime,
             status: targetType,
-            statusNote: content ?? null,
+            statusNote: noPoint ? [content?.trim() || null, "未结评发分"].filter(Boolean).join("；") : content ?? null,
             snapshot: snapshot as unknown as Prisma.InputJsonValue,
             operatorUserId: auth.user.id,
             operatorName: auth.user.name,
@@ -223,7 +238,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         const slotIssued = schedule.slots.some((s) => s.rewardIssuedAt || s.punishIssuedAt);
         if (slotIssued) {
           skippedPoints = true;
-        } else if (targetType === "done" && schedule.pointTemplateId) {
+        } else if (targetType === "done" && schedule.pointTemplateId && !noPoint) {
           issued = await issueTemplatePoints(tx, {
             orgId: schedule.orgId,
             orgMemberId: schedule.orgMemberId!,
@@ -235,7 +250,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             operator: { id: auth.user.id, name: auth.user.name },
             notify: true,
           });
-        } else if (targetType === "failed" && schedule.failPointTemplateId) {
+        } else if (targetType === "failed" && schedule.failPointTemplateId && !noPoint) {
           issued = await issueTemplatePoints(tx, {
             orgId: schedule.orgId,
             orgMemberId: schedule.orgMemberId!,
@@ -246,6 +261,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             timeSlotId: schedule.timeSlotId,
             operator: { id: auth.user.id, name: auth.user.name },
             notify: true,
+          });
+        }
+        // 直审附件转正：挂到自提自批合并事件，或回写的待审事件；不删除 staging（同批次多条日程循环直审复用同一组附件）
+        if (attachmentIds.length) {
+          const targetEventIds = mergedEventId ? [mergedEventId] : pendingEvents.map((e) => e.id);
+          if (!targetEventIds.length) throw new BizError("没有可挂载附件的申请事件", 400);
+          const stagedRows = await tx.attachmentStaging.findMany({ where: { id: { in: attachmentIds }, orgId: schedule.orgId, userId: auth.user.id } });
+          if (stagedRows.length !== attachmentIds.length) throw new BizError("部分上传附件已失效或不存在，请重新上传", 400);
+          await tx.scheduleChangeEventAttachment.createMany({
+            data: targetEventIds.flatMap((eventId) =>
+              stagedRows.map((s) => ({ orgId: s.orgId, eventId, fileName: s.fileName, fileSize: s.fileSize, mimeType: s.mimeType, storageKey: s.storageKey }))
+            ),
           });
         }
       }
@@ -278,7 +305,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       targetType: "日程直审",
       targetId: schedule.id,
       targetLabel: schedule.title,
-      detail: briefDetail({ targetType, point: point ?? null, issuedPoint: result.issuedPoint, content: content ?? null, closedRequests: result.closedRequests }),
+      detail: briefDetail({ targetType, point: point ?? null, noPoint: noPoint || null, issuedPoint: result.issuedPoint, content: content ?? null, closedRequests: result.closedRequests, attachments: attachmentIds.length }),
     });
     // 邮件通知：日程被直接标记 → 目标成员绑定账号（积分变动通知已由 issueTemplatePoints 同事务入队）
     if (updated?.orgMember) {
