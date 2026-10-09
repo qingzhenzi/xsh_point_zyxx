@@ -193,7 +193,6 @@ async function refresh() {
               <van-icon name="arrow" />
             </div>
           </div>
-          <van-button size="small" round icon="replay" @click="refresh" />
         </div>
       </div>
 

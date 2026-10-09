@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, type Component } from "vue";
 import { useRouter } from "vue-router";
-import { OfficeBuilding, User, Bell, Plus, ArrowRight, ChatLineRound, Monitor, DataLine, Refresh } from "@element-plus/icons-vue";
+import { OfficeBuilding, User, Bell, Plus, ArrowRight, ChatLineRound, Monitor, DataLine } from "@element-plus/icons-vue";
 import { useAuthStore, ROLE_TEXT, type Role } from "@/stores/auth";
 import { orgApi, alertApi, systemApi, type SystemStatus } from "@/api";
 
@@ -195,7 +195,6 @@ const sysPanels = computed<SysPanel[]>(() => {
     <div v-if="auth.isSuperadmin" class="page-card" style="margin-top: 16px" v-loading="sysLoading">
       <div class="section-header">
         <h3 class="section-title"><el-icon style="vertical-align: -2px"><Monitor /></el-icon> 系统状态</h3>
-        <el-button link type="primary" :icon="Refresh" @click="loadSys">刷新</el-button>
       </div>
       <template v-if="sys">
         <div class="sys-uptime">
