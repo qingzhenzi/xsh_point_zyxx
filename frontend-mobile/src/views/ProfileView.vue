@@ -150,7 +150,7 @@ async function logout() {
         </div>
         <van-empty v-if="!ctx.orgs.length" description="未加入任何组织" />
       </div>
-      <div class="picker-create safe-bottom" @click="openCreate">
+      <div v-if="auth.canCreateOrg" class="picker-create safe-bottom" @click="openCreate">
         <van-icon name="plus" />
         <span>创建新组织</span>
       </div>

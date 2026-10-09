@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
-import { requireUser, hasRole, ROLES } from "@/lib/auth";
+import { requireUser, requireAccess, hasRole, ROLES } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
@@ -83,10 +83,10 @@ const createSchema = z.object({
   description: z.string().nullish(),
 });
 
-/** 创建组织（当前用户成为 owner） */
+/** 创建组织（当前用户成为 owner）：admin/superadmin 角色天然可建；普通用户需授予 org.create 系统权限 */
 export async function POST(req: Request) {
   try {
-    const auth = await requireUser();
+    const auth = await requireAccess("org.create", "admin", "无创建组织权限");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     const body = await req.json().catch(() => null);

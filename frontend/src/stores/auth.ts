@@ -51,6 +51,9 @@ export const useAuthStore = defineStore("auth", () => {
   /** 可管理系统用户（镜像后端 requireAccess("user.manage", "admin")：admin 角色 ∥ user.manage 权限点） */
   const canManageUsers = computed(() => hasRole("admin") || hasPerm("user.manage"));
 
+  /** 可创建组织（镜像后端 requireAccess("org.create", "admin")：admin 角色 ∥ org.create 权限点） */
+  const canCreateOrg = computed(() => hasRole("admin") || hasPerm("org.create"));
+
   /** 是否可管理目标用户（后端规则的前端镜像：超管账号不可被任何管理操作；其余不能操作同级或更高级） */
   function canManageUser(target: { prems: string }): boolean {
     if (!user.value) return false;
@@ -63,5 +66,5 @@ export const useAuthStore = defineStore("auth", () => {
     user.value = null;
   }
 
-  return { user, loaded, isAdmin, isSuperadmin, fetchInfo, hasRole, hasPerm, canManageUsers, canManageUser, clear };
+  return { user, loaded, isAdmin, isSuperadmin, fetchInfo, hasRole, hasPerm, canManageUsers, canCreateOrg, canManageUser, clear };
 });

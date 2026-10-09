@@ -273,7 +273,7 @@ onMounted(load);
       <van-empty v-if="!list.length" description="暂无组织" :image-size="70" />
     </template>
 
-    <van-floating-bubble v-if="!batchMode" axis="y" icon="plus" @click="openCreate" />
+    <van-floating-bubble v-if="!batchMode && auth.canCreateOrg" axis="y" icon="plus" @click="openCreate" />
 
     <!-- 批量操作条 -->
     <van-action-bar v-if="batchMode" class="safe-bottom">

@@ -192,7 +192,7 @@ onMounted(() => {
         </p>
       </div>
       <div class="actions">
-        <el-button type="primary" :icon="Plus" @click="dialogVisible = true">新建组织</el-button>
+        <el-button v-if="auth.canCreateOrg" type="primary" :icon="Plus" @click="dialogVisible = true">新建组织</el-button>
       </div>
     </div>
 
@@ -221,7 +221,7 @@ onMounted(() => {
     <!-- 组织卡片 -->
     <div class="page-card" v-loading="loading">
       <el-empty v-if="!list.length && !loading" description="暂无组织" :image-size="100">
-        <el-button type="primary" :icon="Plus" @click="dialogVisible = true">创建第一个组织</el-button>
+        <el-button v-if="auth.canCreateOrg" type="primary" :icon="Plus" @click="dialogVisible = true">创建第一个组织</el-button>
       </el-empty>
 
       <el-row v-else :gutter="16">

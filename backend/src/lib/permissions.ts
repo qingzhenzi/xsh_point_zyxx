@@ -13,6 +13,7 @@ export interface PermDef {
 
 /** 系统级权限（授予对象：任意用户；admin 角色原有能力不受影响） */
 export const SYSTEM_PERMISSIONS: PermDef[] = [
+  { key: "org.create", label: "创建组织", desc: "创建新组织并成为所有者（管理员及以上角色无需授权）" },
   { key: "user.manage", label: "用户管理", desc: "系统用户列表、新建、编辑、停用/启用、重置密码" },
   { key: "system.cfg", label: "系统配置", desc: "编辑公开系统配置（站点展示等）" },
   { key: "system.config", label: "敏感系统配置", desc: "SMTP、ALTCHA 密钥等敏感配置读写" },

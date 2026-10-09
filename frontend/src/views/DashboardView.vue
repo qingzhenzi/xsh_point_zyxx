@@ -156,7 +156,7 @@ const sysPanels = computed<SysPanel[]>(() => {
         <p class="subtitle">当前角色：{{ roleText }} · 今天是 {{ new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) }}</p>
       </div>
       <div class="actions">
-        <el-button type="primary" :icon="Plus" @click="router.push('/orgs')">创建组织</el-button>
+        <el-button v-if="auth.canCreateOrg" type="primary" :icon="Plus" @click="router.push('/orgs')">创建组织</el-button>
       </div>
     </div>
 
