@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, systemApi, type PointTemplate, type PointLog, type TimeSlot, type PermDef } from "@/api";
+import { fmtDate } from "@app/utils/datetime";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
@@ -484,7 +485,7 @@ onMounted(() => {
         <van-swipe-cell v-for="l in logs" :key="l.id">
           <div class="log-row" @click="openLogDetail(l)">
             <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
-            <span class="log-note"><span v-if="logSlotName(l)" class="slot-tag">{{ logSlotName(l) }}</span>{{ l.note || l.pointTemplate?.name || "积分变动" }}</span>
+            <span class="log-note"><span v-if="logSlotName(l)" class="slot-tag">{{ logSlotName(l) }}</span>{{ l.note || l.pointTemplate?.name || "积分变动" }}<span v-if="l.logDate && fmtDate(l.logDate) !== fmtDate(l.createdAt)" class="log-bizdate">发生 {{ fmtDate(l.logDate) }}</span></span>
             <van-icon v-if="l.attachments?.length" name="paperclip" color="#1989fa" size="14" />
             <span class="log-time">{{ new Date(l.createdAt).toLocaleDateString() }}</span>
           </div>
@@ -564,7 +565,8 @@ onMounted(() => {
         <div class="popup-title">流水详情</div>
         <div class="dt-point" :class="{ minus: logDetail.point < 0 }">{{ logDetail.point > 0 ? "+" : "" }}{{ logDetail.point }} 分</div>
         <van-cell-group inset>
-          <van-cell title="发生时间" :value="new Date(logDetail.createdAt).toLocaleString()" />
+          <van-cell v-if="logDetail.logDate" title="发生日期" :value="fmtDate(logDetail.logDate)" />
+          <van-cell title="入账时间" :value="new Date(logDetail.createdAt).toLocaleString()" />
           <van-cell title="备注" :value="logDetail.note || '—'" />
           <van-cell title="积分模板" :value="logDetail.snapshot?.templateName ?? logDetail.pointTemplate?.name ?? '—'" />
           <van-cell title="时段" :value="logDetail.snapshot?.timeSlotName ?? logDetail.timeSlot?.name ?? '—'" />
@@ -650,6 +652,15 @@ onMounted(() => {
 .log-point { font-weight: 700; font-size: 16px; color: #07c160; min-width: 44px; }
 .log-point.minus { color: #ee0a24; }
 .log-note { flex: 1; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-bizdate {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eef4ff;
+  color: #4a7bd4;
+  font-size: 11px;
+}
 .slot-tag {
   display: inline-block;
   font-size: 11px;

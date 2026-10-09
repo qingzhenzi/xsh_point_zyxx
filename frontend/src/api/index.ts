@@ -58,6 +58,8 @@ export interface PublicPointLogItem {
   point: number;
   createdAt: string;
   note: string | null;
+  /** 业务发生日期（考勤=打卡日、日程=提交日、积分申请=申请日） */
+  logDate?: string | null;
   memberName: string;
   templateName: string | null;
   slotName: string | null;
@@ -371,6 +373,8 @@ export interface PointLog {
   orgMemberId: string;
   point: number;
   note: string | null;
+  /** 业务发生日期（考勤=打卡日、日程=提交日、积分申请=申请日；空 = 入账时间即发生时间） */
+  logDate?: string | null;
   active: boolean;
   /** 归档原因（归档流水才有，恢复时清空） */
   archiveReason?: string | null;
@@ -1139,11 +1143,18 @@ export const orgApi = {
    * 归档必须填写原因（archiveReason）；恢复时原因自动清空。
    * 余额 = 全部 active 流水之和；归档该笔退出计算，恢复重新计入。
    */
-  archivePointLog: (id: string, active: boolean, archiveReason?: string) =>
+  archivePointLog: (id: string, active: boolean, reason?: string) =>
     request<{ log: PointLog; balance: number }>({
       method: "PATCH",
       url: `/org/manage/point/log/${id}`,
-      data: { active, ...(active ? {} : { archiveReason }) },
+      data: active ? { active, restoreReason: reason } : { active, archiveReason: reason },
+    }),
+  /** 批量归档/恢复流水（逐条独立；幂等跳过计成功；恢复原因作为各得分的最新备注） */
+  batchArchivePointLog: (ids: string[], active: boolean, reason: string) =>
+    request<{ results: { id: string; ok: boolean; skipped?: boolean; error?: string }[]; okCount: number; failCount: number }>({
+      method: "POST",
+      url: "/org/manage/point/log/batch",
+      data: { ids, active, reason },
     }),
   /** 流水 CSV 导出（与列表相同的筛选条件） */
   exportPointLogsUrl: (orgId: string, params?: PointLogQuery) => {

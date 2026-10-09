@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { showToast } from "vant";
 import { orgApi, type Alert, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories, type PublicPointLogItem } from "@/api";
+import { fmtDate } from "@app/utils/datetime";
 import { ApiError } from "@/api/http";
 import AltchaWidget from "@/components/AltchaWidget.vue";
 import { usePublicAccess } from "@/composables/publicAccess";
@@ -341,7 +342,7 @@ const SLOT_MAX = computed(() => Math.max(1, ...slotRank.value.map((s) => Math.ab
 const showLogs = ref(false);
 const logsMember = ref<{ id: string; name: string; balance: number } | null>(null);
 const logsMeta = ref<{ rank: number; totalActive: number; rangeNet: number } | null>(null);
-const logs = ref<{ point: number; active: boolean; createdAt: string; note: string | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[]>([]);
+const logs = ref<{ point: number; active: boolean; createdAt: string; note: string | null; logDate?: string | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[]>([]);
 const logsPage = ref(1);
 const logsLoading = ref(false);
 const logsFinished = ref(false);
@@ -507,7 +508,7 @@ function clearRecRange() {
 /** 记录行点击 → 复用单条详情弹层（成员名来自记录行） */
 const detailName = ref<string | null>(null);
 function openRecDetail(l: PublicPointLogItem) {
-  logDetail.value = { point: l.point, active: true, createdAt: l.createdAt, note: l.note, archiveReason: null, templateName: l.templateName, slotName: l.slotName, slotTime: l.slotTime };
+  logDetail.value = { point: l.point, active: true, createdAt: l.createdAt, note: l.note, logDate: l.logDate ?? null, archiveReason: null, templateName: l.templateName, slotName: l.slotName, slotTime: l.slotTime };
   detailName.value = l.memberName;
   showLogDetail.value = true;
 }
@@ -661,7 +662,7 @@ onMounted(() => {
             <template #row="{ log }">
               <div class="rec-row" @click="openRecDetail(log)">
                 <span class="rec-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
-                <span class="rec-note">{{ log.memberName }} · {{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template></span>
+                <span class="rec-note">{{ log.memberName }} · {{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template><span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></span>
                 <span class="rec-time">{{ new Date(log.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) }}</span>
               </div>
             </template>
@@ -756,7 +757,7 @@ onMounted(() => {
           <template #row="{ log }">
             <div class="log-row" @click="openLogDetail(log)">
               <span class="log-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
-              <span class="log-note">{{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template></span>
+              <span class="log-note">{{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template><span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></span>
               <span class="log-time">{{ new Date(log.createdAt).toLocaleDateString() }}</span>
             </div>
           </template>
@@ -778,7 +779,8 @@ onMounted(() => {
         </div>
         <div class="ld-grid">
           <span class="k">成员</span><span>{{ detailName ?? logsMember?.name ?? "-" }}</span>
-          <span class="k">时间</span><span>{{ new Date(logDetail.createdAt).toLocaleString() }}</span>
+          <span v-if="logDetail.logDate" class="k">发生日期</span><span v-if="logDetail.logDate">{{ fmtDate(logDetail.logDate) }}</span>
+          <span class="k">入账时间</span><span>{{ new Date(logDetail.createdAt).toLocaleString() }}</span>
           <span class="k">模板</span><span>{{ logDetail.templateName || "未用模板" }}</span>
           <span class="k">时段</span><span>{{ logDetail.slotName ? `${logDetail.slotName}（${logDetail.slotTime ?? ""}）` : "未标记时段" }}</span>
           <span class="k">状态</span><span>{{ logDetail.active ? "计入余额" : "已归档（不计入余额）" }}</span>
@@ -939,6 +941,15 @@ onMounted(() => {
 .rec-row:last-child { border-bottom: none; }
 .rec-point { font-weight: 700; font-size: 14px; color: #07c160; min-width: 40px; }
 .rec-point.minus { color: #ee0a24; }
+.log-bizdate {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eef4ff;
+  color: #4a7bd4;
+  font-size: 11px;
+}
 .rec-note { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rec-time { font-size: 11px; color: #c8c9cc; }
 /* 单条流水详情 */

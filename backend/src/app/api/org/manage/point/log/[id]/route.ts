@@ -35,10 +35,12 @@ export async function GET(
 }
 
 const patchSchema = z.object({
-  /** false 归档（不进入余额计算，需填写原因）/ true 恢复（原因清空） */
+  /** false 归档（不进入余额计算，需填写原因）/ true 恢复（需填写原因，作为该得分的最新备注） */
   active: z.boolean(),
   /** 归档原因（归档时必填，1~100 字） */
   archiveReason: z.string().trim().min(1).max(100).optional(),
+  /** 恢复原因（恢复时必填，1~100 字；写入流水 note 作为该得分的最新原因） */
+  restoreReason: z.string().trim().min(1).max(100).optional(),
 });
 
 /**
@@ -65,8 +67,9 @@ export async function PATCH(
     const wr = await canWriteOrg(auth.user, log.orgId, "org.point.log");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织流水
 
-    const { active, archiveReason } = parsed.data;
+    const { active, archiveReason, restoreReason } = parsed.data;
     if (!active && !archiveReason) return fail("归档必须填写原因", 400);
+    if (active && !restoreReason) return fail("恢复必须填写原因", 400);
 
     if (log.active === active) {
       // 幂等
@@ -79,7 +82,12 @@ export async function PATCH(
       await lockBalance(tx, log.orgMemberId);
       const updated = await tx.pointLog.update({
         where: { id },
-        data: { active, ...(active ? { archiveReason: null } : { archiveReason: archiveReason! }) },
+        data: {
+          active,
+          ...(active
+            ? { archiveReason: null, note: restoreReason! } // 恢复原因作为该得分的最新备注
+            : { archiveReason: archiveReason! }),
+        },
         include: {
           orgMember: { select: { id: true, name: true } },
           pointTemplate: { select: { id: true, name: true, point: true } },
@@ -108,7 +116,7 @@ export async function PATCH(
       action: active ? "restore" : "archive",
       targetType: "积分流水",
       targetId: result.log.id,
-      detail: briefDetail({ point: result.log.point, memberName: result.log.orgMember?.name, archiveReason, balanceAfter: result.balance }),
+      detail: briefDetail({ point: result.log.point, memberName: result.log.orgMember?.name, archiveReason, restoreReason, balanceAfter: result.balance }),
     });
 
     return ok(result);

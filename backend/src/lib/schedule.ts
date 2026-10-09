@@ -311,6 +311,8 @@ export async function issueTemplatePoints(
     templateId: string;
     amountOverride?: number | null;
     note?: string | null;
+    /** 业务发生日期（考勤=打卡日、日程=提交日等；空 = 入账时间） */
+    logDate?: Date | null;
     timeSlotId?: string | null;
     /** 操作人（用户 or 系统），写入流水快照供审计展示 */
     operator?: { id?: string | null; name?: string | null } | null;
@@ -371,6 +373,7 @@ export async function issueTemplatePoints(
       orgMemberId: args.orgMemberId,
       point: delta,
       note: args.note ?? null,
+      ...(args.logDate && { logDate: args.logDate }),
       active: true,
       snapshot: snapshot as unknown as Prisma.InputJsonValue,
       pointTemplateId: tpl.id,

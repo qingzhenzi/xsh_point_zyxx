@@ -344,6 +344,17 @@ export async function reviewAttendance(args: {
   }
 
   const slotLabel = record.slotName ? `（时段：${record.slotName}）` : "";
+  // 当时的打卡原因（打卡事件备注）+ 审核意见随发分写入流水备注
+  const clockEvent = await prisma.attendanceEvent.findFirst({
+    where: { recordId: args.recordId, type: args.target === "out" ? "clock_out" : "clock_in" },
+    orderBy: { createdAt: "desc" },
+    select: { content: true },
+  });
+  const logNote = [
+    `考勤${args.targetType === "done" ? "完成" : "疑问"}${slotLabel}：${record.date}`,
+    ...(clockEvent?.content?.trim() ? [`打卡原因：${clockEvent.content.trim()}`] : []),
+    ...(args.content?.trim() ? [`审核意见：${args.content.trim()}`] : []),
+  ].join("｜");
   // 归档旧流水 + 发分 + 通知写库多步操作，默认 5s 交互事务在慢库/并发下会超时
   const result = await prisma.$transaction(async (tx) => {
     let issuedPoint: number | null = null;
@@ -358,7 +369,8 @@ export async function reviewAttendance(args: {
         orgMemberId: record.orgMemberId,
         templateId: args.pointTemplateId,
         amountOverride: args.point ?? null,
-        note: `考勤${args.targetType === "done" ? "完成" : "疑问"}${slotLabel}：${record.date}`,
+        note: logNote,
+        logDate: new Date(`${record.date}T00:00:00`),
         timeSlotId: record.timeSlotId,
         operator: { id: args.operatorUserId, name: args.operatorName },
         notify: true,

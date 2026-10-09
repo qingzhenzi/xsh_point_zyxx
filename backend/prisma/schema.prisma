@@ -413,6 +413,8 @@ model PointLog {
   orgMemberId     String   @map("org_member_id")
   point           Int
   note            String?
+  /// 业务发生日期（考勤=打卡日、日程=提交日、积分申请=申请日；空 = 入账时间即发生时间）
+  logDate         DateTime? @map("log_date")
   active          Boolean  @default(true)
   /// 归档原因（归档时必填，恢复时清空）
   archiveReason   String?  @map("archive_reason")

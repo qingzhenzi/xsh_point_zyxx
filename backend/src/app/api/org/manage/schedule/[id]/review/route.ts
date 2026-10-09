@@ -109,6 +109,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         mergedEventId = merged.id;
       }
       const snapshot = await buildScheduleSnapshot(tx, schedule);
+      // 流水备注附当时的日程备注与审核意见；业务日期 = 提交日
+      const logDate = schedule.createdAt;
+      const noteSuffix = [
+        schedule.content?.trim() ? `备注：${schedule.content.trim()}` : "",
+        content?.trim() ? `意见：${content.trim()}` : "",
+      ].filter(Boolean).join("｜");
       let issued: { point: number; logId: string } | null = null;
       let skippedPoints = false;
       let autoCompleted = false;
@@ -147,7 +153,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               orgMemberId: schedule.orgMemberId!,
               templateId: schedule.pointTemplateId,
               amountOverride: point ?? null,
-              note: `日程完成（时段：${slotLabel}）：${schedule.title}`,
+              note: [`日程完成（时段：${slotLabel}）：${schedule.title}`, noteSuffix].filter(Boolean).join("｜"),
+              logDate,
               timeSlotId: slot.timeSlotId,
               operator: { id: auth.user.id, name: auth.user.name },
               notify: true,
@@ -158,7 +165,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               orgMemberId: schedule.orgMemberId!,
               templateId: schedule.failPointTemplateId,
               amountOverride: point ?? null,
-              note: `日程失败（时段：${slotLabel}）：${schedule.title}`,
+              note: [`日程失败（时段：${slotLabel}）：${schedule.title}`, noteSuffix].filter(Boolean).join("｜"),
+              logDate,
               timeSlotId: slot.timeSlotId,
               operator: { id: auth.user.id, name: auth.user.name },
               notify: true,
@@ -220,7 +228,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             orgMemberId: schedule.orgMemberId!,
             templateId: schedule.pointTemplateId,
             amountOverride: point ?? null,
-            note: `日程完成：${schedule.title}`,
+            note: [`日程完成：${schedule.title}`, noteSuffix].filter(Boolean).join("｜"),
+            logDate,
             timeSlotId: schedule.timeSlotId,
             operator: { id: auth.user.id, name: auth.user.name },
             notify: true,
@@ -231,7 +240,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             orgMemberId: schedule.orgMemberId!,
             templateId: schedule.failPointTemplateId,
             amountOverride: point ?? null,
-            note: `日程失败：${schedule.title}`,
+            note: [`日程失败：${schedule.title}`, noteSuffix].filter(Boolean).join("｜"),
+            logDate,
             timeSlotId: schedule.timeSlotId,
             operator: { id: auth.user.id, name: auth.user.name },
             notify: true,

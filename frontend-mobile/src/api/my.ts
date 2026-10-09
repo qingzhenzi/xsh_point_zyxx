@@ -21,6 +21,8 @@ export interface MyPointLog {
   id: string;
   point: number;
   note: string | null;
+  /** 业务发生日期（考勤=打卡日、日程=提交日、积分申请=申请日；空=入账时间） */
+  logDate?: string | null;
   createdAt: string;
   pointTemplate?: { id: string; name: string; point: number } | null;
   timeSlot?: { id: string; name: string } | null;

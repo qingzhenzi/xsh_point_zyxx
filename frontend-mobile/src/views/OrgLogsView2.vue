@@ -2,13 +2,14 @@
 /** 组织积分流水（全组织）：多维度筛选 + 按天折叠 + 快照详情 + 附件预览下载 + 归档（填原因）/恢复 + CSV 导出（权限 org.point.log，对齐桌面 OrgPointLogs） */
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { showConfirmDialog, showToast } from "vant";
+import { showToast } from "vant";
 import { orgApi, type PointLog, type PointTemplate, type TimeSlot, type OrgMember } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { dayKey } from "@app/utils/day";
+import { fmtDate } from "@app/utils/datetime";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 import { useSafeBack } from "@app/composables/navigation";
 
@@ -268,47 +269,93 @@ function exportCsv() {
   navigator.vibrate?.(10);
 }
 
-/* ---------- 归档/恢复（归档必须填写原因，与后端/桌面端一致） ---------- */
-const archTarget = ref<PointLog | null>(null);
-const showArchReason = ref(false);
-function archMsg(l: PointLog) {
-  return `归档「${l.orgMember?.name ?? ""}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？归档后不计入余额。`;
+/* ---------- 批量归档/恢复（点行勾选；按所选状态分别归档/恢复；原因必填） ---------- */
+const batchMode = ref(false);
+const batchSel = ref<string[]>([]);
+const batchSelMap = ref(new Map<string, PointLog>());
+const batchAll = computed(() => list.value.length > 0 && list.value.every((l) => batchSel.value.includes(l.id)));
+const batchActiveCount = computed(() => [...batchSelMap.value.values()].filter((l) => l.active).length);
+const batchArchivedCount = computed(() => batchSelMap.value.size - batchActiveCount.value);
+function toggleBatch() {
+  batchMode.value = !batchMode.value;
+  batchSel.value = [];
+  batchSelMap.value = new Map();
+  navigator.vibrate?.(8);
 }
-function toggleArchive(l: PointLog) {
-  if (!l.active) {
-    doRestore(l);
-    return;
+function toggleBatchRow(l: PointLog) {
+  const i = batchSel.value.indexOf(l.id);
+  if (i >= 0) {
+    batchSel.value.splice(i, 1);
+    batchSelMap.value.delete(l.id);
+  } else {
+    batchSel.value.push(l.id);
+    batchSelMap.value.set(l.id, l);
   }
-  archTarget.value = l;
-  showArchReason.value = true;
+  navigator.vibrate?.(8);
 }
-async function doRestore(l: PointLog) {
-  try {
-    await showConfirmDialog({
-      title: "恢复流水",
-      message: `恢复「${l.orgMember?.name ?? ""}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？恢复后重新计入余额。`,
-    });
-  } catch {
-    return;
+function toggleBatchAll() {
+  if (batchAll.value) {
+    batchSel.value = [];
+    batchSelMap.value = new Map();
+  } else {
+    batchSel.value = list.value.map((l) => l.id);
+    batchSelMap.value = new Map(list.value.map((l) => [l.id, l]));
   }
+  navigator.vibrate?.(8);
+}
+const batchDlg = ref<{ show: boolean; active: boolean; ids: string[] }>({ show: false, active: false, ids: [] });
+const batchDlgMessage = computed(() =>
+  batchDlg.value.active
+    ? `恢复所选 ${batchDlg.value.ids.length} 条流水？恢复原因将作为各得分的最新备注。`
+    : `归档所选 ${batchDlg.value.ids.length} 条流水？归档后不计入余额。`
+);
+function requestBatch(active: boolean) {
+  const ids = [...batchSelMap.value.values()].filter((l) => (active ? !l.active : l.active)).map((l) => l.id);
+  if (!ids.length) return showToast(active ? "所选没有可恢复的已归档流水" : "所选没有可归档的在用流水");
+  batchDlg.value = { show: true, active, ids };
+}
+async function confirmBatch(reason: string) {
+  const { active, ids } = batchDlg.value;
   try {
-    await orgApi.archivePointLog(l.id, true); // 恢复无需原因，后端自动清空
+    const r = await orgApi.batchArchivePointLog(ids, active, reason);
     navigator.vibrate?.(15);
-    showToast({ type: "success", message: "已恢复" });
-    if (detail.value?.id === l.id) detail.value = { ...detail.value, active: true, archiveReason: null };
+    if (r.failCount) showToast({ type: "warning", message: `成功 ${r.okCount} · 失败 ${r.failCount}` });
+    else showToast({ type: "success", message: `已${active ? "恢复" : "归档"} ${r.okCount} 条` });
+    batchDlg.value.show = false;
+    batchSel.value = [];
+    batchSelMap.value = new Map();
     reload();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
   }
 }
+
+/* ---------- 归档/恢复（原因必填：归档原因入 archiveReason，恢复原因作为该得分的最新备注） ---------- */
+const archTarget = ref<PointLog | null>(null);
+const showArchReason = ref(false);
+const archMode = ref<"archive" | "restore">("archive");
+function archMsg(l: PointLog) {
+  return archMode.value === "restore"
+    ? `恢复「${l.orgMember?.name ?? ""}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？恢复原因将作为该得分的最新备注。`
+    : `归档「${l.orgMember?.name ?? ""}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？归档后不计入余额。`;
+}
+function toggleArchive(l: PointLog) {
+  archTarget.value = l;
+  archMode.value = l.active ? "archive" : "restore";
+  showArchReason.value = true;
+}
 async function confirmArchive(reason: string) {
   const l = archTarget.value;
   if (!l) return;
+  const restore = archMode.value === "restore";
   try {
-    await orgApi.archivePointLog(l.id, false, reason);
+    await orgApi.archivePointLog(l.id, restore, reason);
     navigator.vibrate?.(15);
-    showToast({ type: "success", message: "已归档" });
-    if (detail.value?.id === l.id) detail.value = { ...detail.value, active: false, archiveReason: reason };
+    showToast({ type: "success", message: restore ? "已恢复" : "已归档" });
+    if (detail.value?.id === l.id)
+      detail.value = restore
+        ? { ...detail.value, active: true, archiveReason: null, note: reason }
+        : { ...detail.value, active: false, archiveReason: reason };
     reload();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
@@ -347,6 +394,7 @@ onMounted(async () => {
   <div>
     <van-nav-bar title="积分流水" left-arrow fixed placeholder @click-left="onBack">
       <template #right>
+        <span class="nav-batch" @click="toggleBatch">{{ batchMode ? "取消" : "批量" }}</span>
         <van-icon name="description" size="18" @click="exportCsv" />
       </template>
     </van-nav-bar>
@@ -372,12 +420,15 @@ onMounted(async () => {
     </div>
 
     <!-- 列表（按天折叠，同公示页） -->
-    <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
+    <van-pull-refresh v-model="refreshing" @refresh="onRefresh" :style="batchMode ? 'padding-bottom: 72px' : ''">
       <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadPage()">
         <DayGroups v-model:active="logGroupsActive" :logs="list">
           <template #row="{ log }">
             <van-swipe-cell :key="log.id" class="dg-swipe">
-              <div class="log-row" @click="openDetail(log)">
+              <div class="log-row" @click="batchMode ? toggleBatchRow(log) : openDetail(log)">
+                <span v-if="batchMode" class="batch-check">
+                  <van-icon :name="batchSel.includes(log.id) ? 'checked' : 'circle'" :class="{ on: batchSel.includes(log.id) }" />
+                </span>
                 <span class="log-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
                 <div class="log-mid">
                   <div class="log-name">
@@ -387,13 +438,14 @@ onMounted(async () => {
                   <div class="log-sub">
                     <span v-if="logSlotName(log)" class="slot-tag">{{ logSlotName(log) }}</span>
                     {{ log.note || log.snapshot?.templateName || log.pointTemplate?.name || "积分变动" }}
+                    <span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span>
                     <span v-if="log.attachments?.length" class="att-count">📎{{ log.attachments.length }}</span>
                   </div>
                 </div>
                 <span class="log-time">{{ new Date(log.createdAt).toLocaleTimeString() }}</span>
               </div>
               <template #right>
-                <van-button square :type="log.active ? 'danger' : 'success'" :text="log.active ? '归档' : '恢复'" class="sq" @click="toggleArchive(log)" />
+                <van-button v-if="!batchMode" square :type="log.active ? 'danger' : 'success'" :text="log.active ? '归档' : '恢复'" class="sq" @click="toggleArchive(log)" />
               </template>
             </van-swipe-cell>
           </template>
@@ -401,6 +453,27 @@ onMounted(async () => {
         <van-empty v-if="finished && !list.length" description="没有符合条件的流水" :image-size="70" />
       </van-list>
     </van-pull-refresh>
+
+    <!-- 批量模式底部悬浮操作条 -->
+    <div v-if="batchMode" class="batch-bar safe-bottom">
+      <div class="batch-left" @click="toggleBatchAll">
+        <van-icon :name="batchAll ? 'checked' : 'circle'" :class="{ on: batchAll }" />
+        <span>全选（{{ batchSel.length }}）</span>
+      </div>
+      <van-button size="small" round type="danger" :disabled="!batchActiveCount" @click="requestBatch(false)">归档（{{ batchActiveCount }}）</van-button>
+      <van-button size="small" round type="success" :disabled="!batchArchivedCount" @click="requestBatch(true)">恢复（{{ batchArchivedCount }}）</van-button>
+    </div>
+
+    <!-- 批量归档/恢复原因 -->
+    <ArchiveReasonDialog
+      :show="batchDlg.show"
+      :title="batchDlg.active ? '批量恢复' : '批量归档'"
+      :message="batchDlgMessage"
+      :placeholder="batchDlg.active ? '填写恢复原因（作为各得分的最新备注）' : '填写归档原因'"
+      :confirm-text="batchDlg.active ? '确认恢复' : '确认归档'"
+      @update:show="(v: boolean) => (batchDlg.show = v)"
+      @confirm="confirmBatch"
+    />
 
     <!-- 成员选择 -->
     <van-popup :show="showMemberPick" position="bottom" round :style="{ height: '60vh' }" @update:show="(v: boolean) => !v && (showMemberPick = false)">
@@ -429,7 +502,13 @@ onMounted(async () => {
     />
 
     <!-- 归档原因 -->
-    <ArchiveReasonDialog v-model:show="showArchReason" title="归档流水" :message="archTarget ? archMsg(archTarget) : ''" @confirm="confirmArchive" />
+    <ArchiveReasonDialog
+      v-model:show="showArchReason"
+      :title="archMode === 'restore' ? '恢复流水' : '归档流水'"
+      :message="archTarget ? archMsg(archTarget) : ''"
+      :placeholder="archMode === 'restore' ? '填写恢复原因（作为该得分的最新备注）' : '填写归档原因'"
+      @confirm="confirmArchive"
+    />
 
     <!-- 详情 -->
     <van-popup :show="showDetail" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showDetail = false)">
@@ -438,7 +517,8 @@ onMounted(async () => {
         <div class="dt-point" :class="{ minus: detail.point < 0 }">{{ detail.point > 0 ? "+" : "" }}{{ detail.point }} 分</div>
         <van-cell-group inset>
           <van-cell title="成员" :value="detail.orgMember?.name ?? detail.snapshot?.memberName" is-link @click="goMember(detail)" />
-          <van-cell title="发生时间" :value="new Date(detail.createdAt).toLocaleString()" />
+          <van-cell v-if="detail.logDate" title="发生日期" :value="fmtDate(detail.logDate)" />
+          <van-cell title="入账时间" :value="new Date(detail.createdAt).toLocaleString()" />
           <van-cell title="备注" :value="detail.note || '—'" />
           <van-cell title="积分模板" :value="detail.snapshot?.templateName ?? detail.pointTemplate?.name ?? '—'" />
           <van-cell title="时段" :value="detail.snapshot?.timeSlotName ?? detail.timeSlot?.name ?? '—'" />
@@ -474,6 +554,28 @@ onMounted(async () => {
 .f-row .dim { color: #c8c9cc; }
 .f-row .clr { color: #c8c9cc; }
 .f-row .f-clear { color: #c8c9cc; margin-left: auto; }
+.nav-batch { margin-right: 14px; font-size: 14px; color: #1989fa; cursor: pointer; }
+.batch-check { display: inline-flex; flex: none; cursor: pointer; }
+.batch-check .van-icon { font-size: 20px; color: #c8c9cc; }
+.batch-check .van-icon.on { color: #1989fa; }
+.batch-bar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(12px + var(--safe-bottom, 0px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(6px);
+  border-radius: 24px;
+  padding: 8px 14px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
+  z-index: 10;
+}
+.batch-left { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #323233; flex: 1; cursor: pointer; }
+.batch-left .van-icon { font-size: 20px; color: #c8c9cc; }
+.batch-left .van-icon.on { color: #1989fa; }
 .log-row { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 12px; padding: 13px 14px; margin-bottom: 8px; }
 .dg-swipe { border-radius: 12px; overflow: hidden; }
 .log-point { font-size: 17px; font-weight: 700; color: #07c160; min-width: 46px; }
@@ -483,6 +585,15 @@ onMounted(async () => {
 .arch-tag { transform: scale(0.85); }
 .log-sub { font-size: 12px; color: #969799; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-sub .att-count { color: #1989fa; }
+.log-bizdate {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eef4ff;
+  color: #4a7bd4;
+  font-size: 11px;
+}
 .slot-tag {
   display: inline-block;
   font-size: 11px;

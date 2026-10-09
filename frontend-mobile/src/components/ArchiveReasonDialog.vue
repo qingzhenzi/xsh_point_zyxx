@@ -13,6 +13,8 @@ const props = defineProps<{
   confirmText?: string;
   /** 确认按钮颜色（默认 danger） */
   confirmType?: "primary" | "danger";
+  /** 输入框占位文案 */
+  placeholder?: string;
 }>();
 const emit = defineEmits<{ (e: "update:show", v: boolean): void; (e: "confirm", reason: string): void }>();
 
@@ -51,7 +53,7 @@ function onConfirm() {
         autosize
         maxlength="100"
         show-word-limit
-        placeholder="请填写原因（必填，将记入归档记录）"
+        :placeholder="placeholder ?? '请填写原因（必填，将记入归档记录）'"
       />
     </van-cell-group>
     <div class="quick-row">

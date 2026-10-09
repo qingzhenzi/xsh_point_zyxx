@@ -2,6 +2,7 @@
 import { onActivated, onMounted, ref, watch } from "vue";
 import { showToast } from "vant";
 import { myApi, type MyPointLog, type MyPointLogDetail, type MySummary } from "@app/api/my";
+import { fmtDate } from "@app/utils/datetime";
 import DayGroups from "@app/components/DayGroups.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import { dayKey } from "@app/utils/day";
@@ -293,7 +294,7 @@ function fmtDate(iso: string) {
             <div class="log-line" @click="openDetail(log)">
               <div class="log-main">
                 <div class="log-title">{{ log.pointTemplate?.name ?? log.note ?? "积分变动" }}</div>
-                <div class="log-note">{{ log.note ?? "" }}<template v-if="log.timeSlot"> · {{ log.timeSlot.name }}</template></div>
+                <div class="log-note">{{ log.note ?? "" }}<template v-if="log.timeSlot"> · {{ log.timeSlot.name }}</template><span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></div>
                 <div class="log-time">{{ fmtDate(log.createdAt) }}</div>
               </div>
               <div class="log-point" :class="log.point >= 0 ? 'plus' : 'minus'">
@@ -323,7 +324,8 @@ function fmtDate(iso: string) {
         <div class="popup-title">流水详情<van-loading v-if="detailLoading" size="14" style="display:inline-block;margin-left:8px;vertical-align:middle" /></div>
         <div class="dt-point" :class="{ minus: detail.point < 0 }">{{ detail.point > 0 ? "+" : "" }}{{ detail.point }} 分</div>
         <van-cell-group inset>
-          <van-cell title="发生时间" :value="new Date(detail.createdAt).toLocaleString()" />
+          <van-cell v-if="detail.logDate" title="发生日期" :value="fmtDate(detail.logDate)" />
+          <van-cell title="入账时间" :value="new Date(detail.createdAt).toLocaleString()" />
           <van-cell title="备注" :value="detail.note || '—'" />
           <van-cell title="积分模板" :value="detail.snapshot?.templateName ?? detail.pointTemplate?.name ?? '—'" />
           <van-cell title="时段" :value="detail.snapshot?.timeSlotName ?? detail.timeSlot?.name ?? '—'" />
@@ -380,6 +382,15 @@ function fmtDate(iso: string) {
   font-size: 15px;
   color: #323233;
   font-weight: 500;
+}
+.log-bizdate {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eef4ff;
+  color: #4a7bd4;
+  font-size: 11px;
 }
 .log-note {
   font-size: 12px;

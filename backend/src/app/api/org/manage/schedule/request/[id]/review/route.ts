@@ -211,13 +211,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         },
       });
       let issued: { point: number } | null = null;
+      // 流水备注附当时的日程备注与审核意见；业务日期 = 提交日
+      const logDate = schedule.createdAt;
+      const noteSuffix = [
+        schedule.content?.trim() ? `备注：${schedule.content.trim()}` : "",
+        content?.trim() ? `意见：${content.trim()}` : "",
+      ].filter(Boolean).join("｜");
       if (putActive === "done" && schedule.pointTemplateId) {
         issued = await issueTemplatePoints(tx, {
           orgId: schedule.orgId,
           orgMemberId: schedule.orgMemberId!,
           templateId: schedule.pointTemplateId,
           amountOverride: point ?? null,
-          note: `日程完成：${schedule.title}${slotLabel}`,
+          note: [`日程完成：${schedule.title}${slotLabel}`, noteSuffix].filter(Boolean).join("｜"),
+          logDate,
           timeSlotId: issueTimeSlotId,
           operator: { id: auth.user.id, name: auth.user.name },
           notify: true,
@@ -228,7 +235,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           orgMemberId: schedule.orgMemberId!,
           templateId: schedule.failPointTemplateId,
           amountOverride: point ?? null,
-          note: `日程失败：${schedule.title}${slotLabel}`,
+          note: [`日程失败：${schedule.title}${slotLabel}`, noteSuffix].filter(Boolean).join("｜"),
+          logDate,
           timeSlotId: issueTimeSlotId,
           operator: { id: auth.user.id, name: auth.user.name },
           notify: true,

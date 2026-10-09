@@ -35,6 +35,10 @@ async function issueRequestPoints(
     templateId: string | null;
     templateName: string | null;
     requestId: string;
+    /** 附注（申请说明/审核意见），拼在「积分申请（模板）」后 */
+    note?: string | null;
+    /** 业务发生日期 = 申请提交日 */
+    logDate?: Date | null;
     operator: { id: string; name: string };
   }
 ): Promise<{ logId: string; balanceAfter: number }> {
@@ -63,7 +67,11 @@ async function issueRequestPoints(
       orgId: args.orgId,
       orgMemberId: args.orgMemberId,
       point: args.point,
-      note: args.templateName ? `积分申请（${args.templateName}）` : "积分申请",
+      note: [
+        args.templateName ? `积分申请（${args.templateName}）` : "积分申请",
+        args.note ?? null,
+      ].filter(Boolean).join("｜"),
+      ...(args.logDate && { logDate: args.logDate }),
       active: true,
       snapshot: snapshot as unknown as Prisma.InputJsonValue,
       ...(args.templateId ? { pointTemplateId: args.templateId } : {}),
@@ -156,6 +164,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         templateId: row.pointTemplateId,
         templateName: row.pointTemplate?.name ?? null,
         requestId: row.id,
+        note: [
+          row.content?.trim() ? `申请说明：${row.content.trim()}` : "",
+          reviewContent?.trim() ? `审核意见：${reviewContent.trim()}` : "",
+        ].filter(Boolean).join("｜") || null,
+        logDate: row.createdAt,
         operator,
       });
       // 回写落地流水与实际发放分值（溯源）
