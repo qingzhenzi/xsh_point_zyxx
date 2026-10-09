@@ -1947,6 +1947,9 @@ export interface AttendanceRecord {
   /** 审核发放的积分流水（最新一次） */
   pointLogId?: string | null;
   pointLog?: { id: string; point: number; note: string } | null;
+  /** 归档状态：false = 已归档（归档原因见 archiveReason） */
+  active?: boolean;
+  archiveReason?: string | null;
   absent?: true;
   orgMember?: { id: string; name: string; active: boolean };
   clockInBy?: { id: string; name: string } | null;
@@ -2053,10 +2056,10 @@ export const attendanceApi = {
       records: AttendanceRecord[];
       slots: AttendanceSlot[];
     }>({ method: "GET", url: "/org/attendance/me", params: { orgId, ...(month && { month }) } }),
-  /** 全员考勤（考勤管理/审核/代打卡权限）：date 某日全员，或 start/end 区间 + orgMemberIds + reviewStatus 过滤 */
+  /** 全员考勤（考勤管理/审核/代打卡权限）：date 某日全员，或 start/end 区间 + orgMemberIds + reviewStatus 过滤；archived=1 仅看已归档 */
   records: (
     orgId: string,
-    params?: { date?: string; start?: string; end?: string; orgMemberIds?: string; reviewStatus?: string }
+    params?: { date?: string; start?: string; end?: string; orgMemberIds?: string; reviewStatus?: string; archived?: boolean }
   ) =>
     request<{
       setting: AttendanceSetting | null;
@@ -2094,6 +2097,27 @@ export const attendanceApi = {
     request<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string; archivedPoint: number | null }>({
       method: "POST",
       url: "/org/attendance/review",
+      data,
+    }),
+  /** 批量审核（org.attendance.review）：多选记录按同一结论/模板逐条审核，单条失败不影响其余 */
+  reviewBatch: (data: {
+    orgId: string;
+    recordIds: string[];
+    targetType: "done" | "questioned";
+    pointTemplateId?: string;
+    point?: number;
+    content?: string;
+  }) =>
+    request<{ results: { recordId: string; ok: boolean; error?: string; issuedPoint?: number | null }[]; okCount: number; failCount: number }>({
+      method: "POST",
+      url: "/org/attendance/review/batch",
+      data,
+    }),
+  /** 批量归档/恢复考勤记录（org.attendance.review；归档同步归档其积分流水，恢复原因写入流水备注） */
+  recordBatch: (data: { orgId: string; recordIds: string[]; active: boolean; reason: string }) =>
+    request<{ results: { recordId: string; ok: boolean; skipped?: boolean; error?: string }[]; okCount: number; failCount: number }>({
+      method: "POST",
+      url: "/org/attendance/record/batch",
       data,
     }),
   /** 考勤事件附件下载/预览地址 */

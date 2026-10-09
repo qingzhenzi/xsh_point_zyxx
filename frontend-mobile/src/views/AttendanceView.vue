@@ -22,6 +22,7 @@ import {
   type AttendanceEvent,
 } from "@/api";
 import DayGroups from "@app/components/DayGroups.vue";
+import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 
 const onBack = useSafeBack("/home");
 const ctx = useOrgCtx();
@@ -31,7 +32,7 @@ const STATUS_TEXT: Record<string, string> = { normal: "正常", late: "迟到", 
 const STATUS_TAG: Record<string, string> = { normal: "success", late: "warning", early: "warning", late_early: "danger", absent: "default" };
 const REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "有疑问" };
 const REVIEW_TAG: Record<string, string> = { pending: "warning", done: "success", questioned: "danger" };
-const EVENT_TEXT: Record<string, string> = { clock_in: "上班打卡", clock_out: "下班打卡", review_done: "审核完成", review_questioned: "审核疑问" };
+const EVENT_TEXT: Record<string, string> = { clock_in: "上班打卡", clock_out: "下班打卡", review_done: "审核完成", review_questioned: "审核疑问", archive: "归档", restore: "恢复" };
 
 const setting = ref<AttendanceSetting | null>(null);
 const today = ref("");
@@ -462,6 +463,9 @@ async function submitBatch() {
 const showReview = ref(false);
 usePopupBack(showReview);
 const reviewRecord = ref<AttendanceRecord | null>(null);
+/** 批量模式：reviewRecord 为空，勾选的待审核记录 id 列表 */
+const reviewBatchIds = ref<string[] | null>(null);
+const reviewBatchCount = computed(() => reviewBatchIds.value?.length ?? 0);
 const reviewTargetType = ref<"done" | "questioned">("done");
 /** 审核针对的打卡：in 上班 / out 下班 */
 const reviewTarget = ref<"in" | "out">("in");
@@ -501,8 +505,27 @@ async function openReview(r: AttendanceRecord) {
   if (!canReview.value) return;
   if (!r.id) return;
   reviewRecord.value = r;
+  reviewBatchIds.value = null;
   reviewTargetType.value = "done";
   reviewTarget.value = "in";
+  reviewContent.value = "";
+  reviewPoint.value = undefined;
+  reviewTemplateId.value = "";
+  showReview.value = true;
+  await ensureTemplates();
+  if (templates.value.length) {
+    reviewTemplateId.value = templates.value[0].id;
+    reviewPoint.value = undefined;
+  }
+}
+/** 批量审核（全员记录批量模式）：同一结论/模板应用到所有勾选的待审核记录 */
+async function openReviewBatch() {
+  if (!canReview.value) return;
+  const ids = allSel.value.filter((id) => allSelMap.value.get(id)?.reviewStatus === "pending");
+  if (!ids.length) return showToast("请先勾选待审核记录");
+  reviewRecord.value = null;
+  reviewBatchIds.value = ids;
+  reviewTargetType.value = "done";
   reviewContent.value = "";
   reviewPoint.value = undefined;
   reviewTemplateId.value = "";
@@ -519,31 +542,49 @@ function onTplConfirm({ selectedOptions }: { selectedOptions: { value: string | 
   showTplPicker.value = false;
 }
 async function submitReview() {
+  const batch = reviewBatchIds.value;
   const r = reviewRecord.value;
-  if (!r?.id || !ctx.orgId || reviewSaving.value) return;
+  if ((!batch && !r?.id) || !ctx.orgId || reviewSaving.value) return;
   if (reviewTargetType.value === "done" && !reviewTemplateId.value) return showToast("标记完成需选择积分模板");
   const t = currentTemplate.value;
   const pointText = reviewTemplateId.value ? `（${t?.name ?? ""}${reviewPoint.value != null ? ` ${reviewPoint.value}分` : ""}）` : "（不发分）";
   try {
     await showConfirmDialog({
-      title: "确认审核",
-      message: `标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}\n${t && allowOverride.value && reviewPoint.value == null ? "分值按模板默认" : ""}`,
+      title: batch ? `确认批量审核（${batch!.length} 条）` : "确认审核",
+      message: batch
+        ? `将按同一结论批量审核 ${batch!.length} 条记录\n标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}\n单条失败不影响其余`
+        : `标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}\n${t && allowOverride.value && reviewPoint.value == null ? "分值按模板默认" : ""}`,
     });
   } catch {
     return;
   }
   reviewSaving.value = true;
   try {
-    await attendanceApi.review({
-      orgId: ctx.orgId,
-      recordId: r.id,
-      targetType: reviewTargetType.value,
-      target: reviewTarget.value,
-      ...(reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
-      ...(reviewPoint.value != null && { point: reviewPoint.value }),
-      ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
-    });
-    showToast({ type: "success", message: "审核已提交" });
+    if (batch) {
+      const data = await attendanceApi.reviewBatch({
+        orgId: ctx.orgId,
+        recordIds: batch,
+        targetType: reviewTargetType.value,
+        ...(reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
+        ...(reviewPoint.value != null && { point: reviewPoint.value }),
+        ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
+      });
+      showToast({
+        type: data.failCount ? "warning" : "success",
+        message: data.failCount ? `成功 ${data.okCount} · 失败 ${data.failCount}` : `已批量审核 ${data.okCount} 条`,
+      });
+    } else {
+      await attendanceApi.review({
+        orgId: ctx.orgId,
+        recordId: r!.id!,
+        targetType: reviewTargetType.value,
+        target: reviewTarget.value,
+        ...(reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
+        ...(reviewPoint.value != null && { point: reviewPoint.value }),
+        ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
+      });
+      showToast({ type: "success", message: "审核已提交" });
+    }
     showReview.value = false;
     loadAll();
     if (showAll.value) loadAllRecords();
@@ -553,6 +594,42 @@ async function submitReview() {
     reviewSaving.value = false;
   }
 }
+
+/* ---------- 归档/恢复（单条走批量端点；归档同步归档关联积分流水，恢复原因写入流水备注） ---------- */
+const archDlg = ref<{ show: boolean; active: boolean; ids: string[] }>({ show: false, active: false, ids: [] });
+const archMsg = computed(() =>
+  archDlg.value.active
+    ? `恢复后记录回显，其关联积分流水同步恢复（备注=恢复原因）。`
+    : `归档后记录从列表隐藏，其关联积分流水同步归档、余额重算。`
+);
+function openArchive(ids: string[], active: boolean) {
+  if (!ids.length) return showToast(active ? "请先勾选已归档记录" : "请先勾选可归档的记录");
+  archDlg.value = { show: true, active, ids };
+}
+async function confirmArchive(reason: string) {
+  if (!ctx.orgId || archSaving.value) return;
+  archSaving.value = true;
+  try {
+    const data = await attendanceApi.recordBatch({
+      orgId: ctx.orgId,
+      recordIds: archDlg.value.ids,
+      active: archDlg.value.active,
+      reason,
+    });
+    showToast({
+      type: data.failCount ? "warning" : "success",
+      message: data.failCount ? `成功 ${data.okCount} · 失败 ${data.failCount}` : archDlg.value.active ? "已恢复" : "已归档",
+    });
+    archDlg.value.show = false;
+    loadAll();
+    if (showAll.value) loadAllRecords();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    archSaving.value = false;
+  }
+}
+const archSaving = ref(false);
 
 /* ---------- 事件流弹窗 ---------- */
 const showEvents = ref(false);
@@ -728,25 +805,34 @@ const REVIEW_FILTERS = [
   { v: "pending", t: "待审核" },
   { v: "done", t: "完成" },
   { v: "questioned", t: "有疑问" },
+  { v: "archived", t: "已归档" },
 ];
 async function openAll() {
   showAll.value = true;
   allPreset.value = "today";
   allRange.value = [today.value, today.value];
+  allBatch.value = false;
+  allSel.value = [];
+  allSelMap.value = new Map();
   await loadAllRecords();
   await ensureTemplates();
 }
 async function loadAllRecords() {
   allLoading.value = true;
   try {
+    /** 已归档视图：archived=1（仅看 active=false 的记录）；常规视图 active=true + 可选审核状态过滤 */
+    const archivedView = allReview.value === "archived";
     const data = await attendanceApi.records(ctx.orgId!, {
       start: allRange.value[0],
       end: allRange.value[1],
-      ...(allReview.value !== "all" ? { reviewStatus: allReview.value } : {}),
+      ...(archivedView ? { archived: true } : allReview.value !== "all" ? { reviewStatus: allReview.value } : {}),
       ...(allMemberIds.value.length ? { orgMemberIds: allMemberIds.value.join(",") } : {}),
     });
     allRecords.value = data.records;
     if (data.members?.length) allMemberList.value = data.members;
+    // 选中集随列表重置，避免残留失效 id
+    allSel.value = [];
+    allSelMap.value = new Map();
     // ≤3 天全展开，更长范围默认折叠
     const days = [...new Set(data.records.map((r) => r.date))];
     allGroupsActive.value = days.length > 0 && days.length <= 3 ? days : [];
@@ -758,6 +844,43 @@ async function loadAllRecords() {
 }
 /** 记录映射为 DayGroups 项（业务日=打卡日） */
 const allLogs = computed(() => allRecords.value.map((r) => ({ ...r, createdAt: `${r.date}T00:00:00` })));
+
+/* ---------- 全员记录批量操作（批量审核/归档/恢复，交互对齐积分流水批量） ---------- */
+const allBatch = ref(false);
+const allSel = ref<string[]>([]);
+/** 勾选行快照（行内标签/分类计数用） */
+const allSelMap = ref<Map<string, AttendanceRecord>>(new Map());
+const allSelCount = computed(() => allSel.value.length);
+const allBatchAll = computed(() => allRecords.value.length > 0 && allSel.value.length === allRecords.value.length);
+const allSelPending = computed(() => allSel.value.filter((id) => allSelMap.value.get(id)?.reviewStatus === "pending").length);
+const allSelActiveIds = computed(() => allSel.value.filter((id) => allSelMap.value.get(id)?.active !== false));
+const allSelArchivedIds = computed(() => allSel.value.filter((id) => allSelMap.value.get(id)?.active === false));
+function toggleAllBatch() {
+  allBatch.value = !allBatch.value;
+  if (!allBatch.value) {
+    allSel.value = [];
+    allSelMap.value = new Map();
+  }
+}
+function allToggleRow(r: AttendanceRecord) {
+  if (!r.id) return;
+  const i = allSel.value.indexOf(r.id);
+  if (i >= 0) allSel.value.splice(i, 1);
+  else allSel.value.push(r.id);
+  allSelMap.value = new Map(allRecords.value.filter((x) => x.id && allSel.value.includes(x.id)).map((x) => [x.id!, x]));
+}
+function allToggleSelAll() {
+  if (allBatchAll.value) {
+    allSel.value = [];
+    allSelMap.value = new Map();
+  } else {
+    allSel.value = allRecords.value.filter((r) => r.id).map((r) => r.id!);
+    allSelMap.value = new Map(allRecords.value.filter((r) => r.id).map((r) => [r.id!, r]));
+  }
+}
+function allIsSel(r: AttendanceRecord) {
+  return !!r.id && allSel.value.includes(r.id);
+}
 
 onMounted(loadAll);
 watch(
@@ -1075,13 +1198,17 @@ watch(
 
     <!-- 审核弹窗 -->
     <van-popup :show="showReview" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showReview = false)">
-      <div class="popup-title">考勤审核</div>
-      <div class="popup-body" v-if="reviewRecord">
-        <div class="rv-target">
+      <div class="popup-title">{{ reviewBatchCount ? `批量考勤审核（${reviewBatchCount} 条）` : "考勤审核" }}</div>
+      <div class="popup-body" v-if="reviewRecord || reviewBatchCount">
+        <div class="rv-target" v-if="reviewRecord">
           <b>{{ reviewRecord.orgMember?.name ?? "成员" }}</b>
           <span>{{ dateLabel(reviewRecord.date) }}<template v-if="reviewRecord.slotName"> · {{ reviewRecord.slotName }}</template></span>
           <span>{{ hm(reviewRecord.clockInAt) }} ~ {{ hm(reviewRecord.clockOutAt) }}</span>
           <van-tag :type="(STATUS_TAG[reviewRecord.status] as 'success')" plain>{{ STATUS_TEXT[reviewRecord.status] ?? "—" }}</van-tag>
+        </div>
+        <div class="rv-target" v-else>
+          <b>已选 {{ reviewBatchCount }} 条待审核记录</b>
+          <span>按同一结论与模板逐条审核</span>
         </div>
         <van-cell-group inset>
           <van-cell title="审核结论">
@@ -1092,7 +1219,7 @@ watch(
               </van-radio-group>
             </template>
           </van-cell>
-          <van-cell title="针对哪次打卡">
+          <van-cell v-if="!reviewBatchCount" title="针对哪次打卡">
             <template #label>
               <van-radio-group v-model="reviewTarget" direction="horizontal">
                 <van-radio name="in">上班打卡</van-radio>
@@ -1238,8 +1365,11 @@ watch(
 
     <!-- 全员记录弹层 -->
     <van-popup :show="showAll" position="bottom" round :style="{ height: '80vh' }" @update:show="(v: boolean) => !v && (showAll = false)">
-      <div class="popup-title">全员考勤</div>
-      <div class="popup-body">
+      <div class="popup-title">
+        全员考勤
+        <span class="title-batch" :class="{ on: allBatch }" @click="toggleAllBatch">{{ allBatch ? "取消" : "批量" }}</span>
+      </div>
+      <div class="popup-body" :class="{ 'has-bar': allBatch }">
         <!-- 时间：快捷段默认今天，自定义可选范围（不强制选日期） -->
         <div class="pt-dates">
           <span v-for="p in TIME_PRESETS" :key="p.v" class="chip" :class="{ on: allPreset === p.v }" @click="setAllPreset(p.v)">{{ p.t }}</span>
@@ -1261,7 +1391,8 @@ watch(
           <div v-if="!allRecords.length" class="no-records">{{ allRangeLabel }} 暂无记录</div>
           <DayGroups v-else v-model:active="allGroupsActive" class="all-recs" :logs="allLogs" :show-meta="false">
             <template #row="{ log }">
-              <div class="rec-row" @click="openEvents(log as AttendanceRecord)">
+              <div class="rec-row" :class="{ archived: log.active === false }" @click="allBatch && log.id ? allToggleRow(log as AttendanceRecord) : openEvents(log as AttendanceRecord)">
+                <span v-if="allBatch" class="batch-check" :class="{ on: allIsSel(log as AttendanceRecord) }" @click.stop="allToggleRow(log as AttendanceRecord)"><van-icon v-if="allIsSel(log as AttendanceRecord)" name="success" /></span>
                 <div class="rec-main">
                   <div class="rec-date">
                     {{ (log.orgMember as any)?.name ?? "?" }}
@@ -1272,19 +1403,35 @@ watch(
                     <span class="rec-sep">~</span>
                     <span :class="{ dim: !log.clockOutAt }">{{ hm(log.clockOutAt) }}</span>
                   </div>
+                  <div v-if="log.archiveReason" class="rec-arch-reason">归档原因：{{ log.archiveReason }}</div>
                 </div>
                 <div class="rec-right" @click.stop>
                   <van-tag :type="(STATUS_TAG[log.status] as 'success')" plain>{{ STATUS_TEXT[log.status] }}</van-tag>
                   <van-tag v-if="log.reviewStatus" :type="(REVIEW_TAG[log.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[log.reviewStatus] }}</van-tag>
-                  <van-tag v-if="log.reviewTarget" type="warning" plain>针对{{ log.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
-                  <span v-if="canReview && log.reviewStatus === 'pending'" class="rec-review" @click="openReview(log as AttendanceRecord)">审核</span>
+                  <van-tag v-if="log.active === false" type="default" plain>已归档</van-tag>
+                  <van-tag v-else-if="log.reviewTarget" type="warning" plain>针对{{ log.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
+                  <span v-if="canReview && log.active !== false && log.reviewStatus === 'pending'" class="rec-review" @click="openReview(log as AttendanceRecord)">审核</span>
+                  <span v-if="canReview && log.active !== false && log.reviewStatus && log.reviewStatus !== 'pending'" class="rec-arch" @click="openArchive([log.id as string], false)">归档</span>
+                  <span v-if="canReview && log.active === false" class="rec-arch" @click="openArchive([log.id as string], true)">恢复</span>
                   <span v-if="log.clockInBy && log.clockInBy.id !== log.orgMemberId" class="rec-proxy">{{ log.clockInBy.name }}代</span>
                 </div>
               </div>
             </template>
           </DayGroups>
-          <div v-if="allRecords.length" class="rec-tip">点记录查看流水；审核后可重复审核覆盖结论</div>
+          <div v-if="allRecords.length && !allBatch" class="rec-tip">点记录查看流水；审核后可重复审核覆盖结论</div>
         </template>
+      </div>
+      <!-- 批量操作栏（弹窗内底部） -->
+      <div v-if="allBatch" class="batch-bar">
+        <div class="batch-left" @click="allToggleSelAll">
+          <span class="batch-check" :class="{ on: allBatchAll }"><van-icon v-if="allBatchAll" name="success" /></span>
+          全选({{ allSelCount }})
+        </div>
+        <div class="batch-btns">
+          <van-button v-if="allReview !== 'archived'" size="small" type="primary" round :disabled="!allSelPending" @click="openReviewBatch">审核({{ allSelPending }})</van-button>
+          <van-button v-if="allReview !== 'archived'" size="small" type="danger" round :disabled="!allSelActiveIds.length" @click="openArchive(allSelActiveIds, false)">归档({{ allSelActiveIds.length }})</van-button>
+          <van-button size="small" type="success" round :disabled="!allSelArchivedIds.length" @click="openArchive(allSelArchivedIds, true)">恢复({{ allSelArchivedIds.length }})</van-button>
+        </div>
       </div>
     </van-popup>
 
@@ -1315,6 +1462,17 @@ watch(
         </div>
       </div>
     </van-popup>
+
+    <!-- 考勤归档/恢复原因（必填；恢复原因同时写入关联积分流水备注） -->
+    <ArchiveReasonDialog
+      v-model:show="archDlg.show"
+      :title="archDlg.active ? '恢复考勤记录' : '归档考勤记录'"
+      :message="archMsg"
+      :confirm-text="archDlg.active ? '确认恢复' : '确认归档'"
+      :confirm-type="archDlg.active ? 'primary' : 'danger'"
+      :placeholder="archDlg.active ? '请填写恢复原因（必填，将记入该记录关联积分流水的备注）' : '请填写归档原因（必填，将记入归档记录）'"
+      @confirm="confirmArchive"
+    />
   </div>
 </template>
 
@@ -1401,6 +1559,24 @@ watch(
 .chip-x { margin-left: 4px; vertical-align: -1px; }
 /* 全员记录：DayGroups 内容区去内边距，记录行通栏 */
 .all-recs :deep(.van-collapse-item__content) { padding: 0; }
+
+/* ---- 全员记录批量操作（对齐积分流水批量样式） ---- */
+.title-batch { float: right; font-size: 13px; font-weight: 500; color: #1989fa; padding: 2px 10px; border-radius: 999px; background: #e8f3ff; }
+.title-batch.on { color: #969799; background: #f2f3f5; }
+.popup-body.has-bar { padding-bottom: 76px; }
+.batch-check { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid #c8c9cc; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: 12px; flex-shrink: 0; background: #fff; }
+.batch-check.on { background: #1989fa; border-color: #1989fa; }
+.batch-bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(10px); box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06); }
+.batch-left { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #323233; }
+.batch-btns { display: flex; gap: 8px; }
+.batch-btns .van-button { padding: 0 14px; height: 32px; }
+.rec-row.archived { opacity: 0.62; }
+.rec-arch-reason { font-size: 11px; color: #969799; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60vw; }
+.rec-arch { font-size: 12px; color: #ee0a24; }
+
+/* 事件流：归档/恢复留痕颜色 */
+.ev-dot.archive, .ev-dot.restore { background: #969799; }
+.ev-type.archive, .ev-type.restore { color: #969799; }
 .pt-info { flex: 1; min-width: 0; }
 .pt-name-line { display: flex; align-items: center; gap: 6px; }
 .pt-name { font-size: 15px; font-weight: 500; color: #323233; }

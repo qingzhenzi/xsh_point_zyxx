@@ -5,7 +5,8 @@ import "altcha"; // 注册 <altcha-widget> Web Component（与桌面端一致）
 import App from "@app/App.vue";
 import router from "@app/router";
 import { registerSW } from "@app/pwa/register";
-import { showToast, showLoadingToast } from "vant";
+import { showUpgradeOverlay } from "@app/pwa/upgradeOverlay";
+import { showToast } from "vant";
 import { http, ApiError } from "@/api/http";
 import "@app/styles/global.css";
 import "vant/lib/index.css";
@@ -30,6 +31,13 @@ app.use(router);
 app.use(Vant);
 app.mount("#app");
 
+// 启动屏退场：淡出后移除（样式与 30s 启动失败重试兑底在 index.html 内联）
+const splash = document.getElementById("boot-splash");
+if (splash) {
+  splash.classList.add("splash-out");
+  setTimeout(() => splash.remove(), 450);
+}
+
 // PWA：发现新版本时提示；点击后让 waiting SW 接管，新 controller 生效时统一整页刷新（见 register.ts）
 registerSW((reg) =>
   showToast({
@@ -37,12 +45,13 @@ registerSW((reg) =>
     duration: 0,
     closeOnClick: true,
     onClose: () => {
-      // 升级过渡：loading 遮罩 + 禁点，把「旧页 → 硬刷新 → 新页」的无反馈切换变成可见的更新过程
-      showLoadingToast({ message: "正在更新…", duration: 0, forbidClick: true });
+      // 升级动画：0~8s 阻断式转圈；弱网 8s 后自动解除阻断转顶部横幅；180s 硬上限释放用户，
+      // 绝不一直卡住（见 upgradeOverlay.ts）。接管完成由 register.ts 的 controllerchange 统一刷新
+      showUpgradeOverlay(() =>
+        showToast({ message: "本次更新未完成，稍后将自动重试", duration: 2500 })
+      );
       sessionStorage.setItem("sw:updated", "1"); // 刷新后展示完成回执
       reg.waiting?.postMessage("SKIP_WAITING");
-      // 兜底：SW 激活异常没触发 controllerchange 时 4s 后强制刷新，避免卡在遮罩上
-      setTimeout(() => location.reload(), 4000);
     },
   })
 );

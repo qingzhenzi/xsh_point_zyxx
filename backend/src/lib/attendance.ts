@@ -337,6 +337,7 @@ export async function reviewAttendance(args: {
   });
   if (!record) throw new BizError("考勤记录不存在", 404);
   if (!record.orgMember.active) throw new BizError("成员已归档，无法审核", 400);
+  if (record.active === false) throw new BizError("记录已归档，无法审核", 400);
   if (!record.clockInAt) throw new BizError("该记录未打上班卡，无法审核", 400);
 
   if (args.targetType === "done" && !args.pointTemplateId) {
@@ -415,17 +416,19 @@ export async function reviewAttendance(args: {
  * 复审时归档上次发分流水：active=false + 原因「复审：…」，并按 SUM(active) 重算余额。
  * 归档后若本次不发分（疑问且未选模板），余额重算在此完成；若随后发分，issueTemplatePoints 会再重算一次（结果一致）。
  */
-async function archivePreviousPointLog(
+function archivePreviousPointLog(
   tx: Prisma.TransactionClient,
   record: { id: string; orgId: string; orgMemberId: string; pointLogId: string | null },
   content: string | null,
   targetType: "done" | "questioned"
 ): Promise<number | null> {
-  if (!record.pointLogId) return null;
-  const oldLog = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true } });
-  if (!oldLog?.active) return null;
+  if (!record.pointLogId) return Promise.resolve(null);
   const reason = `复审：${content || (targetType === "done" ? "重新审核，调整发放积分" : "标记疑问，撤回发放积分")}`;
-  await tx.pointLog.update({ where: { id: oldLog.id }, data: { active: false, archiveReason: reason.slice(0, 100) } });
+  return archivePointLogTx(tx, record, reason).then((log) => (log ? log.point : null));
+}
+
+/** 重算成员积分余额（活跃流水合计） */
+async function recalcMemberBalance(tx: Prisma.TransactionClient, record: { orgId: string; orgMemberId: string }) {
   const sum = await tx.pointLog.aggregate({ _sum: { point: true }, where: { orgMemberId: record.orgMemberId, active: true } });
   const balance = sum._sum.point ?? 0;
   await tx.point.upsert({
@@ -433,7 +436,20 @@ async function archivePreviousPointLog(
     create: { orgId: record.orgId, orgMemberId: record.orgMemberId, point: balance },
     update: { point: balance },
   });
-  return oldLog.point;
+}
+
+/** 事务内归档记录关联的活跃积分流水（reason ≤100 字）；返回被归档流水或 null */
+async function archivePointLogTx(
+  tx: Prisma.TransactionClient,
+  record: { orgId: string; orgMemberId: string; pointLogId: string | null },
+  reason: string
+): Promise<{ id: string; point: number } | null> {
+  if (!record.pointLogId) return null;
+  const oldLog = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true } });
+  if (!oldLog?.active) return null;
+  await tx.pointLog.update({ where: { id: oldLog.id }, data: { active: false, archiveReason: reason.slice(0, 100) } });
+  await recalcMemberBalance(tx, record);
+  return { id: oldLog.id, point: oldLog.point };
 }
 
 /** 记录关联查询（列表与详情共用）：含成员/操作人/时段/审核流水 */
@@ -456,6 +472,8 @@ export async function listAttendanceRecords(args: {
   end: string;
   orgMemberIds?: string[];
   reviewStatus?: string;
+  /** true = 仅看已归档记录；缺省 = 仅活跃记录 */
+  archived?: boolean;
 }) {
   const { setting, tz } = await getAttendanceContext(args.orgId);
   const today = localDateAndMinute(new Date(), tz).date;
@@ -463,6 +481,7 @@ export async function listAttendanceRecords(args: {
     where: {
       orgId: args.orgId,
       date: { gte: args.start, lte: args.end },
+      active: !args.archived,
       ...(args.orgMemberIds?.length ? { orgMemberId: { in: args.orgMemberIds } } : {}),
       ...(args.reviewStatus && args.reviewStatus !== "all" ? { reviewStatus: args.reviewStatus } : {}),
     },
@@ -471,4 +490,64 @@ export async function listAttendanceRecords(args: {
   });
   const slots = setting ? await getAttendanceSlots(args.orgId, setting) : [];
   return { setting, tz, today, records, slots };
+}
+
+/**
+ * 归档/恢复考勤记录（org.attendance.review；已归档记录的复审会被拒绝）：
+ * - 归档：记录隐藏 + 同步归档其关联积分流水（余额重算）+ 事件留痕
+ * - 恢复：记录回显 + 同步恢复其关联积分流水（备注=恢复原因，同流水恢复语义）
+ * 已是目标状态时幂等返回 skipped
+ */
+export async function setAttendanceRecordActive(args: {
+  orgId: string;
+  recordId: string;
+  operatorUserId: string;
+  operatorMemberId: string | null;
+  operatorName: string;
+  active: boolean;
+  reason: string;
+}): Promise<{ recordId: string; skipped: boolean; pointArchived: number | null; pointRestored: number | null }> {
+  const record = await prisma.attendanceRecord.findFirst({
+    where: { id: args.recordId, orgId: args.orgId },
+    select: { id: true, orgId: true, orgMemberId: true, active: true, pointLogId: true },
+  });
+  if (!record) throw new BizError("考勤记录不存在", 404);
+  if (record.active === args.active) {
+    return { recordId: args.recordId, skipped: true, pointArchived: null, pointRestored: null };
+  }
+  return prisma.$transaction(
+    async (tx) => {
+      let pointArchived: number | null = null;
+      let pointRestored: number | null = null;
+      if (!args.active) {
+        const log = await archivePointLogTx(tx, record, args.reason);
+        pointArchived = log?.point ?? null;
+      } else if (record.pointLogId) {
+        const log = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true } });
+        if (log && !log.active) {
+          await tx.pointLog.update({ where: { id: log.id }, data: { active: true, archiveReason: null, note: args.reason.slice(0, 200) } });
+          await recalcMemberBalance(tx, record);
+          pointRestored = log.point;
+        }
+      }
+      await tx.attendanceEvent.create({
+        data: {
+          orgId: record.orgId,
+          recordId: record.id,
+          type: args.active ? "restore" : "archive",
+          content: args.reason,
+          operatorUserId: args.operatorUserId,
+          operatorMemberId: args.operatorMemberId,
+          operatorName: args.operatorName,
+        },
+        select: { id: true },
+      });
+      await tx.attendanceRecord.update({
+        where: { id: record.id },
+        data: { active: args.active, archiveReason: args.active ? null : args.reason.slice(0, 100) },
+      });
+      return { recordId: args.recordId, skipped: false, pointArchived, pointRestored };
+    },
+    { timeout: 15000 }
+  );
 }

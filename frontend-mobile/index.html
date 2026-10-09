@@ -21,8 +21,34 @@
       // 阻止双击缩放（移动端体验）
       document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
     </script>
+    <style>
+      /* 启动屏：纯内联、零外部请求，HTML 解析到即首帧显示，盖住 JS 加载/解析白屏；
+         app 挂载后由 main.ts 加 splash-out 淡出移除。图标内联 SVG（不用相对路径，
+         避免深链路由下 SPA 回落时相对资源 404 与 /m/ 子路径差异） */
+      #boot-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#f7f8fa;transition:opacity .4s ease}
+      #boot-splash.splash-out{opacity:0;pointer-events:none}
+      .splash-icon{width:76px;height:76px;border-radius:14px;animation:splash-pop .5s cubic-bezier(.34,1.4,.64,1)}
+      .splash-name{font-size:16px;font-weight:600;color:#323233;letter-spacing:.5px}
+      .splash-spin{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(25,137,250,.18);border-top-color:#1989fa;animation:splash-rot .8s linear infinite}
+      .splash-retry{display:none;margin-top:8px;padding:7px 18px;border:0;border-radius:999px;background:#1989fa;color:#fff;font-size:13px}
+      @keyframes splash-rot{to{transform:rotate(360deg)}}
+      @keyframes splash-pop{from{transform:scale(.82);opacity:0}}
+    </style>
   </head>
   <body>
+    <div id="boot-splash" aria-hidden="true">
+      <svg class="splash-icon" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg"><rect width="128" height="128" rx="24" fill="#1989fa"/><circle cx="64" cy="52" r="26" fill="none" stroke="#fff" stroke-width="8"/><path d="M64 38v28M52 52h24" stroke="#fff" stroke-width="8" stroke-linecap="round"/><path d="M30 104h68" stroke="#ffd21e" stroke-width="10" stroke-linecap="round"/></svg>
+      <div class="splash-name">组织积分管理</div>
+      <div class="splash-spin"></div>
+      <button class="splash-retry" onclick="location.reload()">加载异常，点击重试</button>
+    </div>
+    <script>
+      // 启动屏兜底：30s 后应用仍未挂载（启动失败/脚本异常）→ 显示重试入口，绝不无限卡住用户
+      setTimeout(function () {
+        var s = document.getElementById("boot-splash");
+        if (s) s.querySelector(".splash-retry").style.display = "block";
+      }, 30000);
+    </script>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

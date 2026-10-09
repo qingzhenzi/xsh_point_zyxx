@@ -1031,6 +1031,10 @@ model AttendanceRecord {
   reviewedAt   DateTime? @map("reviewed_at")
   /// 审核发放的积分流水（重复审核时指向最新一次）
   pointLogId   String?   @map("point_log_id")
+  /// 归档状态：false = 已归档（管理列表默认隐藏，恢复后回显；归档同步归档关联积分流水）
+  active        Boolean   @default(true)
+  /// 归档原因（恢复时清空）
+  archiveReason String?   @map("archive_reason")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 

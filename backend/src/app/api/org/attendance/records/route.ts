@@ -43,8 +43,10 @@ export async function GET(req: Request) {
 
     const orgMemberIds = searchParams.get("orgMemberIds")?.split(",").filter(Boolean);
     const reviewStatus = searchParams.get("reviewStatus") || undefined;
+    /** archived=1 → 仅看已归档记录（归档/恢复视图） */
+    const archived = searchParams.get("archived") === "1";
 
-    const { setting, records, slots } = await listAttendanceRecords({ orgId, start, end, orgMemberIds, reviewStatus });
+    const { setting, records, slots } = await listAttendanceRecords({ orgId, start, end, orgMemberIds, reviewStatus, archived });
 
     // 活跃成员名单（代打卡选择器/空缺对照）
     const members = await prisma.orgMember.findMany({
