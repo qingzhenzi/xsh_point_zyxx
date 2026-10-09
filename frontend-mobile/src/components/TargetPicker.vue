@@ -114,16 +114,16 @@ function toggleGroup(g: PickerGroup) {
     return;
   }
   // schedule：组内成员展开加入池
-  const inside = gm.filter((x) => x.orgMember?.name);
+  const inside = gm.filter((x) => x.name);
   if (!inside.length) {
     showToast(`「${g.name}」暂无成员`);
     return;
   }
   const items: PoolItem[] = inside.map((x) => ({
-    key: `member:${x.orgMemberId}`,
+    key: `member:${x.id}`,
     kind: "member" as const,
-    orgMemberId: x.orgMemberId,
-    name: x.orgMember!.name!,
+    orgMemberId: x.id,
+    name: x.name,
     sourceGroup: g.name,
     overrides: null,
   }));

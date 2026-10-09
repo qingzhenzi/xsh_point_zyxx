@@ -24,7 +24,7 @@ interface MemberProfile { id: string; name: string; description: string | null; 
 const member = ref<MemberProfile | null>(null);
 const stats = ref<Awaited<ReturnType<typeof orgApi.memberStats>> | null>(null);
 const loading = ref(true);
-const active = ref(true); // 流水已归档过滤
+const active = ref("active"); // 流水已归档过滤（van-tab name）
 
 async function load() {
   loading.value = true;
@@ -299,7 +299,7 @@ async function loadLogs(reset = false) {
       pageSize: 20,
       orgMemberId: memberId,
       // 后端 buildPointLogWhere 只认 type（active=计入中 / archive=已归档）；传 active 参数会被忽略导致归档流水混入默认列表
-      type: active.value ? "active" : "archive",
+      type: active.value === "archive" ? "archive" : "active",
       ...(logFrom.value && { startDate: logFrom.value }),
       ...(logTo.value && { endDate: logTo.value }),
     });
@@ -470,8 +470,8 @@ onMounted(() => {
         <van-icon :name="logsOpen ? 'arrow-up' : 'arrow-down'" class="logs-arrow" />
       </div>
       <van-tabs v-if="logsOpen" v-model:active="active" @change="() => loadLogs(true)">
-        <van-tab :name="true" title="在用" />
-        <van-tab :name="false" title="已归档" />
+        <van-tab name="active" title="在用" />
+        <van-tab name="archive" title="已归档" />
       </van-tabs>
       <div v-if="logsOpen" class="log-date-row">
         <van-tag plain size="large" class="date-tag" @click="showLogDate = true">

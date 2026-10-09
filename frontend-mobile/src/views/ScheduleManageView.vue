@@ -684,7 +684,7 @@ function proxyBatchSkipReason(row: Schedule, timeSlotId: string): string | null 
   if (!slot) return "无此时段";
   if (proxyBatchForm.value.targetType === "done" && slot.rewardIssuedAt) return "已发奖励";
   if (proxyBatchForm.value.targetType === "failed" && slot.punishIssuedAt) return "已发负奖励";
-  if ((row.pendingSlotIds ?? []).includes(slotId)) return "审核中";
+  if ((row.pendingSlotIds ?? []).includes(slot.id)) return "审核中";
   return null;
 }
 const proxyBatchJobCount = computed(() => proxyBatchTargets.value.length * proxyBatchForm.value.slotIds.length);

@@ -83,7 +83,7 @@ async function loadAll() {
   const seq = ++loadSeq;
   loading.value = true;
   try {
-    if (!ctx.attendLoaded) await ctx.loadAttendance();
+    if (!ctx.attendLoaded) void ctx.loadAttendance();
     if (seq !== loadSeq) return;
     setting.value = ctx.attendSetting;
     const data = await attendanceApi.me(orgId, month.value || undefined);
@@ -119,7 +119,7 @@ const clockAction = ref<"in" | "out">("in");
 const clockSlot = ref<AttendanceSlot | null>(null);
 const clockDate = ref("");
 const clockNote = ref("");
-const clockFiles = ref<{ file?: File; status?: string; message?: string }[]>([]);
+const clockFiles = ref<{ file?: File; status?: "uploading" | "done" | "failed"; message?: string }[]>([]);
 /** 已上传的暂存附件：item -> staging id（选中即传，提交时引用） */
 const uploadedIds = new Map<object, string>();
 const upLimits = { maxSizeMb: 5, maxCount: 5 };
@@ -138,12 +138,12 @@ const clockDateReadonly = computed(() => !clockTarget.value); // 本人打卡仅
 const showCal = ref(false);
 usePopupBack(showCal);
 const calMode = ref<"clock" | "batch" | "allDay" | "allWeek">("clock");
-const calMin = ref(Date.now());
-const calMax = ref(Date.now());
+const calMin = ref(new Date());
+const calMax = ref(new Date());
 /** 打开时默认选中：打卡弹窗=已选补登日，批量=已选日期，全员=已选日期/周内任一天 */
 const calDefault = computed(() => {
   const ds = calMode.value === "clock" ? clockDate.value : calMode.value === "batch" ? batchDate.value : allDate.value || today.value;
-  return ds ? new Date(ds + "T00:00:00").getTime() : undefined;
+  return ds ? new Date(ds + "T00:00:00") : undefined;
 });
 const CAL_TITLE: Record<typeof calMode.value, string> = { clock: "选择补登日期", batch: "选择打卡日期", allDay: "选择日期", allWeek: "选择周（任选一天）" };
 function fmtLocal(d: Date): string {
@@ -154,11 +154,11 @@ function openCalendar(mode: typeof calMode.value) {
   const now = new Date();
   if (mode === "clock" || mode === "batch") {
     const retro = setting.value?.retroDays ?? 0;
-    calMin.value = new Date(now.getFullYear(), now.getMonth(), now.getDate() - retro).getTime();
-    calMax.value = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    calMin.value = new Date(now.getFullYear(), now.getMonth(), now.getDate() - retro);
+    calMax.value = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   } else {
-    calMin.value = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365).getTime();
-    calMax.value = now.getTime();
+    calMin.value = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365);
+    calMax.value = now;
   }
   showCal.value = true;
 }
@@ -441,7 +441,12 @@ async function submitBatch() {
       proxyBatchMode.value = false; // 全部成功退出批量模式
     } else {
       showToast({ type: "fail", message: `成功 ${r.created} 人，失败 ${failed.length} 人：${failed[0].error ?? ""}` });
-      batchSelectedMap.value = new Map(failed.map((x) => [x.memberId, { id: x.memberId, name: proxyMembers.value.find((m) => m.id === x.memberId)?.name ?? "" }]).filter(([, m]) => m.name)); // 保留失败的，可改后重试
+      const keep = new Map<string, { id: string; name: string }>();
+      for (const x of failed) {
+        const name = proxyMembers.value.find((m) => m.id === x.memberId)?.name;
+        if (name) keep.set(x.memberId, { id: x.memberId, name });
+      }
+      batchSelectedMap.value = keep; // 保留失败的，可改后重试
     }
     loadAll();
     // 刷新代打卡列表状态
@@ -464,7 +469,7 @@ const reviewTargetType = ref<"done" | "questioned">("done");
 /** 审核针对的打卡：in 上班 / out 下班 */
 const reviewTarget = ref<"in" | "out">("in");
 const reviewTemplateId = ref("");
-const reviewPoint = ref<number | null>(null);
+const reviewPoint = ref<number>();
 const reviewContent = ref("");
 const reviewSaving = ref(false);
 const templates = ref<{ id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[]>([]);
@@ -502,18 +507,18 @@ async function openReview(r: AttendanceRecord) {
   reviewTargetType.value = "done";
   reviewTarget.value = "in";
   reviewContent.value = "";
-  reviewPoint.value = null;
+  reviewPoint.value = undefined;
   reviewTemplateId.value = "";
   showReview.value = true;
   await ensureTemplates();
   if (templates.value.length) {
     reviewTemplateId.value = templates.value[0].id;
-    reviewPoint.value = null;
+    reviewPoint.value = undefined;
   }
 }
 function onTplConfirm({ selectedOptions }: { selectedOptions: { value: string | number }[] }) {
   reviewTemplateId.value = String(selectedOptions[0]?.value ?? "");
-  reviewPoint.value = null;
+  reviewPoint.value = undefined;
   showTplPicker.value = false;
 }
 async function submitReview() {
@@ -1060,7 +1065,7 @@ watch(
           />
           <van-cell v-if="currentTemplate && allowOverride" center title="调整分值">
             <template #label>范围 {{ currentTemplate.minPoint ?? "-∞" }} ~ {{ currentTemplate.maxPoint ?? "+∞" }}；留空按模板默认 {{ currentTemplate.point }} 分</template>
-            <van-stepper v-model="reviewPoint" :min="currentTemplate.minPoint ?? -999" :max="currentTemplate.maxPoint ?? 999" :default-value="currentTemplate.point" />
+            <van-stepper v-model="reviewPoint" :min="currentTemplate.minPoint ?? -999" :max="currentTemplate.maxPoint ?? 999" :default-value="currentTemplate.point ?? undefined" />
           </van-cell>
           <van-cell v-else-if="currentTemplate" center title="分值">
             <template #label>固定分模板，分值不可调整</template>

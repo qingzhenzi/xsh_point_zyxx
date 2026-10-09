@@ -3,7 +3,7 @@
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showToast } from "vant";
-import { auditApi, download, type AuditLog, type AuditActorSummary } from "@/api";
+import { auditApi, type AuditLog, type AuditActorSummary } from "@/api";
 import { formatAuditDetailZh, formatAuditRaw } from "@/api/auditdict";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack } from "@app/composables/navigation";

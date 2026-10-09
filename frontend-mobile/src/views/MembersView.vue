@@ -364,12 +364,13 @@ async function confirmArchiveReason(reason: string) {
 
 /* ---------- FAB ---------- */
 const showFab = ref(false);
-const fabActions: ActionSheetAction[] = [
+type FabAction = ActionSheetAction & { key: string };
+const fabActions: FabAction[] = [
   { name: "新增成员", key: "single" },
   { name: "批量创建（每行一个）", key: "batch" },
   { name: "导出成员 CSV（当前筛选）", key: "export" },
 ];
-function onFab(action: ActionSheetAction) {
+function onFab(action: FabAction) {
   showFab.value = false;
   if (action.key === "single") openForm();
   else if (action.key === "batch") showBatch.value = true;

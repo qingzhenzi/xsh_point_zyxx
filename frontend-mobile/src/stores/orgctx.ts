@@ -93,5 +93,5 @@ export const useOrgCtx = defineStore("orgctx", () => {
     localStorage.removeItem("m:orgId");
   }
 
-  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, isOwnerAnywhere, permsMap, isSuper, attendSetting, attendEnabled, attendReview, loadAttendance };
+  return { orgs, org, orgId, loaded, load, select, clear, perm, canManage, isAdminHere, isOwnerAnywhere, permsMap, isSuper, attendSetting, attendEnabled, attendReview, attendLoaded, loadAttendance };
 });

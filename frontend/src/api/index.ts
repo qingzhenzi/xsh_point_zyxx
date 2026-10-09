@@ -934,6 +934,8 @@ export const orgApi = {
   updateUser: (
     id: string,
     data: {
+      orgId?: string;
+      archiveReason?: string | null;
       name?: string;
       description?: string | null;
       userId?: string | null;
@@ -1179,6 +1181,8 @@ export const orgApi = {
   updateTemplate: (
     id: string,
     data: {
+      orgId?: string;
+      archiveReason?: string | null;
       name?: string;
       point?: number;
       minPoint?: number | null;
@@ -1206,6 +1210,8 @@ export const orgApi = {
   updateTimeSlot: (
     id: string,
     data: {
+      orgId?: string;
+      archiveReason?: string | null;
       name?: string;
       startTime?: string | null;
       endTime?: string | null;
@@ -1224,7 +1230,7 @@ export const orgApi = {
     request<WorkTemplate>({ method: "POST", url: "/org/manage/work", data }),
   updateWork: (
     id: string,
-    data: { name?: string; description?: string | null; active?: boolean }
+    data: { orgId?: string; archiveReason?: string | null; name?: string; description?: string | null; active?: boolean }
   ) => request<WorkTemplate>({ method: "PATCH", url: `/org/manage/work/${id}`, data }),
   // ---- 组预设 ----
   listGroups: (orgId: string, params?: { page?: number; pageSize?: number; /** true 未归档（默认）/ false 已归档 */ active?: boolean }) =>
@@ -1237,7 +1243,7 @@ export const orgApi = {
     request<GroupPreset>({ method: "POST", url: "/org/manage/group", data }),
   updateGroup: (
     id: string,
-    data: { name?: string; description?: string | null; active?: boolean }
+    data: { orgId?: string; archiveReason?: string | null; name?: string; description?: string | null; active?: boolean }
   ) => request<GroupPreset>({ method: "PATCH", url: `/org/manage/group/${id}`, data }),
   /** 添加组成员（成员 + 工作模板） */
   addGroupMember: (groupId: string, orgMemberId: string, workTemplateId: string) =>
