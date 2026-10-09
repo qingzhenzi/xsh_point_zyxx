@@ -1005,8 +1005,13 @@ watch(
     </van-nav-bar>
 
     <van-pull-refresh v-model="loading" @refresh="loadAll">
+      <!-- 加载失败（网络/服务异常）：与「未启用」区分，避免 304 空响应等异常被误报成未启用 -->
+      <van-empty v-if="loadError && !loading" image="network" description="加载失败，请检查网络后重试">
+        <van-button round type="primary" size="small" @click="loadAll">重新加载</van-button>
+      </van-empty>
+
       <!-- 未启用 -->
-      <van-empty v-if="!enabled && !loading" image="search" description="本组织未启用上班打卡">
+      <van-empty v-else-if="!enabled && !loading" image="search" description="本组织未启用上班打卡">
         <van-button v-if="canManage" round type="primary" size="small" @click="openCfg">去配置</van-button>
       </van-empty>
 

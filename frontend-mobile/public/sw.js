@@ -110,8 +110,15 @@ async function cacheApiPut(req, res) {
 }
 
 async function apiFetch(req) {
+  // 剥离 HTTP 条件请求头：本 SW 自管新鲜度（network-first + 保鲜回退），不需要协商缓存。
+  // 关键原因：Chromium 在 SW 内 fetch 收到 304 时不会自动合并 HTTP 缓存体（与页面网络栈行为不同），
+  // 把 304 空响应透传给页面会让 request() 拿到空数据（如考勤页误显示「本组织未启用打卡」）。
+  const headers = new Headers(req.headers);
+  headers.delete("if-none-match");
+  headers.delete("if-modified-since");
+  const freshReq = new Request(req, { headers });
   // 超时后底层 fetch 继续完成并回写缓存：本次虽然失败，下次进来就是新数据
-  const network = fetch(req)
+  const network = fetch(freshReq)
     .then((res) => {
       if (res && res.ok) cacheApiPut(req, res).catch(() => {});
       return res;

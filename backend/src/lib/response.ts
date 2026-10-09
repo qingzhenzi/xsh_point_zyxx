@@ -5,8 +5,8 @@ import { noteRequest } from "@/lib/metrics";
 
 /**
  * 统一成功响应（带 ETag 条件请求支持）
- * 移动端 http 层对 GET 附带 If-None-Match：内容未变化时返回 304 空响应，
- * 客户端本地重放上次数据 —— 省流量省解析；写入类请求不会带该头，不受影响
+ * 响应为 no-store：浏览器不缓存、不自动附带 If-None-Match，304 分支仅对显式发送条件头的客户端生效
+ * （如老版本移动端 SW 过渡期）；写入类请求不会带该头，不受影响
  */
 export async function ok<T>(data: T, status = 200) {
   noteRequest(status);
@@ -17,9 +17,11 @@ export async function ok<T>(data: T, status = 200) {
       "content-type": "application/json; charset=utf-8",
       // 跨域部署时允许前端读取 ETag（同源无影响）
       "access-control-expose-headers": "etag",
-      // 强制浏览器每次回源校验（ETag 未变则 304）：
-      // 无此头时浏览器会对带 ETag 的 GET 做启发式缓存，XHR 手动刷新拿到旧响应体（公示页“刷新不新鲜”问题）
-      "cache-control": "no-cache",
+      // 不缓存（no-store）：API 响应不做浏览器缓存与 ETag/304 协商 ——
+      // 移动端 Service Worker 内 fetch 收到 304 不会合并 HTTP 缓存体，透传空响应会让页面拿到空数据
+      // （曾致考勤页误显示「未启用打卡」）；同时覆盖了早期“无缓存头时浏览器启发式缓存旧响应体”的问题。
+      // API JSON 均很小，全量拉取无碍；304 分支仅对仍携带 If-None-Match 的旧客户端/旧 SW 生效
+      "cache-control": "no-store",
     },
   });
   try {
@@ -27,7 +29,7 @@ export async function ok<T>(data: T, status = 200) {
     const inm = (await headers()).get("if-none-match");
     if (inm && inm === etag) {
       noteRequest(304);
-      return new NextResponse(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
+      return new NextResponse(null, { status: 304, headers: { etag, "cache-control": "no-store" } });
     }
     res.headers.set("etag", etag);
   } catch {
