@@ -21,6 +21,7 @@ import {
   type AttendanceSlot,
   type AttendanceEvent,
 } from "@/api";
+import DayGroups from "@app/components/DayGroups.vue";
 
 const onBack = useSafeBack("/home");
 const ctx = useOrgCtx();
@@ -134,18 +135,18 @@ const clockActionText = computed(() => (clockAction.value === "in" ? "上班打�
 const clockTitle = computed(() => (clockTarget.value ? `为 ${clockTarget.value.name}打卡` : clockActionText.value));
 const clockDateReadonly = computed(() => !clockTarget.value); // 本人打卡仅今天；代打卡可选补登日
 
-/* ---------- 日期选择（代打卡补登 / 批量 / 全员记录按天按周，共用 van-calendar） ---------- */
+/* ---------- 日期选择（代打卡补登 / 批量 / 全员记录范围，共用 van-calendar） ---------- */
 const showCal = ref(false);
 usePopupBack(showCal);
-const calMode = ref<"clock" | "batch" | "allDay" | "allWeek">("clock");
+const calMode = ref<"clock" | "batch" | "allRange">("clock");
 const calMin = ref(new Date());
 const calMax = ref(new Date());
-/** 打开时默认选中：打卡弹窗=已选补登日，批量=已选日期，全员=已选日期/周内任一天 */
+/** 打开时默认选中：打卡弹窗=已选补登日，批量=已选日期，全员=当前范围首日 */
 const calDefault = computed(() => {
-  const ds = calMode.value === "clock" ? clockDate.value : calMode.value === "batch" ? batchDate.value : allDate.value || today.value;
+  const ds = calMode.value === "clock" ? clockDate.value : calMode.value === "batch" ? batchDate.value : allRange.value[0];
   return ds ? new Date(ds + "T00:00:00") : undefined;
 });
-const CAL_TITLE: Record<typeof calMode.value, string> = { clock: "选择补登日期", batch: "选择打卡日期", allDay: "选择日期", allWeek: "选择周（任选一天）" };
+const CAL_TITLE: Record<typeof calMode.value, string> = { clock: "选择补登日期", batch: "选择打卡日期", allRange: "选择日期范围" };
 function fmtLocal(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -172,17 +173,13 @@ function weekRange(dateStr: string): [string, string] {
   sun.setDate(mon.getDate() + 6);
   return [fmtLocal(mon), fmtLocal(sun)];
 }
-function onCalConfirm(d: Date) {
-  const ds = fmtLocal(d);
-  if (calMode.value === "clock") clockDate.value = ds;
-  else if (calMode.value === "batch") batchDate.value = ds;
-  else if (calMode.value === "allDay") {
-    allDate.value = ds;
-    loadAllRecords();
-  } else if (calMode.value === "allWeek") {
-    allMode.value = "week";
-    const [s, e] = weekRange(ds);
-    allWeek.value = [s, e];
+function onCalConfirm(d: Date | Date[]) {
+  if (calMode.value === "clock") clockDate.value = fmtLocal(d as Date);
+  else if (calMode.value === "batch") batchDate.value = fmtLocal(d as Date);
+  else {
+    const [s, e] = d as Date[];
+    allPreset.value = "custom";
+    allRange.value = [fmtLocal(s), fmtLocal(e ?? s)];
     loadAllRecords();
   }
   showCal.value = false;
@@ -668,26 +665,62 @@ async function saveCfg() {
   }
 }
 
-/* ---------- 全员记录弹窗（含审核过滤） ---------- */
+/* ---------- 全员记录弹窗（时间快捷段 + 成员/审核过滤，参考积分流水页筛选；列表按天折叠） ---------- */
 const showAll = ref(false);
 usePopupBack(showAll);
 const allRecords = ref<AttendanceRecord[]>([]);
 const allLoading = ref(false);
-const allDate = ref("");
+const allGroupsActive = ref<string[]>([]);
+const allMemberList = ref<{ id: string; name: string; userId: string | null }[]>([]);
 const allReview = ref("all");
-/** 记录范围模式：按天 / 按周（周一~周日） */
-const allMode = ref<"day" | "week">("day");
-const allWeek = ref<[string, string]>(["", ""]);
-const allWeekLabel = computed(() =>
-  allWeek.value[0] ? `${dateLabel(allWeek.value[0])} ~ ${dateLabel(allWeek.value[1])}` : "选周"
-);
-function setAllMode(m: "day" | "week") {
-  if (allMode.value === m) return;
-  allMode.value = m;
-  if (m === "week") {
-    const [s, e] = weekRange(allDate.value || today.value);
-    allWeek.value = [s, e];
+/** 时间：快捷段（默认今天）+ 可选自定义范围，不强制选日期 */
+type AllPreset = "today" | "yesterday" | "week" | "month" | "custom";
+const allPreset = ref<AllPreset>("today");
+const allRange = ref<[string, string]>([today.value, today.value]);
+const TIME_PRESETS: { v: Exclude<AllPreset, "custom">; t: string }[] = [
+  { v: "today", t: "今天" },
+  { v: "yesterday", t: "昨天" },
+  { v: "week", t: "本周" },
+  { v: "month", t: "本月" },
+];
+function presetRange(v: Exclude<AllPreset, "custom">): [string, string] {
+  const n = new Date();
+  if (v === "today") return [fmtLocal(n), fmtLocal(n)];
+  if (v === "yesterday") {
+    const y = new Date(n);
+    y.setDate(y.getDate() - 1);
+    return [fmtLocal(y), fmtLocal(y)];
   }
+  if (v === "week") return weekRange(fmtLocal(n));
+  return [fmtLocal(new Date(n.getFullYear(), n.getMonth(), 1)), fmtLocal(n)];
+}
+function setAllPreset(v: Exclude<AllPreset, "custom">) {
+  allPreset.value = v;
+  allRange.value = presetRange(v);
+  loadAllRecords();
+}
+const allRangeLabel = computed(() =>
+  allRange.value[0] === allRange.value[1] ? dateLabel(allRange.value[0]) : `${dateLabel(allRange.value[0])} ~ ${dateLabel(allRange.value[1])}`
+);
+/** 成员过滤（空 = 全部）；选项来自 records 接口返回的组织成员 */
+const allMemberIds = ref<string[]>([]);
+const showAllMemberPick = ref(false);
+usePopupBack(showAllMemberPick);
+const allMemberQ = ref("");
+const allMembersFiltered = computed(() => {
+  const q = allMemberQ.value.trim();
+  return q ? allMemberList.value.filter((m) => m.name.includes(q)) : allMemberList.value;
+});
+const allMemberLabel = computed(() =>
+  allMemberIds.value.length === 0
+    ? "全部成员"
+    : allMemberIds.value.length === 1
+      ? allMemberList.value.find((m) => m.id === allMemberIds.value[0])?.name ?? "1 名成员"
+      : `${allMemberIds.value.length} 名成员`
+);
+function pickAllMember(id: string | null) {
+  allMemberIds.value = id ? [id] : [];
+  showAllMemberPick.value = false;
   loadAllRecords();
 }
 const REVIEW_FILTERS = [
@@ -697,26 +730,34 @@ const REVIEW_FILTERS = [
   { v: "questioned", t: "有疑问" },
 ];
 async function openAll() {
-  allDate.value = allDate.value || today.value;
   showAll.value = true;
+  allPreset.value = "today";
+  allRange.value = [today.value, today.value];
   await loadAllRecords();
   await ensureTemplates();
 }
 async function loadAllRecords() {
   allLoading.value = true;
   try {
-    const base = { orgId: ctx.orgId!, ...(allReview.value !== "all" ? { reviewStatus: allReview.value } : {}) };
-    const data =
-      allMode.value === "week"
-        ? await attendanceApi.records(base.orgId, { ...base, start: allWeek.value[0], end: allWeek.value[1] })
-        : await attendanceApi.records(base.orgId, { ...base, date: allDate.value });
+    const data = await attendanceApi.records(ctx.orgId!, {
+      start: allRange.value[0],
+      end: allRange.value[1],
+      ...(allReview.value !== "all" ? { reviewStatus: allReview.value } : {}),
+      ...(allMemberIds.value.length ? { orgMemberIds: allMemberIds.value.join(",") } : {}),
+    });
     allRecords.value = data.records;
+    if (data.members?.length) allMemberList.value = data.members;
+    // ≤3 天全展开，更长范围默认折叠
+    const days = [...new Set(data.records.map((r) => r.date))];
+    allGroupsActive.value = days.length > 0 && days.length <= 3 ? days : [];
   } catch (e) {
     showToast(e instanceof Error ? e.message : "加载失败");
   } finally {
     allLoading.value = false;
   }
 }
+/** 记录映射为 DayGroups 项（业务日=打卡日） */
+const allLogs = computed(() => allRecords.value.map((r) => ({ ...r, createdAt: `${r.date}T00:00:00` })));
 
 onMounted(loadAll);
 watch(
@@ -1025,6 +1066,8 @@ watch(
       :min-date="calMin"
       :max-date="calMax"
       :default-date="calDefault"
+      :type="calMode === 'allRange' ? 'range' : 'single'"
+      :allow-same-day="calMode === 'allRange'"
       color="#1989fa"
       @confirm="onCalConfirm"
       @update:show="(v: boolean) => !v && (showCal = false)"
@@ -1197,44 +1240,79 @@ watch(
     <van-popup :show="showAll" position="bottom" round :style="{ height: '80vh' }" @update:show="(v: boolean) => !v && (showAll = false)">
       <div class="popup-title">全员考勤</div>
       <div class="popup-body">
+        <!-- 时间：快捷段默认今天，自定义可选范围（不强制选日期） -->
         <div class="pt-dates">
-          <span class="chip" :class="{ on: allMode === 'day' }" @click="setAllMode('day')">按天</span>
-          <span class="chip" :class="{ on: allMode === 'week' }" @click="setAllMode('week')">按周</span>
-          <span class="chip on" @click="openCalendar(allMode === 'week' ? 'allWeek' : 'allDay')">
-            {{ allMode === 'week' ? allWeekLabel : (allDate ? dateLabel(allDate) : '选日期') }}
-            <van-icon name="arrow-down" style="margin-left: 4px" />
+          <span v-for="p in TIME_PRESETS" :key="p.v" class="chip" :class="{ on: allPreset === p.v }" @click="setAllPreset(p.v)">{{ p.t }}</span>
+          <span class="chip" :class="{ on: allPreset === 'custom' }" @click="openCalendar('allRange')">
+            {{ allPreset === 'custom' ? allRangeLabel : '自定义' }}
+            <van-icon v-if="allPreset === 'custom'" name="cross" class="chip-x" @click.stop="setAllPreset('today')" />
+            <van-icon v-else name="arrow-down" style="margin-left: 4px" />
           </span>
-          <span v-if="allMode === 'day'" class="chip" :class="{ on: allDate === today }" @click="() => { allDate = today; loadAllRecords(); }">今天</span>
         </div>
+        <!-- 成员 + 审核状态 -->
         <div class="pt-dates">
+          <span class="chip" :class="{ on: allMemberIds.length > 0 }" @click="showAllMemberPick = true">
+            {{ allMemberLabel }}<van-icon name="arrow-down" style="margin-left: 4px" />
+          </span>
           <span v-for="f in REVIEW_FILTERS" :key="f.v" class="chip" :class="{ on: allReview === f.v }" @click="() => { allReview = f.v; loadAllRecords(); }">{{ f.t }}</span>
         </div>
         <div v-if="allLoading" class="no-records">加载中…</div>
         <template v-else>
-          <div v-if="!allRecords.length" class="no-records">{{ allMode === 'week' ? '本周暂无记录' : '当日暂无记录' }}</div>
-          <div v-for="r in allRecords" :key="r.id" class="rec-row" @click="openEvents(r)">
-            <div class="rec-main">
-              <div class="rec-date">
-                {{ r.orgMember?.name ?? "?" }}
-                <span v-if="allMode === 'week'" class="rec-slot">{{ dateLabel(r.date) }}</span>
-                <span v-if="r.slotName" class="rec-slot">{{ r.slotName }}</span>
+          <div v-if="!allRecords.length" class="no-records">{{ allRangeLabel }} 暂无记录</div>
+          <DayGroups v-else v-model:active="allGroupsActive" class="all-recs" :logs="allLogs" :show-meta="false">
+            <template #row="{ log }">
+              <div class="rec-row" @click="openEvents(log as AttendanceRecord)">
+                <div class="rec-main">
+                  <div class="rec-date">
+                    {{ (log.orgMember as any)?.name ?? "?" }}
+                    <span v-if="log.slotName" class="rec-slot">{{ log.slotName }}</span>
+                  </div>
+                  <div class="rec-times">
+                    <span :class="{ dim: !log.clockInAt }">{{ hm(log.clockInAt) }}</span>
+                    <span class="rec-sep">~</span>
+                    <span :class="{ dim: !log.clockOutAt }">{{ hm(log.clockOutAt) }}</span>
+                  </div>
+                </div>
+                <div class="rec-right" @click.stop>
+                  <van-tag :type="(STATUS_TAG[log.status] as 'success')" plain>{{ STATUS_TEXT[log.status] }}</van-tag>
+                  <van-tag v-if="log.reviewStatus" :type="(REVIEW_TAG[log.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[log.reviewStatus] }}</van-tag>
+                  <van-tag v-if="log.reviewTarget" type="warning" plain>针对{{ log.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
+                  <span v-if="canReview && log.reviewStatus === 'pending'" class="rec-review" @click="openReview(log as AttendanceRecord)">审核</span>
+                  <span v-if="log.clockInBy && log.clockInBy.id !== log.orgMemberId" class="rec-proxy">{{ log.clockInBy.name }}代</span>
+                </div>
               </div>
-              <div class="rec-times">
-                <span :class="{ dim: !r.clockInAt }">{{ hm(r.clockInAt) }}</span>
-                <span class="rec-sep">~</span>
-                <span :class="{ dim: !r.clockOutAt }">{{ hm(r.clockOutAt) }}</span>
-              </div>
-            </div>
-            <div class="rec-right" @click.stop>
-              <van-tag :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
-              <van-tag v-if="r.reviewStatus" :type="(REVIEW_TAG[r.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[r.reviewStatus] }}</van-tag>
-              <van-tag v-if="r.reviewTarget" type="warning" plain>针对{{ r.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
-              <span v-if="canReview && r.reviewStatus === 'pending'" class="rec-review" @click="openReview(r)">审核</span>
-              <span v-if="r.clockInBy && r.clockInBy.id !== r.orgMemberId" class="rec-proxy">{{ r.clockInBy.name }}代</span>
-            </div>
-          </div>
+            </template>
+          </DayGroups>
           <div v-if="allRecords.length" class="rec-tip">点记录查看流水；审核后可重复审核覆盖结论</div>
         </template>
+      </div>
+    </van-popup>
+
+    <!-- 全员考勤：筛选成员 -->
+    <van-popup :show="showAllMemberPick" position="bottom" round :style="{ height: '60vh' }" @update:show="(v: boolean) => !v && (showAllMemberPick = false)">
+      <div class="popup-title">筛选成员</div>
+      <div class="popup-body">
+        <van-search v-model="allMemberQ" placeholder="搜索成员姓名" />
+        <div class="pt-list">
+          <div class="pt-row" @click="pickAllMember(null)">
+            <div class="pt-avatar all"><van-icon name="friends-o" /></div>
+            <div class="pt-info">
+              <div class="pt-name-line"><span class="pt-name">全部成员</span></div>
+            </div>
+            <van-icon v-if="!allMemberIds.length" name="success" class="pt-check" />
+          </div>
+          <div v-for="m in allMembersFiltered" :key="m.id" class="pt-row" @click="pickAllMember(m.id)">
+            <div class="pt-avatar">{{ m.name.slice(0, 1) }}</div>
+            <div class="pt-info">
+              <div class="pt-name-line">
+                <span class="pt-name">{{ m.name }}</span>
+                <van-tag v-if="!m.userId" plain type="warning">未绑定账号</van-tag>
+              </div>
+            </div>
+            <van-icon v-if="allMemberIds[0] === m.id" name="success" class="pt-check" />
+          </div>
+          <van-empty v-if="!allMembersFiltered.length" description="无匹配成员" />
+        </div>
       </div>
     </van-popup>
   </div>
@@ -1318,6 +1396,11 @@ watch(
 .pt-row { display: flex; align-items: center; gap: 10px; padding: 12px; background: #fff; border-radius: 10px; margin-bottom: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04); cursor: pointer; }
 .pt-row:active { background: #f2f3f5; }
 .pt-avatar { width: 38px; height: 38px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 16px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.pt-avatar.all { background: #e8f3ff; color: #1989fa; }
+.pt-check { color: #1989fa; font-size: 18px; flex-shrink: 0; }
+.chip-x { margin-left: 4px; vertical-align: -1px; }
+/* 全员记录：DayGroups 内容区去内边距，记录行通栏 */
+.all-recs :deep(.van-collapse-item__content) { padding: 0; }
 .pt-info { flex: 1; min-width: 0; }
 .pt-name-line { display: flex; align-items: center; gap: 6px; }
 .pt-name { font-size: 15px; font-weight: 500; color: #323233; }
