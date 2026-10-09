@@ -30,12 +30,12 @@ app.use(router);
 app.use(Vant);
 app.mount("#app");
 
-// PWA：发现新版本时提示刷新
-registerSW(() =>
+// PWA：发现新版本时提示；点击后让 waiting SW 接管，新 controller 生效时统一整页刷新（见 register.ts）
+registerSW((reg) =>
   showToast({
     message: "发现新版本，点击刷新",
     duration: 0,
     closeOnClick: true,
-    onClose: () => location.reload(),
+    onClose: () => reg.waiting?.postMessage("SKIP_WAITING"),
   })
 );

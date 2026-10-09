@@ -5,7 +5,11 @@
  *  - /api/** GET：network-first（8s 超时），成功回写缓存（附 x-sw-cached-at 时间戳）；
  *    失败时仅在「离线」或「缓存 ≤60s」时回退旧数据，在线且无新鲜缓存则报错（宁可让页面提示重试，也不无声给出几天前的旧数据）
  *  - 其余同源静态资源：stale-while-revalidate
- *  - activate：清理旧版本缓存；skipWaiting + clients.claim 立即生效
+ *  - activate：清理旧版本缓存；clients.claim 接管页面
+ *  - 更新节奏：install 后进入 waiting（不自动生效），页面上「发现新版本」提示被用户
+ *    点击后 postMessage SKIP_WAITING 才接管。不能 install 里自动 skipWaiting：那会在
+ *    旧页面还在运行时就删掉旧缓存，旧页面懒加载未访问过的路由 chunk 会拿到
+ *    SPA 回落的 HTML → 动态导入失败 →「部分页面坏了要手动刷新」
  * 版本号由构建插件替换（vite.config.ts swVersion），sw.js 字节变化即触发更新。
  */
 const VERSION = "__SW_VERSION__";
@@ -18,12 +22,13 @@ const API_NETWORK_TIMEOUT = 8000;
 const API_CACHE_FRESH_MS = 60_000;
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting())
-  );
+  // 预缓存后不自动接管：等用户在页面上确认更新（见文件头「更新节奏」）
+  event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL)));
+});
+
+// 用户点击「发现新版本」提示 → 页面 postMessage SKIP_WAITING → 立即接管并激活
+self.addEventListener("message", (event) => {
+  if (event.data === "SKIP_WAITING") self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -49,8 +54,11 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(SHELL_CACHE).then((c) => c.put(`${SW_BASE}index.html`, copy)).catch(() => {});
+          // 只缓存成功响应：502/错误页不能覆盖离线 shell
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((c) => c.put(`${SW_BASE}index.html`, copy)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match(`${SW_BASE}index.html`).then((r) => r || Response.error()))
@@ -70,7 +78,10 @@ self.addEventListener("fetch", (event) => {
       const cached = await caches.match(req);
       const network = fetch(req)
         .then((res) => {
-          if (res && res.ok) {
+          // nginx try_files 对不存在的旧 chunk 回落 200+HTML：不校验 content-type 会把
+          // HTML 缓存到 JS 的 URL 下；且 HTML 是文档不该进静态资源缓存
+          const isHtml = (res?.headers.get("content-type") || "").includes("text/html");
+          if (res && res.ok && !isHtml) {
             const copy = res.clone();
             caches.open(RUNTIME_CACHE).then((c) => c.put(req, copy)).catch(() => {});
           }

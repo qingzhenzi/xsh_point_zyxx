@@ -7,10 +7,17 @@ server {
   root /usr/share/nginx/html;
   index index.html;
 
-  # 前端静态资源缓存
+  # 前端静态资源缓存（文件名带 hash，可长期缓存）
   location /assets/ {
     expires 30d;
     add_header Cache-Control "public, immutable";
+  }
+
+  # 入口页与 sw.js 必须每次协商缓存（no-cache = 可存但必回源验证）：
+  # 否则浏览器启发式缓存可能让 SW update 检查/首屏拿到旧 index.html，发版迟迟不生效
+  # （兼容根路径与 /m/ 子路径两种部署）
+  location ~ ^/(?:m/)?(?:index\.html|sw\.js)$ {
+    add_header Cache-Control "no-cache";
   }
 
   # SPA 路由回退

@@ -62,4 +62,16 @@ router.beforeEach(async (to) => {
   return true;
 });
 
+// 发版后旧标签页懒加载已被部署清掉的旧 chunk（nginx try_files 回落 200+HTML）→ 动态导入失败。
+// 自动整页重载一次拉新 index.html/新 chunk，替代「到哪个页手动刷新哪个页」；10s 内只重一次防循环。
+const CHUNK_LOAD_ERR = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
+router.onError((error, to) => {
+  const last = Number(sessionStorage.getItem("sw:chunk-reload") || 0);
+  if (CHUNK_LOAD_ERR.test(error?.message || "") && Date.now() - last > 10_000) {
+    sessionStorage.setItem("sw:chunk-reload", String(Date.now()));
+    window.location.assign(to.fullPath);
+  }
+});
+router.afterEach(() => sessionStorage.removeItem("sw:chunk-reload"));
+
 export default router;
