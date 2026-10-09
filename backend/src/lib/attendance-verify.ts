@@ -29,7 +29,7 @@ const EXEMPT_PERMS = ["org.attendance.manage", "org.attendance.review", "member.
 /**
  * 代打卡资格：superadmin / 组织 owner 越权；
  * 成员持 member.attendance.proxy（成员级）；
- * 或操作人组织用户档案持 org.attendance.manage（考勤管理员——组织用户没有成员级权限，这是其代打通道）。
+ * 或操作人组织用户档案持 org.attendance.manage / member.attendance.proxy（组织用户权限页可直接勾选上班代打卡）。
  */
 export async function canProxyAttendance(user: User, orgId: string, memberPerms?: string | null): Promise<boolean> {
   if (await canManageOrg(user, orgId)) return true;
@@ -38,7 +38,8 @@ export async function canProxyAttendance(user: User, orgId: string, memberPerms?
     where: { orgId, userId: user.id, active: true },
     select: { permissions: true },
   });
-  return parsePerms(ou?.permissions).includes("org.attendance.manage");
+  const keys = parsePerms(ou?.permissions);
+  return keys.includes("org.attendance.manage") || keys.includes("member.attendance.proxy");
 }
 
 // 组织级键白名单（org.* 键对组织用户/成员都有效；member.* 键仅成员级生效）

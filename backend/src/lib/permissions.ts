@@ -21,10 +21,11 @@ export const SYSTEM_PERMISSIONS: PermDef[] = [
   { key: "audit.system", label: "全局审计", desc: "查看全局审计日志（用户/系统/公告操作）" },
 ];
 
-/** 组织级权限（授予对象：绑定账号的组织成员；owner / superadmin 全有） */
+/** 组织级权限（授予对象：组织用户 OrgUser 或绑定账号的组织成员；owner / superadmin 全有） */
 export const ORG_PERMISSIONS: PermDef[] = [
   { key: "org.attendance.manage", label: "考勤管理", desc: "上班打卡配置与全员考勤记录查看" },
   { key: "org.attendance.review", label: "考勤审核", desc: "审核打卡记录：标记完成/疑问并按积分模板发分" },
+  { key: "member.attendance.proxy", label: "上班代打卡", desc: "为组织内成员上班打卡（组员无手机时由管理员/组长代打）" },
   { key: "org.member.manage", label: "成员管理", desc: "添加/编辑/删除成员、绑定账号、查看成员统计" },
   { key: "org.member.export", label: "成员导出", desc: "查看成员列表并导出 CSV" },
   { key: "org.point.exec", label: "积分发放", desc: "发放/扣减积分（写入流水）" },
