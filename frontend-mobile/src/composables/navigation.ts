@@ -39,9 +39,15 @@ function popGuard(entry: GuardEntry) {
   entry.armed = false;
   const i = guardStack.indexOf(entry);
   if (i >= 0) guardStack.splice(i, 1);
-  // 主动弹掉哨兵；popstate 里 popping 标记防止重复处理
-  popping = true;
-  window.history.back();
+  // 只有当前历史条目确实是哨兵时才 back 弹掉它：双弹层快速切换（如代打卡→批量打卡）、
+  // 返回手势与程序关闭竞态时，哨兵条目可能已被别的导航消费/偏移；此时再无条件 back
+  // 会把历史从页面主条目再退一层，直接退出页面（曾致批量打卡提交后回到 home）。
+  const st = window.history.state as Record<string, unknown> | null;
+  if (st?.__popupGuard) {
+    popping++;
+    poppingAt = Date.now();
+    window.history.back();
+  }
 }
 
 /** 卸载清理：当前 history 条目就是哨兵（弹层开着时离开页面），用 replaceState 抹掉标记——
@@ -55,13 +61,19 @@ function disarmSilently(entry: GuardEntry) {
   if (st?.__popupGuard) window.history.replaceState({ ...st, __popupGuard: undefined }, "");
 }
 
-let popping = false;
+/** popGuard 排队的 back 计数：popstate 到达时逐个消费；
+ *  用计数器而非布尔（双弹层快速切换时可能连续排队多个 back，布尔会被提前消费导致后续
+ *  真实用户返回被误吞/错位）。附带 2s 过期：popstate 万一丢失（异常导航/浏览器吞事件）
+ *  也不至于永久卡在“吞返回”状态 */
+let popping = 0;
+let poppingAt = 0;
 
 function onPopState() {
-  if (popping) {
-    popping = false;
+  if (popping > 0 && Date.now() - poppingAt < 2_000) {
+    popping--;
     return;
   }
+  popping = 0;
   // 用户按返回：只处理栈顶（最后打开的哨兵），关闭对应弹层
   const top = guardStack[guardStack.length - 1];
   if (top) {
