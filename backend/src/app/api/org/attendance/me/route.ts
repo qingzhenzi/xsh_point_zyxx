@@ -9,6 +9,7 @@ import {
   localDateAndMinute,
   addDaysStr,
 } from "@/lib/attendance";
+import { attendanceVerifyInfo } from "@/lib/attendance-verify";
 
 /**
  * 我的考勤：今日状态 + 指定月份记录（默认当月）。
@@ -46,6 +47,8 @@ export async function GET(req: Request) {
     const withAbsent =
       workdays && setting?.enabled && !setting.useTimeSlots ? markAbsent(records, start, end, today, workdays) : records;
 
+    const verify = await attendanceVerifyInfo(auth.user, orgId);
+
     return ok({
       setting: setting ?? null,
       today,
@@ -54,6 +57,8 @@ export async function GET(req: Request) {
       todayRecords,
       records: withAbsent,
       slots,
+      /** 打卡邮件验证：required=当前用户打卡需验证码（超管/owner/持考勤权限者豁免）；cooldownSec=发送冷却 */
+      verify,
     });
   } catch (e) {
     return handleError(e, "org/attendance/me");

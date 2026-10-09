@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { Refresh } from "@element-plus/icons-vue";
-import { orgApi, type OrgMember, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset, type Schedule, type ScheduleChangeRequest, type ScheduledTask } from "@/api";
+import { attendanceApi, orgApi, type OrgMember, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset, type Schedule, type ScheduleChangeRequest, type ScheduledTask, type AttendanceRecord } from "@/api";
 
 const props = defineProps<{ orgId: string }>();
 
@@ -21,7 +21,16 @@ const groups = newSection<GroupPreset>();
 const schedules = newSection<Schedule>();
 const scheduleRequests = newSection<ScheduleChangeRequest>();
 const tasks = newSection<ScheduledTask>();
-const total = computed(() => members.total + templates.total + works.total + timeSlots.total + groups.total + schedules.total + scheduleRequests.total + tasks.total);
+/** 归档考勤记录：接口非分页，一次全量；无考勤权限时置 denied 提示 */
+const attendance = reactive({ list: [] as AttendanceRecord[], total: 0, page: 1 });
+const attendanceDenied = ref(false);
+const attendanceSelection = ref<AttendanceRecord[]>([]);
+const total = computed(
+  () => members.total + templates.total + works.total + timeSlots.total + groups.total + schedules.total + scheduleRequests.total + tasks.total + attendance.total
+);
+
+const ATT_STATUS_TEXT: Record<string, string> = { normal: "正常", late: "迟到", early: "早退", late_early: "迟到+早退" };
+const ATT_REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "有疑问" };
 
 const memberTable = ref<TableInstance>();
 const selection = ref<OrgMember[]>([]);
@@ -62,23 +71,30 @@ const loaders = {
     const r = await orgApi.scheduleTask.list(props.orgId, { page, pageSize: PAGE_SIZE, active: "false" });
     Object.assign(tasks, { list: r.list, total: r.total, page });
   },
+  attendance: async (_page?: number) => {
+    // 归档打卡不限日期全量（后端：archived=true 且无日期范围 → 全部归档记录）
+    const r = await attendanceApi.records(props.orgId, { archived: true });
+    Object.assign(attendance, { list: r.records, total: r.records.length, page: 1 });
+  },
 } as const;
 
 type Kind = keyof typeof loaders;
 
 async function loadSection(kind: Kind, page?: number) {
-  const target = { members, templates, works, timeSlots, groups, schedules, scheduleRequests, tasks }[kind];
+  const target = { members, templates, works, timeSlots, groups, schedules, scheduleRequests, tasks, attendance }[kind];
   const p = page ?? target.page;
   try {
     await loaders[kind](p);
+    if (kind === "attendance") attendanceDenied.value = false;
   } catch {
-    /* 保持原数据 */
+    /* 保持原数据；考勤无权限时置提示 */
+    if (kind === "attendance") attendanceDenied.value = true;
   }
 }
 
 /** 恢复后重载所在节：当前页取空且不在第一页时回退一页 */
 async function reloadAfterRestore(kind: Kind) {
-  const target = { members, templates, works, timeSlots, groups, schedules, scheduleRequests, tasks }[kind];
+  const target = { members, templates, works, timeSlots, groups, schedules, scheduleRequests, tasks, attendance }[kind];
   await loadSection(kind);
   if (!target.list.length && target.page > 1) {
     target.page -= 1;
@@ -136,6 +152,66 @@ async function restoreTask(t: ScheduledTask) {
   ElMessage.success(`已恢复任务「${t.name}」`);
 }
 
+/** 恢复归档考勤记录（恢复原因必填，同步恢复其积分流水） */
+async function restoreAttendance(r: AttendanceRecord) {
+  let reason = "恢复";
+  try {
+    const { value } = await ElMessageBox.prompt("恢复后记录回显并同步恢复其关联积分流水，请输入恢复原因", `恢复 ${r.orgMember?.name ?? ""} ${r.date} 的考勤记录`, {
+      confirmButtonText: "恢复",
+      cancelButtonText: "取消",
+      inputPattern: /\S+/,
+      inputErrorMessage: "原因必填",
+      inputValue: reason,
+    });
+    reason = (value || "恢复").trim().slice(0, 100);
+  } catch {
+    return;
+  }
+  let res;
+  try {
+    res = await attendanceApi.recordBatch({ orgId: props.orgId, recordIds: [r.id!], active: true, reason });
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "恢复失败");
+    return;
+  }
+  if (res.failCount) {
+    ElMessage.error(res.results[0]?.error || "恢复失败");
+    return;
+  }
+  await reloadAfterRestore("attendance");
+  ElMessage.success(`已恢复 ${r.orgMember?.name ?? ""} ${r.date} 的考勤记录`);
+}
+
+/** 批量恢复勾选的归档考勤记录 */
+async function batchRestoreAttendance() {
+  const rows = [...attendanceSelection.value];
+  if (!rows.length) return;
+  let reason = "批量恢复";
+  try {
+    const { value } = await ElMessageBox.prompt(`将恢复选中的 ${rows.length} 条考勤记录并同步恢复其积分流水，请输入恢复原因`, "批量恢复考勤记录", {
+      confirmButtonText: "恢复",
+      cancelButtonText: "取消",
+      inputPattern: /\S+/,
+      inputErrorMessage: "原因必填",
+      inputValue: reason,
+    });
+    reason = (value || "批量恢复").trim().slice(0, 100);
+  } catch {
+    return;
+  }
+  let res;
+  try {
+    res = await attendanceApi.recordBatch({ orgId: props.orgId, recordIds: rows.map((r) => r.id!), active: true, reason });
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "批量恢复失败");
+    return;
+  }
+  attendanceSelection.value = [];
+  if (res.failCount) ElMessage.warning(`批量完成：成功 ${res.okCount} 条，失败 ${res.failCount} 条`);
+  else ElMessage.success(`已恢复 ${res.okCount} 条考勤记录`);
+  await reloadAfterRestore("attendance");
+}
+
 async function batchRestore() {
   const rows = [...selection.value];
   if (!rows.length) return;
@@ -162,6 +238,13 @@ async function batchRestore() {
 
 function fmtPoint(p?: number) {
   return p === undefined ? "-" : p;
+}
+
+/** HH:MM（打卡时刻 → 简洁展示） */
+function hm(v: string | null): string {
+  if (!v) return "—";
+  const d = new Date(v);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 onMounted(loadAll);
@@ -445,6 +528,60 @@ defineExpose({ reload: loadAll });
         @current-change="(p) => loadSection('tasks', p)"
       />
       <p v-else class="empty">无归档任务</p>
+    </div>
+
+    <!-- 归档考勤记录 -->
+    <div class="section">
+      <div class="section-title">
+        考勤记录（{{ attendance.total }}）
+        <el-button v-if="attendanceSelection.length" size="small" type="success" plain @click="batchRestoreAttendance">
+          批量恢复（{{ attendanceSelection.length }}）
+        </el-button>
+      </div>
+      <el-alert
+        v-if="attendanceDenied"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="无权查看归档考勤（需考勤管理/考勤审核/上班代打卡权限）"
+      />
+      <el-table
+        v-else-if="attendance.total"
+        :data="attendance.list"
+        size="small"
+        stripe
+        @selection-change="(rows: AttendanceRecord[]) => (attendanceSelection = rows)"
+      >
+        <el-table-column type="selection" width="42" />
+        <el-table-column prop="date" label="日期" width="110" />
+        <el-table-column label="成员" min-width="110">
+          <template #default="{ row }">{{ row.orgMember?.name ?? "-" }}</template>
+        </el-table-column>
+        <el-table-column label="时段" min-width="110">
+          <template #default="{ row }"><span class="muted">{{ row.slotName || "固定班次" }}</span></template>
+        </el-table-column>
+        <el-table-column label="上班" width="80">
+          <template #default="{ row }"><span class="muted">{{ hm(row.clockInAt) }}</span></template>
+        </el-table-column>
+        <el-table-column label="下班" width="80">
+          <template #default="{ row }"><span class="muted">{{ hm(row.clockOutAt) }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">{{ ATT_STATUS_TEXT[row.status] ?? row.status }}</template>
+        </el-table-column>
+        <el-table-column label="审核" width="80">
+          <template #default="{ row }"><span class="muted">{{ ATT_REVIEW_TEXT[row.reviewStatus ?? ""] ?? "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="归档原因" min-width="140">
+          <template #default="{ row }"><span class="muted">{{ row.archiveReason || "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button size="small" type="success" plain @click="restoreAttendance(row)">恢复</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <p v-else class="empty">无归档考勤记录</p>
     </div>
   </div>
 </template>

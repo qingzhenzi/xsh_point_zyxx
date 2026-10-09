@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox, type FormInstance, type TableInstance, type UploadFile, type UploadInstance, type UploadUserFile } from "element-plus";
-import { Plus, Download, Search, Paperclip } from "@element-plus/icons-vue";
-import { orgApi, systemApi, type OrgMember, type PointTemplate, type GroupPreset, type WorkTemplate, type TimeSlot } from "@/api";
+import { Plus, Download, Search, Paperclip, QuestionFilled } from "@element-plus/icons-vue";
+import { orgApi, systemApi, type OrgMember, type PermDef, type PointTemplate, type GroupPreset, type WorkTemplate, type TimeSlot } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import UserSelect from "@/components/UserSelect.vue";
 import MemberSelect from "./MemberSelect.vue";
@@ -201,8 +201,29 @@ const editForm = reactive({
   gender: null as "male" | "female" | null,
   phone: "",
   email: "",
+  permissions: [] as string[],
 });
 const editRules = { name: [{ required: true, message: "请输入姓名", trigger: "blur" }] };
+
+/* ---------- 成员级权限（上班代打卡/日程代提等；仅绑定账号的成员生效；与组织用户权限页无关） ---------- */
+const memberPermCatalog = ref<PermDef[]>([]);
+async function loadMemberPermCatalog() {
+  if (memberPermCatalog.value.length) return;
+  try {
+    memberPermCatalog.value = (await systemApi.getPermissions()).member;
+  } catch {
+    memberPermCatalog.value = [];
+  }
+}
+function parseMemberPerms(json?: string | null): string[] {
+  if (!json) return [];
+  try {
+    const v = JSON.parse(json);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
 
 /* ---------- 积分操作 ---------- */
 /**
@@ -432,6 +453,12 @@ function openEdit(u: OrgMember) {
   editForm.gender = (u.gender as "male" | "female" | null) ?? null;
   editForm.phone = u.phone ?? "";
   editForm.email = u.email ?? "";
+  const valid = new Set(memberPermCatalog.value.map((p) => p.key));
+  editForm.permissions = parseMemberPerms(u.permissions).filter((k) => valid.has(k));
+  loadMemberPermCatalog().then(() => {
+    const v2 = new Set(memberPermCatalog.value.map((p) => p.key));
+    editForm.permissions = parseMemberPerms(u.permissions).filter((k) => v2.has(k));
+  });
   editVisible.value = true;
 }
 
@@ -447,6 +474,7 @@ async function saveEdit() {
       gender: editForm.gender,
       phone: editForm.phone.trim() || null,
       email: editForm.email.trim() || null,
+      permissions: editForm.permissions,
     });
     ElMessage.success("已保存");
     editVisible.value = false;
@@ -956,6 +984,20 @@ defineExpose({ reload: load });
         <el-form-item v-if="editForm.active" label="状态">
           <el-text type="info" size="small">启用中（归档请用列表中的「归档」按钮）</el-text>
         </el-form-item>
+        <el-form-item>
+          <div class="bind-box" style="width: 100%">
+            <div class="bind-label">成员级权限（仅绑定账号的成员生效）</div>
+            <el-checkbox-group v-model="editForm.permissions" class="member-perms">
+              <el-checkbox v-for="p in memberPermCatalog" :key="p.key" :value="p.key">
+                {{ p.label }}
+                <el-tooltip :content="p.desc" placement="top">
+                  <el-icon class="perm-help"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </el-checkbox>
+            </el-checkbox-group>
+            <div v-if="!editForm.userId" class="perm-unbound-tip">该成员未绑定系统账号，权限保存后暂不生效</div>
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
@@ -1131,6 +1173,25 @@ defineExpose({ reload: load });
   font-size: 12px;
   color: var(--app-text-muted);
   margin-top: 4px;
+}
+.member-perms {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 12px;
+  width: 100%;
+}
+.member-perms .el-checkbox {
+  margin-right: 0;
+}
+.perm-help {
+  margin-left: 2px;
+  color: var(--app-text-muted);
+  cursor: help;
+}
+.perm-unbound-tip {
+  font-size: 12px;
+  color: var(--el-color-warning);
+  margin-top: 6px;
 }
 .point-balance {
   background: var(--el-color-primary-light-9);

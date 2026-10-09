@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY, localDateAndMinute } from "@/lib/attendance";
-import { memberPermsAllow } from "@/lib/permissions";
+import { attendanceCodeExempt, verifyAttendanceCode, consumeAttendanceCode, canProxyAttendance } from "@/lib/attendance-verify";
 import { notifyAttendanceClock } from "@/lib/notify";
 import { saveUpload, getMaxAttachmentSize, getMaxAttachmentsPerLog, assertOrgQuota, deleteStoredFile } from "@/lib/storage";
 
@@ -20,6 +20,8 @@ const clockSchema = z.object({
   timeSlotId: z.string().optional(),
   /** 打卡原因（配置 requireNote 时必填） */
   note: z.string().max(500).optional().nullable(),
+  /** 邮件验证码（6 位；超管/owner/持考勤或代打权限者豁免） */
+  code: z.string().trim().length(6, "验证码为 6 位数字").optional(),
   /** 暂存附件 id（先传后提） */
   attachmentIds: z.array(z.string()).max(10).optional(),
 });
@@ -72,9 +74,16 @@ export async function POST(req: Request) {
     const finalTargetId = targetId || self.id;
     const isProxy = finalTargetId !== self.id;
 
-    // 代打卡校验：持成员级权限 member.attendance.proxy；操作人档案即授权凭证
-    if (isProxy && !memberPermsAllow(self.permissions, "member.attendance.proxy")) {
+    // 代打卡资格：superadmin/owner 越权；成员持 member.attendance.proxy；或组织用户持考勤管理权限
+    if (isProxy && !(await canProxyAttendance(auth.user, orgId, self.permissions))) {
       return fail("无上班代打卡权限", 403);
+    }
+
+    // 打卡邮件验证码：超管/组织 owner/持考勤管理、考勤审核或上班代打卡权限者豁免；其余必须验证
+    const codeExempt = await attendanceCodeExempt(auth.user, orgId);
+    if (!codeExempt) {
+      if (!parsedRaw.code) return fail("请输入邮件验证码完成打卡", 400, { needCode: true });
+      await verifyAttendanceCode(auth.user, parsedRaw.code);
     }
 
     // 打卡原因必填校验（按组织配置）
@@ -119,6 +128,9 @@ export async function POST(req: Request) {
       timeSlotId: setting.useTimeSlots ? timeSlotId : undefined,
       note: noteTrim || null,
     });
+
+    // 打卡成功：消费验证码（一次性；失败不消费，重提无需重新发码）
+    if (!codeExempt) await consumeAttendanceCode(auth.user.id);
 
     // 附件转正到本次打卡事件（直传落盘 / 暂存引用）
     try {
@@ -168,6 +180,7 @@ export async function POST(req: Request) {
       detail: briefDetail({
         action,
         proxy: isProxy,
+        verified: !codeExempt,
         operatorMemberId: self.id,
         slot: record.slotKey !== FIXED_SLOT_KEY ? record.slotKey : undefined,
         ...(noteTrim && { note: noteTrim }),

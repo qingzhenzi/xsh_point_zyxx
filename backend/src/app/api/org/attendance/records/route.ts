@@ -34,17 +34,24 @@ export async function GET(req: Request) {
       start = date;
       end = date;
     }
+    const av = searchParams.get("archived");
+    /** 仅看已归档记录：兼容 "1"/"true"（axios 把 boolean true 序列化为 "true"） */
+    const archived = av === "1" || av === "true";
     if (!start || !end) {
-      const { tz } = await getAttendanceContext(orgId);
-      const today = localDateAndMinute(new Date(), tz).date;
-      start = start || today;
-      end = end || today;
+      // 归档模式下不限制日期（归档数据中心全量查看）；活跃模式缺省今天
+      if (archived) {
+        start = start || "0000-01-01";
+        end = end || "9999-12-31";
+      } else {
+        const { tz } = await getAttendanceContext(orgId);
+        const today = localDateAndMinute(new Date(), tz).date;
+        start = start || today;
+        end = end || today;
+      }
     }
 
     const orgMemberIds = searchParams.get("orgMemberIds")?.split(",").filter(Boolean);
     const reviewStatus = searchParams.get("reviewStatus") || undefined;
-    /** archived=1 → 仅看已归档记录（归档/恢复视图） */
-    const archived = searchParams.get("archived") === "1";
 
     const { setting, records, slots } = await listAttendanceRecords({ orgId, start, end, orgMemberIds, reviewStatus, archived });
 

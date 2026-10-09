@@ -1997,13 +1997,14 @@ export const attendanceApi = {
   /** 保存考勤配置（需 org.attendance.manage） */
   saveSetting: (data: AttendanceSettingInput) =>
     request<AttendanceSetting>({ method: "PUT", url: "/org/attendance/setting", data }),
-  /** 上班/下班打卡（本人；orgMemberId 缺省 = 自己；时段模式必传 timeSlotId；attachmentIds = 暂存附件） */
+  /** 上班/下班打卡（本人；orgMemberId 缺省 = 自己；时段模式必传 timeSlotId；attachmentIds = 暂存附件；code = 邮件验证码，豁免者可不传） */
   clock: (data: {
     orgId: string;
     action: "in" | "out";
     date?: string;
     timeSlotId?: string;
     note?: string;
+    code?: string;
     attachmentIds?: string[];
   }) =>
     request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
@@ -2019,6 +2020,7 @@ export const attendanceApi = {
     date?: string;
     timeSlotId?: string;
     note?: string;
+    code?: string;
     attachmentIds?: string[];
   }) =>
     request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
@@ -2026,6 +2028,9 @@ export const attendanceApi = {
       url: "/org/attendance/clock",
       data,
     }),
+  /** 发送打卡邮件验证码（发到当前登录用户邮箱；发送冷却 2 分钟，超管/owner/持考勤或代打权限者打卡免验证无需调用） */
+  sendClockCode: (orgId: string) =>
+    request<{ cooldownSec: number }>({ method: "POST", url: "/org/attendance/clock/code", data: { orgId } }),
   /** 打卡（multipart 直传附件；data 为 JSON 字符串，files 为文件） */
   clockForm: (
     data: { orgId: string; orgMemberId?: string; action: "in" | "out"; date?: string; timeSlotId?: string; note?: string },
@@ -2045,7 +2050,7 @@ export const attendanceApi = {
       },
     });
   },
-  /** 我的考勤：配置 + 今日记录（时段模式为每时段一条）+ 月记录（含动态缺卡占位）+ 时段列表 */
+  /** 我的考勤：配置 + 今日记录（时段模式为每时段一条）+ 月记录（含动态缺卡占位）+ 时段列表 + 打卡验证要求 */
   me: (orgId: string, month?: string) =>
     request<{
       setting: AttendanceSetting | null;
@@ -2055,8 +2060,10 @@ export const attendanceApi = {
       todayRecords: AttendanceRecord[];
       records: AttendanceRecord[];
       slots: AttendanceSlot[];
+      /** 打卡邮件验证：required=当前用户打卡需验证码；cooldownSec=发送冷却秒数 */
+      verify?: { required: boolean; cooldownSec: number };
     }>({ method: "GET", url: "/org/attendance/me", params: { orgId, ...(month && { month }) } }),
-  /** 全员考勤（考勤管理/审核/代打卡权限）：date 某日全员，或 start/end 区间 + orgMemberIds + reviewStatus 过滤；archived=1 仅看已归档 */
+  /** 全员考勤（考勤管理/审核/代打卡权限）：date 某日全员，或 start/end 区间 + orgMemberIds + reviewStatus 过滤；archived=true 仅看已归档（归档模式下不传日期 = 全量） */
   records: (
     orgId: string,
     params?: { date?: string; start?: string; end?: string; orgMemberIds?: string; reviewStatus?: string; archived?: boolean }
@@ -2078,6 +2085,7 @@ export const attendanceApi = {
     date?: string;
     timeSlotId?: string;
     note?: string;
+    code?: string;
   }) =>
     request<{
       created: number;

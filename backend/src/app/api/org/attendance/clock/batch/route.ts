@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY, localDateAndMinute } from "@/lib/attendance";
-import { memberPermsAllow } from "@/lib/permissions";
+import { attendanceCodeExempt, verifyAttendanceCode, consumeAttendanceCode, canProxyAttendance } from "@/lib/attendance-verify";
 import { notifyAttendanceClock } from "@/lib/notify";
 
 const batchSchema = z.object({
@@ -19,6 +19,8 @@ const batchSchema = z.object({
   timeSlotId: z.string().optional(),
   /** 打卡原因（配置 requireNote 时必填，应用于所有成员） */
   note: z.string().max(500).optional().nullable(),
+  /** 邮件验证码（6 位；超管/owner/持考勤或代打权限者豁免） */
+  code: z.string().trim().length(6, "验证码为 6 位数字").optional(),
 });
 
 /**
@@ -44,8 +46,15 @@ export async function POST(req: Request) {
       select: { id: true, name: true, permissions: true },
     });
     if (!self) return fail("未找到你在该组织的成员档案", 404);
-    if (!memberPermsAllow(self.permissions, "member.attendance.proxy")) {
+    if (!(await canProxyAttendance(auth.user, orgId, self.permissions))) {
       return fail("无上班代打卡权限", 403);
+    }
+
+    // 批量代打卡邮件验证：整批验证一次（超管/owner/持考勤或代打权限者豁免；能进此处的操作人通常已豁免）
+    const codeExempt = await attendanceCodeExempt(auth.user, orgId);
+    if (!codeExempt) {
+      if (!parsed.data.code) return fail("请输入邮件验证码完成打卡", 400, { needCode: true });
+      await verifyAttendanceCode(auth.user, parsed.data.code);
     }
 
     const { setting } = await getAttendanceContext(orgId);
@@ -106,6 +115,8 @@ export async function POST(req: Request) {
     }
 
     const created = results.filter((r) => r.ok).length;
+    // 至少一人打卡成功才消费验证码（全失败时不消费，重提无需重新发码）
+    if (!codeExempt && created > 0) await consumeAttendanceCode(auth.user.id);
     await recordAudit({
       ...userOperator(auth.user),
       orgId,
@@ -117,6 +128,7 @@ export async function POST(req: Request) {
       detail: briefDetail({
         action,
         batch: true,
+        verified: !codeExempt,
         count: created,
         failed: results.length - created,
         ...(invalidIds.length && { invalidIds }),

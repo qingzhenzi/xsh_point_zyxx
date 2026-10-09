@@ -7,7 +7,7 @@
  * - 事件流：打卡/补登/审核全动作留痕（含附件），随时查看
  * - 考勤管理（org.attendance.manage）：模式/班次/时段/阈值配置 + 全员记录（审核过滤）
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { showConfirmDialog, showToast } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
@@ -43,11 +43,14 @@ const slots = ref<AttendanceSlot[]>([]);
 const loading = ref(false);
 const clocking = ref(false);
 const loadError = ref(false);
+/** 打卡邮件验证要求（me 下发：required=需验证码；cooldownSec=发送冷却秒） */
+const meVerify = ref<{ required: boolean; cooldownSec: number } | null>(null);
 
 /** 是否管理者（配置 + 全员记录） */
 const canManage = computed(() => ctx.perm("org.attendance.manage"));
 /** 是否可代打卡 */
-const canProxy = computed(() => ctx.perm("member.attendance.proxy"));
+/** 代打卡资格：上班代打卡（成员级）或考勤管理（组织级）；owner/superadmin 由 ctx.perm 直接放行 */
+const canProxy = computed(() => ctx.perm("member.attendance.proxy") || ctx.perm("org.attendance.manage"));
 /** 是否可审核 */
 const canReview = computed(() => ctx.attendReview);
 const enabled = computed(() => !!setting.value?.enabled);
@@ -95,6 +98,7 @@ async function loadAll() {
     month.value = data.month;
     records.value = data.records;
     slots.value = data.slots ?? [];
+    meVerify.value = data.verify ?? null;
     loadError.value = false;
   } catch (e) {
     if (seq === loadSeq) {
@@ -136,6 +140,76 @@ const clockActionText = computed(() => (clockAction.value === "in" ? "上班打�
 const clockTitle = computed(() => (clockTarget.value ? `为 ${clockTarget.value.name}打卡` : clockActionText.value));
 const clockDateReadonly = computed(() => !clockTarget.value); // 本人打卡仅今天；代打卡可选补登日
 
+/** 打卡目标当前记录（本人=本地今日记录；代打卡=按日期拉取 targetState） */
+const targetState = ref<AttendanceRecord | null>(null);
+const targetRecord = computed<AttendanceRecord | null>(() => {
+  if (!clockTarget.value) return isSlotMode.value ? (clockSlot.value ? slotToday(clockSlot.value.id) : null) : todayFixed.value;
+  return targetState.value;
+});
+/** 动作锁定：已打过的卡禁选（杜绝「上了班还能选上班提交」） */
+const inDisabled = computed(() => !!targetRecord.value?.clockInAt);
+const outDisabled = computed(() => !targetRecord.value?.clockInAt || !!targetRecord.value?.clockOutAt);
+const bothClocked = computed(() => !!targetRecord.value?.clockInAt && !!targetRecord.value?.clockOutAt);
+// 禁用态变化时自动切到仍可用的动作（如打完上班后弹窗内自动切为下班）
+watch([inDisabled, outDisabled], () => {
+  if (clockAction.value === "in" && inDisabled.value && !outDisabled.value) clockAction.value = "out";
+  else if (clockAction.value === "out" && outDisabled.value && !inDisabled.value) clockAction.value = "in";
+});
+
+/** 拉取代打卡目标的当日记录（状态条 + 动作锁定；本人无需拉取） */
+async function loadTargetState() {
+  if (!clockTarget.value || !ctx.orgId) {
+    targetState.value = null;
+    return;
+  }
+  try {
+    const d = await attendanceApi.records(ctx.orgId, { date: clockDate.value, orgMemberIds: clockTarget.value.id });
+    const key = isSlotMode.value ? clockSlot.value?.id || "-" : "-";
+    targetState.value = d.records.find((r) => r.orgMemberId === clockTarget.value!.id && r.slotKey === key) ?? null;
+  } catch {
+    targetState.value = null; // 拉不到时不锁定动作，提交由后端状态校验兑底
+  }
+}
+
+/* ---------- 打卡邮件验证码（me.verify.required 时显示；发送冷却 2 分钟） ---------- */
+const clockCode = ref("");
+const codeCountdown = ref(0);
+const codeSending = ref(false);
+const needVerify = computed(() => !!meVerify.value?.required);
+let codeTimer: ReturnType<typeof setInterval> | null = null;
+function startCodeTimer(sec: number) {
+  stopCodeTimer();
+  codeCountdown.value = sec;
+  codeTimer = setInterval(() => {
+    codeCountdown.value -= 1;
+    if (codeCountdown.value <= 0) stopCodeTimer();
+  }, 1000);
+}
+function stopCodeTimer() {
+  if (codeTimer) {
+    clearInterval(codeTimer);
+    codeTimer = null;
+  }
+}
+onUnmounted(stopCodeTimer);
+async function sendClockCode() {
+  if (!ctx.orgId || codeSending.value || codeCountdown.value > 0) return;
+  codeSending.value = true;
+  try {
+    const r = await attendanceApi.sendClockCode(ctx.orgId);
+    startCodeTimer(r.cooldownSec || 120);
+    showToast({ type: "success", message: "验证码已发送至登录邮箱" });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "发送失败";
+    // 冷却中的 429 也重置本地倒计时，避免连点
+    const m = msg.match(/(\d+)\s*秒/);
+    if (m) startCodeTimer(Math.min(Number(m[1]), 180));
+    showToast(msg);
+  } finally {
+    codeSending.value = false;
+  }
+}
+
 /* ---------- 日期选择（代打卡补登 / 批量 / 全员记录范围，共用 van-calendar） ---------- */
 const showCal = ref(false);
 usePopupBack(showCal);
@@ -175,8 +249,10 @@ function weekRange(dateStr: string): [string, string] {
   return [fmtLocal(mon), fmtLocal(sun)];
 }
 function onCalConfirm(d: Date | Date[]) {
-  if (calMode.value === "clock") clockDate.value = fmtLocal(d as Date);
-  else if (calMode.value === "batch") batchDate.value = fmtLocal(d as Date);
+  if (calMode.value === "clock") {
+    clockDate.value = fmtLocal(d as Date);
+    if (clockTarget.value) void loadTargetState(); // 补登日期变化 → 重拉目标当日状态
+  } else if (calMode.value === "batch") batchDate.value = fmtLocal(d as Date);
   else {
     const [s, e] = d as Date[];
     allPreset.value = "custom";
@@ -192,9 +268,12 @@ function openClock(opts: { target: { id: string; name: string } | null; action: 
   clockSlot.value = opts.slot ?? null;
   clockDate.value = opts.date || today.value;
   clockNote.value = "";
+  clockCode.value = "";
   clockFiles.value = [];
   uploadedIds.clear();
+  targetState.value = null;
   showClock.value = true;
+  if (clockTarget.value) void loadTargetState();
 }
 /** 今日大按钮入口（固定模式） */
 function clickClock(action: "in" | "out") {
@@ -269,6 +348,11 @@ async function submitClock() {
   if (setting.value?.requireNote && !note) return showToast("请填写打卡原因");
   if (clockFiles.value.some((f) => f.status === "uploading")) return showToast("附件上传中，请稍候");
   if (clockFiles.value.some((f) => f.status === "failed")) return showToast("有附件上传失败，请删除或重试");
+  // 动作状态守卫（与弹窗禁用态一致，后端也会校验）
+  if (clockAction.value === "in" && inDisabled.value) return showToast(bothClocked.value ? "上下班卡均已打过" : "已打过上班卡，请勿重复打卡");
+  if (clockAction.value === "out" && outDisabled.value)
+    return showToast(targetRecord.value?.clockOutAt ? "已打过下班卡，请勿重复打卡" : "请先打上班卡");
+  if (needVerify.value && !/^\d{6}$/.test(clockCode.value.trim())) return showToast("请输入 6 位邮件验证码");
   const isProxy = !!clockTarget.value;
   const isRetro = clockDate.value !== today.value;
   if (isProxy && isRetro && clockAction.value === "out" && !isSlotMode.value) {
@@ -289,6 +373,7 @@ async function submitClock() {
       date: isRetro ? clockDate.value : undefined,
       timeSlotId: isSlotMode.value ? clockSlot.value?.id || undefined : undefined,
       note: note || undefined,
+      code: needVerify.value ? clockCode.value.trim() : undefined,
       attachmentIds: [...uploadedIds.values()],
     };
     const r = isProxy
@@ -298,7 +383,10 @@ async function submitClock() {
     showClock.value = false;
     loadAll();
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "打卡失败");
+    const msg = e instanceof Error ? e.message : "打卡失败";
+    // 后端要求验证码而本地未显示时（规则变更兑底）：展开验证码行
+    if (msg.includes("验证码") && !needVerify.value) meVerify.value = { required: true, cooldownSec: 120 };
+    showToast(msg);
   } finally {
     clocking.value = false;
   }
@@ -337,10 +425,19 @@ async function openProxy() {
     proxyLoading.value = false;
   }
 }
-/** 选定成员 → 打卡弹窗（默认上班；单选可带附件） */
+/** 选定成员 → 打卡弹窗（默认动作按该成员今日状态：未打上班→上班，已上未下→下班） */
 function pickMember(m: { id: string; name: string }) {
   showProxy.value = false;
-  openClock({ target: m, action: "in", slot: slots.value[0] ?? null, date: today.value });
+  const key = isSlotMode.value ? slots.value[0]?.id || "-" : "-";
+  const rec = proxyRecords.value.find((r) => r.orgMemberId === m.id && r.slotKey === key);
+  const action = rec?.clockInAt && !rec?.clockOutAt ? "out" : "in";
+  openClock({ target: m, action, slot: slots.value[0] ?? null, date: today.value });
+}
+/** 弹窗内切换时段（代打卡需重拉目标状态以刷新动作锁定） */
+function chooseClockSlot(s: AttendanceSlot) {
+  if (clockSlot.value?.id === s.id) return;
+  clockSlot.value = s;
+  if (clockTarget.value) void loadTargetState();
 }
 
 /* ---------- 批量代打卡（复刻成员管理：普通/批量双模式 + 快照已选条） ---------- */
@@ -406,6 +503,7 @@ function openBatch() {
   batchSlotId.value = slots.value[0]?.id ?? "";
   batchDate.value = today.value;
   batchNote.value = "";
+  clockCode.value = "";
   showProxy.value = false;
   showBatch.value = true;
 }
@@ -416,6 +514,7 @@ async function submitBatch() {
   const parts = [`为 ${batchSelected.value.length} 名成员${batchAction.value === "in" ? "上班" : "下班"}打卡`, batchDateText.value];
   if (batchDate.value !== today.value) parts.push("补登");
   if (isSlotMode.value && batchSlot.value) parts.push(batchSlot.value.name);
+  if (needVerify.value && !/^\d{6}$/.test(clockCode.value.trim())) return showToast("请输入 6 位邮件验证码");
   try {
     await showConfirmDialog({ title: "确认批量打卡", message: parts.filter(Boolean).join(" · ") });
   } catch {
@@ -430,6 +529,7 @@ async function submitBatch() {
       date: batchDate.value !== today.value ? batchDate.value : undefined,
       timeSlotId: isSlotMode.value ? batchSlotId.value || undefined : undefined,
       note: note || undefined,
+      code: needVerify.value ? clockCode.value.trim() : undefined,
     });
     const failed = r.results.filter((x) => !x.ok);
     if (!failed.length) {
@@ -453,7 +553,9 @@ async function submitBatch() {
       .then((d) => (proxyRecords.value = d.records))
       .catch(() => {});
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "批量打卡失败");
+    const msg = e instanceof Error ? e.message : "批量打卡失败";
+    if (msg.includes("验证码") && !needVerify.value) meVerify.value = { required: true, cooldownSec: 120 };
+    showToast(msg);
   } finally {
     batchSaving.value = false;
   }
@@ -1038,12 +1140,25 @@ watch(
       <div class="popup-title">{{ clockTitle }}</div>
       <div class="popup-body">
         <van-cell-group inset>
-          <!-- 打卡动作（本人从按钮进入已定位；代打卡可切换） -->
+          <!-- 目标当前状态：动作可选范围由此决定（已打过的卡禁选） -->
+          <van-cell title="当前状态" :label="clockTarget ? clockTarget.name : `本人 · ${dateLabel(clockDate)}`">
+            <template #value>
+              <span class="clock-state" :class="{ dim: !targetRecord?.clockInAt }">上班 {{ hm(targetRecord?.clockInAt) }}</span>
+              <span class="clock-state sep">·</span>
+              <span class="clock-state" :class="{ dim: !targetRecord?.clockOutAt }">下班 {{ hm(targetRecord?.clockOutAt) }}</span>
+            </template>
+          </van-cell>
+          <!-- 打卡动作（本人从按钮进入已定位；代打卡可切换；已打过的动作禁选） -->
           <van-cell title="打卡动作">
             <van-radio-group v-model="clockAction" direction="horizontal">
-              <van-radio name="in">上班打卡</van-radio>
-              <van-radio name="out">下班打卡</van-radio>
+              <van-radio name="in" :disabled="inDisabled">上班打卡</van-radio>
+              <van-radio name="out" :disabled="outDisabled">下班打卡</van-radio>
             </van-radio-group>
+            <template #label>
+              <span v-if="bothClocked" class="lock-hint">上下班卡均已打过，无需再打</span>
+              <span v-else-if="inDisabled" class="lock-hint">已打过上班卡，本次为下班打卡</span>
+              <span v-else-if="outDisabled" class="lock-hint">尚未打上班卡，先打上班</span>
+            </template>
           </van-cell>
           <!-- 代打卡：可补登日期（日历选择） -->
           <van-cell
@@ -1058,10 +1173,22 @@ watch(
           <van-cell v-if="isSlotMode && clockTarget && slots.length" title="选择时段">
             <template #label>
               <div class="day-chips">
-                <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: clockSlot?.id === s.id }" @click="clockSlot = s">{{ s.name }}</span>
+                <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: clockSlot?.id === s.id }" @click="chooseClockSlot(s)">{{ s.name }}</span>
               </div>
             </template>
           </van-cell>
+          <!-- 打卡邮件验证码：me.verify.required 时显示（发送冷却 2 分钟） -->
+          <van-field v-if="needVerify" v-model="clockCode" type="digit" maxlength="6" placeholder="6 位邮箱验证码">
+            <template #label>
+              <span>验证码</span>
+              <span class="code-hint">（发送至登录邮箱，2 分钟内仅可发送一次）</span>
+            </template>
+            <template #button>
+              <van-button size="small" plain type="primary" :disabled="codeCountdown > 0" :loading="codeSending" @click="sendClockCode">
+                {{ codeCountdown > 0 ? `${codeCountdown}s 后重发` : "发送验证码" }}
+              </van-button>
+            </template>
+          </van-field>
           <van-field
             v-model="clockNote"
             :label="setting?.requireNote ? '打卡原因' : '原因（选填）'"
@@ -1156,6 +1283,9 @@ watch(
               <van-radio name="in">上班打卡</van-radio>
               <van-radio name="out">下班打卡</van-radio>
             </van-radio-group>
+            <template #label>
+              <span class="lock-hint">成员状态不一：未打上班的成员下班打卡会失败（逐人报错）</span>
+            </template>
           </van-cell>
           <van-cell is-link title="打卡日期" :value="batchDate === today ? `今天 ${batchDateText}` : batchDateText" @click="openCalendar('batch')" />
           <van-cell v-if="isSlotMode && slots.length" title="打卡时段">
@@ -1175,6 +1305,18 @@ watch(
             show-word-limit
             placeholder="应用于所有勾选成员，如：集体活动统一代打"
           />
+          <!-- 打卡邮件验证码（批量操作人通常持代打权限已豁免；规则收紧时此处兜底） -->
+          <van-field v-if="needVerify" v-model="clockCode" type="digit" maxlength="6" placeholder="6 位邮箱验证码">
+            <template #label>
+              <span>验证码</span>
+              <span class="code-hint">（发送至登录邮箱，2 分钟内仅可发送一次）</span>
+            </template>
+            <template #button>
+              <van-button size="small" plain type="primary" :disabled="codeCountdown > 0" :loading="codeSending" @click="sendClockCode">
+                {{ codeCountdown > 0 ? `${codeCountdown}s 后重发` : "发送验证码" }}
+              </van-button>
+            </template>
+          </van-field>
         </van-cell-group>
         <div class="batch-tip" style="margin-top: 10px">批量打卡不携带附件；需附照片请用单个成员打卡</div>
         <div style="height: 16px" />
@@ -1610,4 +1752,11 @@ watch(
 .ev-meta { font-size: 11px; color: #969799; margin-top: 4px; }
 .ev-files { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .ev-file { font-size: 12px; color: #1989fa; display: flex; align-items: center; gap: 4px; text-decoration: none; }
+
+/* 打卡弹窗：状态条 / 动作锁定提示 / 验证码 */
+.clock-state { font-size: 13px; color: #323233; }
+.clock-state.dim { color: #c8c9cc; }
+.clock-state.sep { margin: 0 6px; color: #c8c9cc; }
+.lock-hint { font-size: 11px; color: #ee9c01; }
+.code-hint { font-size: 10px; color: #969799; }
 </style>

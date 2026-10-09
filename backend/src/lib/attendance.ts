@@ -242,6 +242,32 @@ export async function clockAttendance(args: {
 
   const now = new Date();
 
+  // 打卡状态校验：已打过的卡不允许重复提交（此前 upsert 会静默覆盖打卡时间）
+  const existing = await prisma.attendanceRecord.findUnique({
+    where: { orgMemberId_date_slotKey: { orgMemberId: args.orgMemberId, date, slotKey } },
+    select: { clockInAt: true, clockOutAt: true },
+  });
+  if (args.action === "in" && existing?.clockInAt) {
+    throw new BizError("已打过上班卡，请勿重复打卡", 400);
+  }
+  if (args.action === "out") {
+    if (existing?.clockOutAt) throw new BizError("已打过下班卡，请勿重复打卡", 400);
+    if (!existing?.clockInAt) {
+      // 未打上班时禁止打下班；跨零点下班例外（昨日有上班未下班的未闭合记录则放行，打卡时刻归属当日）
+      const open = await prisma.attendanceRecord.findFirst({
+        where: {
+          orgMemberId: args.orgMemberId,
+          date: { lt: date },
+          clockInAt: { not: null },
+          clockOutAt: null,
+        },
+        select: { id: true },
+        orderBy: { date: "desc" },
+      });
+      if (!open) throw new BizError("请先打上班卡", 400);
+    }
+  }
+
   // upsert 落库打卡时刻（唯一键防并发重复），随后按最终上下班时间重算状态
   const record = await prisma.attendanceRecord.upsert({
     where: { orgMemberId_date_slotKey: { orgMemberId: args.orgMemberId, date, slotKey } },
