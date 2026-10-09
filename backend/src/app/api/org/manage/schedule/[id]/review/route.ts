@@ -13,8 +13,9 @@ const reviewSchema = z.object({
   targetType: z.enum(["done", "failed"]),
   /** 覆盖模板分值（需在模板 min/max 范围内）；缺省按模板分值 */
   point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
-  /** 状态自定义内容 */
-  content: z.string().trim().max(500).optional(),
+  /** 结评原因：直接完成/标记失败均必填；写入状态事件 statusNote、申请审核意见 reviewContent
+   *  与积分流水备注「意见：…」，成员端时间线/积分记录均可见 */
+  content: z.string().trim().min(1, "直接结评需填写原因").max(500),
   /** 结评时段（可选，多时段日程：指定本次完成/失败覆盖哪些时段，每个时段各记一条状态事件） */
   timeSlotIds: z.array(z.string()).max(20).optional(),
 });

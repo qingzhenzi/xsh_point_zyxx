@@ -565,7 +565,8 @@ function openBatchReview() {
 async function doReview() {
   const targets = reviewTargets.value;
   if (!targets.length) return;
-  if (reviewForm.value.targetType === "failed" && !reviewForm.value.content.trim()) return showToast("标记失败需填写原因");
+  // 直接完成/标记失败必填原因（驳回走申请流程，保持可空默认「驳回」）
+  if (reviewForm.value.targetType !== "reject" && !reviewForm.value.content.trim()) return showToast("请填写结评原因");
   if (reviewForm.value.targetType !== "reject" && reviewForm.value.point != null) {
     // 与后端一致：分值必须是非 0 整数；留空按各成员模板默认分（批量时逐成员按其模板范围校验，超限跳过并提示）
     const p = reviewForm.value.point;
@@ -610,7 +611,7 @@ async function doReview() {
       return {
         targetType: reviewForm.value.targetType as "done" | "failed",
         point: reviewForm.value.point ?? undefined,
-        content: reviewForm.value.content.trim() || undefined,
+        content: reviewForm.value.content.trim(),
         ...(timeSlotIds?.length && { timeSlotIds }),
       };
     };
@@ -1322,7 +1323,7 @@ onMounted(async () => {
       </van-cell-group>
       <div v-if="reviewForm.targetType !== 'reject' && reviewTargets.length > 1" class="form-hint">调整分值对每名成员生效，需在各成员模板范围内，超限成员将跳过并提示</div>
       <van-cell-group inset>
-        <van-field v-model="reviewForm.content" label="原因/备注" type="textarea" rows="2" autosize maxlength="100" :placeholder="reviewForm.targetType === 'reject' ? '驳回原因（建议填写，成员可见）' : reviewForm.targetType === 'failed' ? '标记失败必填' : '选填'" />
+        <van-field v-model="reviewForm.content" label="结评原因" type="textarea" rows="2" autosize maxlength="100" :placeholder="reviewForm.targetType === 'reject' ? '驳回原因（建议填写，成员可见）' : reviewForm.targetType === 'failed' ? '失败原因（必填，成员可见）' : '结评原因（必填，成员可见）'" />
       </van-cell-group>
       <div v-if="reviewForm.targetType === 'reject'" class="form-hint">驳回后日程保持待完成，成员可补充材料后重新提交；日程状态与积分不变</div>
       <div class="popup-foot safe-bottom">

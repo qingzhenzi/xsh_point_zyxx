@@ -43,12 +43,16 @@ async function batchReview(targetType: "done" | "failed") {
       `将把选中的 ${rows.length} 条日程直接标记为「${label}」，分值按各自模板默认发放（未配模板不发分）。`,
       `批量标记${label}`,
       {
-        inputPlaceholder: "备注（选填）",
+        inputPlaceholder: "结评原因（必填）",
         inputValue: "",
         type: "warning",
         confirmButtonText: "确认标记",
         cancelButtonText: "取消",
-        inputValidator: (v: string) => (v || "").length <= 200 || "备注最长 200 字",
+        inputValidator: (v: string) => {
+          const t = (v || "").trim();
+          if (!t) return "请填写结评原因";
+          return t.length <= 200 || "原因最长 200 字";
+        },
       }
     );
     note = (value || "").trim();
@@ -60,7 +64,7 @@ async function batchReview(targetType: "done" | "failed") {
   const failed: string[] = [];
   for (const row of rows) {
     try {
-      await orgApi.schedule.review(row.id, { targetType, ...(note && { content: note }) });
+      await orgApi.schedule.review(row.id, { targetType, content: note });
       okCount++;
     } catch {
       failed.push(row.title);
@@ -332,6 +336,11 @@ function openReview(row: Schedule) {
 
 async function submitReview() {
   if (!reviewRow.value) return;
+  // 直接结评（完成/失败）必填原因：写入状态事件/审核意见/积分流水备注，成员端可见
+  if (reviewForm.targetType !== "reject" && !reviewForm.content.trim()) {
+    ElMessage.error("请填写结评原因");
+    return;
+  }
   reviewing.value = true;
   try {
     // 驳回：走申请驳回，保持受理中，成员可重新提交；日程状态/积分不变
@@ -354,7 +363,7 @@ async function submitReview() {
     const res = await orgApi.schedule.review(reviewRow.value.id, {
       targetType: reviewForm.targetType,
       ...(reviewForm.point != null && { point: reviewForm.point }),
-      content: reviewForm.content || undefined,
+      content: reviewForm.content,
       ...(reviewForm.targetType !== "reject" && reviewForm.timeSlotIds.length && { timeSlotIds: reviewForm.timeSlotIds }),
     });
     ElMessage.success(
@@ -720,7 +729,7 @@ onMounted(async () => {
           <div class="field-hint">选填：勾选后为每个时段各记一条状态记录（动态可见）；不选则仅整条结评</div>
         </el-form-item>
         <el-form-item label="状态说明">
-          <el-input v-model="reviewForm.content" type="textarea" :rows="2" maxlength="500" :placeholder="reviewForm.targetType === 'reject' ? '驳回原因（建议填写，成员可见）' : '备注（选填，成员可见）'" />
+          <el-input v-model="reviewForm.content" type="textarea" :rows="2" maxlength="500" :placeholder="reviewForm.targetType === 'reject' ? '驳回原因（建议填写，成员可见）' : '结评原因（必填，成员可见）'" />
         </el-form-item>
       </el-form>
       <template #footer>

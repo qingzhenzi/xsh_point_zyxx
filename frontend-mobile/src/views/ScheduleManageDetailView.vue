@@ -181,7 +181,8 @@ function toggleReviewSlotsAll() {
 async function doReview() {
   const s = detail.value;
   if (!s) return;
-  if (reviewForm.targetType === "failed" && !reviewForm.content.trim()) return showToast("标记失败需填写原因");
+  // 直接完成/标记失败必填原因（驳回走申请流程，保持可空默认「驳回」）
+  if (reviewForm.targetType !== "reject" && !reviewForm.content.trim()) return showToast("请填写结评原因");
   if (reviewForm.targetType !== "reject" && reviewForm.point != null) {
     const p = reviewForm.point;
     if (!Number.isInteger(p) || p === 0) return showToast("调整分值需为非 0 整数，或留空按模板默认分");
@@ -205,7 +206,7 @@ async function doReview() {
       const r = await orgApi.schedule.review(s.id, {
         targetType: reviewForm.targetType,
         ...(reviewForm.point != null && { point: reviewForm.point }),
-        ...(reviewForm.content.trim() && { content: reviewForm.content.trim() }),
+        content: reviewForm.content.trim(),
         ...(slotMode && { timeSlotIds: reviewForm.slotIds }),
       });
       const skippedN = r.skippedSlotNames?.length ?? 0;
@@ -695,11 +696,11 @@ async function doRestore() {
         <van-field v-if="reviewForm.targetType !== 'reject'" v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 模板默认分" />
         <van-field
           v-model="reviewForm.content"
-          label="备注"
+          label="结评原因"
           type="textarea"
           rows="2"
           autosize
-          :placeholder="reviewForm.targetType === 'failed' ? '失败原因（必填）' : reviewForm.targetType === 'reject' ? '驳回原因（必填）' : '备注（选填）'"
+          :placeholder="reviewForm.targetType === 'failed' ? '失败原因（必填）' : reviewForm.targetType === 'reject' ? '驳回原因（必填）' : '结评原因（必填，成员可见）'"
           maxlength="500"
         />
       </div>
