@@ -5,7 +5,7 @@ import "altcha"; // 注册 <altcha-widget> Web Component（与桌面端一致）
 import App from "@app/App.vue";
 import router from "@app/router";
 import { registerSW } from "@app/pwa/register";
-import { showToast } from "vant";
+import { showToast, showLoadingToast } from "vant";
 import { http, ApiError } from "@/api/http";
 import "@app/styles/global.css";
 import "vant/lib/index.css";
@@ -36,6 +36,19 @@ registerSW((reg) =>
     message: "发现新版本，点击刷新",
     duration: 0,
     closeOnClick: true,
-    onClose: () => reg.waiting?.postMessage("SKIP_WAITING"),
+    onClose: () => {
+      // 升级过渡：loading 遮罩 + 禁点，把「旧页 → 硬刷新 → 新页」的无反馈切换变成可见的更新过程
+      showLoadingToast({ message: "正在更新…", duration: 0, forbidClick: true });
+      sessionStorage.setItem("sw:updated", "1"); // 刷新后展示完成回执
+      reg.waiting?.postMessage("SKIP_WAITING");
+      // 兜底：SW 激活异常没触发 controllerchange 时 4s 后强制刷新，避免卡在遮罩上
+      setTimeout(() => location.reload(), 4000);
+    },
   })
 );
+
+// 刷新回来后的完成回执（sessionStorage 同标签页内跨 reload 保留；router.onError 的容错重载不带此标记，不弹）
+if (sessionStorage.getItem("sw:updated")) {
+  sessionStorage.removeItem("sw:updated");
+  showToast({ message: "已更新到最新版本", duration: 2000 });
+}
