@@ -25,6 +25,8 @@ const putSchema = z.object({
   slotIds: z.array(z.string()).max(50).optional(),
   /** 打卡是否必须填写原因 */
   requireNote: z.boolean().optional(),
+  /** 默认下班积分模板：下班审核「完成」时按此发放；null/空 = 清除（审核时手动选择） */
+  outTemplateId: z.string().max(50).nullable().optional(),
 });
 
 /** 组织考勤配置（登录即可读：成员端需知道是否启用/模式/班次以渲染打卡页） */
@@ -67,12 +69,24 @@ export async function PUT(req: Request) {
     const parsed = putSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, slotIds, ...rest } = parsed.data;
+    const { orgId, slotIds, outTemplateId, ...rest } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.attendance.manage");
     if (!wr.ok) return fail(wr.error, wr.status);
 
     const invalid = validateSettingInput(rest);
     if (invalid) return fail(invalid, 400);
+
+    // 默认下班积分模板：空值 = 清除；非空须为本组织启用中的积分模板
+    let outTpl: string | null | undefined;
+    if (outTemplateId !== undefined) {
+      const v = (outTemplateId || "").trim();
+      if (!v) outTpl = null;
+      else {
+        const tpl = await prisma.pointTemplate.findFirst({ where: { id: v, orgId, active: true }, select: { id: true } });
+        if (!tpl) return fail("默认下班积分模板无效", 400);
+        outTpl = v;
+      }
+    }
 
     // 时段白名单校验：必须都是本组织的时段
     let slotIdsJson: string | null | undefined;
@@ -87,8 +101,8 @@ export async function PUT(req: Request) {
 
     const setting = await prisma.attendanceSetting.upsert({
       where: { orgId },
-      create: { orgId, ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }) },
-      update: { ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }) },
+      create: { orgId, ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }), ...(outTpl !== undefined && { outTemplateId: outTpl }) },
+      update: { ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }), ...(outTpl !== undefined && { outTemplateId: outTpl }) },
     });
 
     await recordAudit({

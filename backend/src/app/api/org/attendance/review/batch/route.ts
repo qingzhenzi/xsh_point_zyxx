@@ -19,6 +19,8 @@ const batchSchema = z.object({
   point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 审核意见（逐条写入流水备注） */
   content: z.string().trim().max(500).optional(),
+  /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录）；上班不发分，下班完成才发分 */
+  target: z.enum(["in", "out"]).optional(),
 });
 
 /**
@@ -36,11 +38,13 @@ export async function POST(req: Request) {
     const parsed = batchSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, recordIds, targetType, pointTemplateId, point, content } = parsed.data;
+    const { orgId, recordIds, targetType, pointTemplateId, point, content, target } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.attendance.review");
     if (!wr.ok) return fail(wr.error, wr.status);
 
-    if (targetType === "done" && !pointTemplateId) return fail("标记完成需选择积分模板", 400);
+    // 发分规则同单条审核：上班不发分；下班完成才发分；疑问不发放（无 target 保持整条完成发分的旧语义）
+    const willIssue = target === "in" ? false : target === "out" ? targetType === "done" : targetType === "done";
+    if (targetType === "done" && willIssue && !pointTemplateId) return fail("下班审核标记完成需选择积分模板", 400);
 
     const self = await prisma.orgMember.findFirst({
       where: { orgId, userId: auth.user.id, active: true },
@@ -84,10 +88,10 @@ export async function POST(req: Request) {
           operatorMemberId: self?.id ?? null,
           operatorName: auth.user.name,
           targetType,
-          pointTemplateId,
-          point,
+          pointTemplateId: willIssue ? pointTemplateId : undefined,
+          point: willIssue ? point : undefined,
           content,
-          target: null,
+          target: target ?? null,
         });
         results.push({ recordId: id, ok: true, issuedPoint: r.issuedPoint });
         notifyAttendanceReview(rec.orgMember.userId, {

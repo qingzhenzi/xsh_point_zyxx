@@ -986,6 +986,8 @@ model AttendanceSetting {
   slotIds      String? @map("slot_ids")
   /// 打卡是否必须填写原因（默认必须；关闭后原因选填）
   requireNote  Boolean @default(true) @map("require_note")
+  /// 默认下班积分模板：下班打卡审核「完成」时按此模板发放积分（空 = 审核时手动选择）
+  outTemplateId String? @map("out_template_id")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 

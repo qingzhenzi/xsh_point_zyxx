@@ -1917,6 +1917,8 @@ export interface AttendanceSetting {
   slotIds: string | null;
   /** 打卡是否必须填写原因 */
   requireNote: boolean;
+  /** 默认下班积分模板：下班审核「完成」时按此发放（null = 审核时手动选择） */
+  outTemplateId: string | null;
 }
 
 /** 考勤时段（时段模式可选项；来自组织 TimeSlot） */
@@ -1997,6 +1999,8 @@ export interface AttendanceSettingInput {
   retroDays?: number;
   slotIds?: string[];
   requireNote?: boolean;
+  /** 默认下班积分模板（null/空 = 清除） */
+  outTemplateId?: string | null;
 }
 
 export const attendanceApi = {
@@ -2085,6 +2089,8 @@ export const attendanceApi = {
       members: { id: string; name: string; userId: string | null; description: string | null }[];
       slots: AttendanceSlot[];
       pointTemplates: { id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[];
+      /** 每条记录的最新打卡备注（key = recordId；in = 上班原因 / out = 下班原因） */
+      notes?: Record<string, { in?: string; out?: string }>;
     }>({ method: "GET", url: "/org/attendance/records", params: { orgId, ...params } }),
   /** 批量代打卡（需成员级 member.attendance.proxy）：逐人独立落库，返回逐人结果 */
   clockBatch: (data: {
@@ -2124,6 +2130,8 @@ export const attendanceApi = {
     pointTemplateId?: string;
     point?: number;
     content?: string;
+    /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录） */
+    target?: "in" | "out";
   }) =>
     request<{ results: { recordId: string; ok: boolean; error?: string; issuedPoint?: number | null }[]; okCount: number; failCount: number }>({
       method: "POST",

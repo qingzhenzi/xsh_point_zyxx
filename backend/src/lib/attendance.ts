@@ -366,8 +366,16 @@ export async function reviewAttendance(args: {
   if (record.active === false) throw new BizError("记录已归档，无法审核", 400);
   if (!record.clockInAt) throw new BizError("该记录未打上班卡，无法审核", 400);
 
-  if (args.targetType === "done" && !args.pointTemplateId) {
-    throw new BizError("标记完成需选择积分模板", 400);
+  // 发分规则：积分只在下班打卡审核「完成」时发放（无 target 的旧路径/桌面端保持整条完成发分）；
+  // 上班打卡审核仅标记状态不产生积分流水；疑问一律不发放（复审会归档旧流水）
+  const willIssue =
+    args.target === "in" ? false : args.target === "out" ? args.targetType === "done" : args.targetType === "done";
+  if (args.targetType === "done" && willIssue && !args.pointTemplateId) {
+    throw new BizError("下班审核标记完成需选择积分模板", 400);
+  }
+  if (!willIssue) {
+    args.pointTemplateId = undefined;
+    args.point = undefined;
   }
 
   const slotLabel = record.slotName ? `（时段：${record.slotName}）` : "";
@@ -405,7 +413,7 @@ export async function reviewAttendance(args: {
       issuedPoint = issued.point;
       pointLogId = issued.logId;
     }
-    const targetLabel = args.target ? `【针对${args.target === "in" ? "上班" : "下班"}打卡】` : "";
+    const targetLabel = args.target ? `【${args.target === "in" ? "上班" : "下班"}打卡】` : "";
     const event = await tx.attendanceEvent.create({
       data: {
         orgId: record.orgId,

@@ -569,8 +569,8 @@ const reviewRecord = ref<AttendanceRecord | null>(null);
 const reviewBatchIds = ref<string[] | null>(null);
 const reviewBatchCount = computed(() => reviewBatchIds.value?.length ?? 0);
 const reviewTargetType = ref<"done" | "questioned">("done");
-/** 审核针对的打卡：in 上班 / out 下班 */
-const reviewTarget = ref<"in" | "out">("in");
+/** 审核针对的打卡：in 上班 / out 下班；默认下班（发分场景） */
+const reviewTarget = ref<"in" | "out">("out");
 const reviewTemplateId = ref("");
 const reviewPoint = ref<number>();
 const reviewContent = ref("");
@@ -593,6 +593,19 @@ const allowOverride = computed(() => {
   return !!t && (t.minPoint != null || t.maxPoint != null);
 });
 const tplPickerIndex = computed(() => Math.max(0, tplColumns.value.findIndex((c) => c.value === reviewTemplateId.value)));
+/** 发分规则：积分只在下班打卡审核「完成」时发放——上班审核仅标记状态；疑问不发放。
+ *  批量审核为整条记录（无 target），保持完成发分语义 */
+const reviewWillIssue = computed(() => {
+  if (reviewBatchIds.value) return reviewTargetType.value === "done";
+  if (reviewTarget.value === "in") return false;
+  if (reviewTargetType.value === "questioned") return false;
+  return true;
+});
+/** 审核针对打卡的标签（颜色区分：上班蓝 / 下班绿） */
+const REVIEW_TARGET_TAG: Record<string, { type: "primary" | "success"; text: string }> = {
+  in: { type: "primary", text: "上班打卡" },
+  out: { type: "success", text: "下班打卡" },
+};
 
 async function ensureTemplates() {
   if (templates.value.length || !ctx.orgId) return;
@@ -609,16 +622,15 @@ async function openReview(r: AttendanceRecord) {
   reviewRecord.value = r;
   reviewBatchIds.value = null;
   reviewTargetType.value = "done";
-  reviewTarget.value = "in";
+  reviewTarget.value = "out";
   reviewContent.value = "";
   reviewPoint.value = undefined;
-  reviewTemplateId.value = "";
   showReview.value = true;
   await ensureTemplates();
-  if (templates.value.length) {
-    reviewTemplateId.value = templates.value[0].id;
-    reviewPoint.value = undefined;
-  }
+  // 模板默认取配置的「默认下班积分模板」；未配置则留空由审核人选择
+  const defTpl = templates.value.find((t) => t.id === setting.value?.outTemplateId);
+  reviewTemplateId.value = defTpl ? defTpl.id : "";
+  reviewPoint.value = undefined;
 }
 /** 批量审核（全员记录批量模式）：同一结论/模板应用到所有勾选的待审核记录 */
 async function openReviewBatch() {
@@ -647,15 +659,19 @@ async function submitReview() {
   const batch = reviewBatchIds.value;
   const r = reviewRecord.value;
   if ((!batch && !r?.id) || !ctx.orgId || reviewSaving.value) return;
-  if (reviewTargetType.value === "done" && !reviewTemplateId.value) return showToast("标记完成需选择积分模板");
+  if (reviewWillIssue.value && !reviewTemplateId.value)
+    return showToast(batch ? "标记完成需选择积分模板" : "下班审核标记完成需选择积分模板");
   const t = currentTemplate.value;
-  const pointText = reviewTemplateId.value ? `（${t?.name ?? ""}${reviewPoint.value != null ? ` ${reviewPoint.value}分` : ""}）` : "（不发分）";
+  const scopeText = batch ? "" : ` · ${REVIEW_TARGET_TAG[reviewTarget.value]?.text ?? ""}`;
+  const pointText = reviewWillIssue.value
+    ? `（${t?.name ?? ""}${reviewPoint.value != null ? ` ${reviewPoint.value}分` : ""}）`
+    : "（不发分）";
   try {
     await showConfirmDialog({
       title: batch ? `确认批量审核（${batch!.length} 条）` : "确认审核",
       message: batch
         ? `将按同一结论批量审核 ${batch!.length} 条记录\n标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}\n单条失败不影响其余`
-        : `标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}\n${t && allowOverride.value && reviewPoint.value == null ? "分值按模板默认" : ""}`,
+        : `标记「${REVIEW_TEXT[reviewTargetType.value]}」${scopeText}${pointText}${reviewWillIssue.value ? "\n发放积分并写入流水" : "\n不产生积分流水"}`,
     });
   } catch {
     return;
@@ -667,8 +683,8 @@ async function submitReview() {
         orgId: ctx.orgId,
         recordIds: batch,
         targetType: reviewTargetType.value,
-        ...(reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
-        ...(reviewPoint.value != null && { point: reviewPoint.value }),
+        ...(reviewWillIssue.value && reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
+        ...(reviewWillIssue.value && reviewPoint.value != null && { point: reviewPoint.value }),
         ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
       });
       showToast({
@@ -681,8 +697,8 @@ async function submitReview() {
         recordId: r!.id!,
         targetType: reviewTargetType.value,
         target: reviewTarget.value,
-        ...(reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
-        ...(reviewPoint.value != null && { point: reviewPoint.value }),
+        ...(reviewWillIssue.value && reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
+        ...(reviewWillIssue.value && reviewPoint.value != null && { point: reviewPoint.value }),
         ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
       });
       showToast({ type: "success", message: "审核已提交" });
@@ -773,8 +789,19 @@ const cfgForm = ref({
   retroDays: 1,
   slotIds: [] as string[],
   requireNote: true,
+  outTemplateId: "",
 });
 const cfgSaving = ref(false);
+/** 配置默认下班模板的弹层 */
+const showCfgTplPicker = ref(false);
+const cfgTplColumns = computed(() => [
+  { text: "不设置（审核时手动选择）", value: "" },
+  ...tplColumns.value,
+]);
+const cfgTplText = computed(() => {
+  const t = templates.value.find((x) => x.id === cfgForm.value.outTemplateId);
+  return t ? `${t.name}（${t.point}分）` : "未设置";
+});
 const DAY_CHIPS = [
   { v: 1, t: "一" }, { v: 2, t: "二" }, { v: 3, t: "三" }, { v: 4, t: "四" },
   { v: 5, t: "五" }, { v: 6, t: "六" }, { v: 0, t: "日" },
@@ -802,9 +829,11 @@ async function openCfg() {
     retroDays: s?.retroDays ?? 1,
     slotIds: s?.slotIds ? (JSON.parse(s.slotIds) as string[]) : [],
     requireNote: s?.requireNote ?? true,
+    outTemplateId: s?.outTemplateId ?? "",
   };
   showCfg.value = true;
   await ensureCfgSlots();
+  await ensureTemplates();
 }
 function toggleSlot(id: string) {
   const i = cfgForm.value.slotIds.indexOf(id);
@@ -831,6 +860,7 @@ async function saveCfg() {
       retroDays: cfgForm.value.retroDays,
       slotIds: cfgForm.value.slotIds,
       requireNote: cfgForm.value.requireNote,
+      outTemplateId: cfgForm.value.outTemplateId || null,
     });
     setting.value = s;
     ctx.attendSetting = s;
@@ -931,6 +961,7 @@ async function loadAllRecords() {
       ...(allMemberIds.value.length ? { orgMemberIds: allMemberIds.value.join(",") } : {}),
     });
     allRecords.value = data.records;
+    allNotes.value = data.notes ?? {};
     if (data.members?.length) allMemberList.value = data.members;
     // 选中集随列表重置，避免残留失效 id
     allSel.value = [];
@@ -946,6 +977,17 @@ async function loadAllRecords() {
 }
 /** 记录映射为 DayGroups 项（业务日=打卡日） */
 const allLogs = computed(() => allRecords.value.map((r) => ({ ...r, createdAt: `${r.date}T00:00:00` })));
+/** 每条记录的最新打卡备注（key = recordId） */
+const allNotes = ref<Record<string, { in?: string; out?: string }>>({});
+/** 卡片展示的打卡备注：优先上班原因，否则下班原因 */
+function noteOf(r: AttendanceRecord): string {
+  const n = r.id ? allNotes.value[r.id] : undefined;
+  return n?.in || n?.out || "";
+}
+/** 备注按长度分档自适应字号/行数，绝不超出卡片 */
+function noteClass(s: string): string {
+  return s.length <= 24 ? "n1" : s.length <= 60 ? "n2" : "n3";
+}
 
 /* ---------- 全员记录批量操作（批量审核/归档/恢复，交互对齐积分流水批量） ---------- */
 const allBatch = ref(false);
@@ -1369,22 +1411,22 @@ watch(
           <van-cell v-if="!reviewBatchCount" title="针对哪次打卡">
             <template #label>
               <van-radio-group v-model="reviewTarget" direction="horizontal">
-                <van-radio name="in">上班打卡</van-radio>
                 <van-radio name="out">下班打卡</van-radio>
+                <van-radio name="in">上班打卡</van-radio>
               </van-radio-group>
+              <div class="rv-target-hint">下班打卡审核「完成」时发放积分；上班打卡仅标记状态</div>
             </template>
           </van-cell>
-          <van-cell
-            is-link
-            :title="reviewTargetType === 'done' ? '积分模板（必选）' : '积分模板（可选）'"
-            :value="currentTemplate ? `${currentTemplate.name}（${currentTemplate.point}分）` : (reviewTargetType === 'done' ? '请选择' : '不发分')"
-            @click="templates.length && (showTplPicker = true)"
-          />
-          <van-cell v-if="currentTemplate && allowOverride" center title="调整分值">
+          <van-cell v-if="reviewWillIssue" is-link title="积分模板（必选）" :value="currentTemplate ? `${currentTemplate.name}（${currentTemplate.point}分）` : '请选择'" @click="templates.length && (showTplPicker = true)" />
+          <van-cell v-else title="积分">
+            <template #label>{{ reviewBatchCount ? "标记疑问的记录不发放积分" : reviewTarget === "in" ? "上班打卡审核仅标记状态，不产生积分流水" : "标记疑问不发放积分" }}</template>
+            <span class="rv-nopoint">不发分</span>
+          </van-cell>
+          <van-cell v-if="reviewWillIssue && currentTemplate && allowOverride" center title="调整分值">
             <template #label>范围 {{ currentTemplate.minPoint ?? "-∞" }} ~ {{ currentTemplate.maxPoint ?? "+∞" }}；留空按模板默认 {{ currentTemplate.point }} 分</template>
             <van-stepper v-model="reviewPoint" :min="currentTemplate.minPoint ?? -999" :max="currentTemplate.maxPoint ?? 999" :default-value="currentTemplate.point ?? undefined" />
           </van-cell>
-          <van-cell v-else-if="currentTemplate" center title="分值">
+          <van-cell v-else-if="reviewWillIssue && currentTemplate" center title="分值">
             <template #label>固定分模板，分值不可调整</template>
             <span>{{ currentTemplate.point }} 分</span>
           </van-cell>
@@ -1399,6 +1441,16 @@ watch(
       <van-picker :columns="tplColumns" :default-index="tplPickerIndex" @confirm="onTplConfirm" @cancel="showTplPicker = false" />
     </van-popup>
 
+    <!-- 配置：默认下班模板选择器 -->
+    <van-popup :show="showCfgTplPicker" position="bottom" round>
+      <van-picker
+        :columns="cfgTplColumns"
+        :default-index="Math.max(0, cfgTplColumns.findIndex((c) => c.value === cfgForm.outTemplateId))"
+        @confirm="({ selectedOptions }: { selectedOptions: { value: string | number }[] }) => { cfgForm.outTemplateId = String(selectedOptions[0]?.value ?? ''); showCfgTplPicker = false; }"
+        @cancel="showCfgTplPicker = false"
+      />
+    </van-popup>
+
     <!-- 事件流弹窗 -->
     <van-popup :show="showEvents" position="bottom" round :style="{ height: '72vh' }" @update:show="(v: boolean) => !v && (showEvents = false)">
       <div class="popup-title">考勤流水</div>
@@ -1411,7 +1463,9 @@ watch(
           <van-tag v-if="eventsRecord.reviewStatus" :type="(REVIEW_TAG[eventsRecord.reviewStatus] as 'success')" plain>
             {{ REVIEW_TEXT[eventsRecord.reviewStatus] }}
           </van-tag>
-          <van-tag v-if="eventsRecord.reviewTarget" type="warning" plain>针对{{ eventsRecord.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
+          <van-tag v-if="eventsRecord.reviewTarget" :type="(REVIEW_TARGET_TAG[eventsRecord.reviewTarget]?.type ?? 'warning') as 'primary'" plain>
+            {{ REVIEW_TARGET_TAG[eventsRecord.reviewTarget]?.text ?? "整条记录" }}
+          </van-tag>
         </div>
         <div v-if="eventsLoading" class="no-records">加载中…</div>
         <div v-else-if="!events.length" class="no-records">暂无事件</div>
@@ -1504,6 +1558,9 @@ watch(
             <template #label>关闭后成员打卡可不填原因</template>
             <template #right-icon><van-switch v-model="cfgForm.requireNote" size="22" /></template>
           </van-cell>
+          <van-cell is-link title="默认下班积分模板" :value="cfgTplText" @click="showCfgTplPicker = true">
+            <template #label>下班打卡审核「完成」时按此模板发放积分；上班打卡审核不发分</template>
+          </van-cell>
         </van-cell-group>
         <div style="height: 16px" />
         <van-button round block type="primary" :loading="cfgSaving" @click="saveCfg">保存配置</van-button>
@@ -1546,17 +1603,17 @@ watch(
                     <span v-if="log.slotName" class="rec-slot">{{ log.slotName }}</span>
                   </div>
                   <div class="rec-times">
-                    <span :class="{ dim: !log.clockInAt }">{{ hm(log.clockInAt) }}</span>
-                    <span class="rec-sep">~</span>
-                    <span :class="{ dim: !log.clockOutAt }">{{ hm(log.clockOutAt) }}</span>
+                    <span class="clock-chip" :class="{ on: !!log.clockInAt }"><i>上</i>{{ hm(log.clockInAt) }}</span>
+                    <span class="clock-chip" :class="{ on: !!log.clockOutAt }"><i>下</i>{{ hm(log.clockOutAt) }}</span>
                   </div>
+                  <div v-if="noteOf(log as AttendanceRecord)" class="rec-note" :class="noteClass(noteOf(log as AttendanceRecord))">{{ noteOf(log as AttendanceRecord) }}</div>
                   <div v-if="log.archiveReason" class="rec-arch-reason">归档原因：{{ log.archiveReason }}</div>
                 </div>
                 <div class="rec-right" @click.stop>
                   <van-tag :type="(STATUS_TAG[log.status] as 'success')" plain>{{ STATUS_TEXT[log.status] }}</van-tag>
                   <van-tag v-if="log.reviewStatus" :type="(REVIEW_TAG[log.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[log.reviewStatus] }}</van-tag>
                   <van-tag v-if="log.active === false" type="default" plain>已归档</van-tag>
-                  <van-tag v-else-if="log.reviewTarget" type="warning" plain>针对{{ log.reviewTarget === 'in' ? '上班' : '下班' }}</van-tag>
+                  <van-tag v-else-if="log.reviewTarget" :type="(REVIEW_TARGET_TAG[log.reviewTarget]?.type ?? 'warning') as 'primary'" plain>{{ REVIEW_TARGET_TAG[log.reviewTarget]?.text ?? "整条记录" }}</van-tag>
                   <span v-if="canReview && log.active !== false && log.reviewStatus === 'pending'" class="rec-review" @click="openReview(log as AttendanceRecord)">审核</span>
                   <span v-if="canReview && log.active !== false && log.reviewStatus && log.reviewStatus !== 'pending'" class="rec-arch" @click="openArchive([log.id as string], false)">归档</span>
                   <span v-if="canReview && log.active === false" class="rec-arch" @click="openArchive([log.id as string], true)">恢复</span>
@@ -1669,6 +1726,16 @@ watch(
 .rec-times { font-variant-numeric: tabular-nums; font-size: 14px; display: flex; gap: 6px; margin-top: 2px; }
 .rec-times .dim { opacity: 0.4; }
 .rec-sep { opacity: 0.4; }
+/* 全员卡片：上/下班打卡状态 chip（未打灰色、已打有色） */
+.clock-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; height: 20px; border-radius: 999px; background: #f2f3f5; color: #c8c9cc; font-size: 12px; font-variant-numeric: tabular-nums; }
+.clock-chip i { font-style: normal; font-size: 10px; transform: scale(0.9); opacity: 0.85; }
+.clock-chip.on { color: #1989fa; background: #e8f1ff; }
+.clock-chip.on + .clock-chip.on { color: #0a8f4d; background: #e5f6ec; }
+/* 打卡备注：按长度分档自适应字号/行数，clamp 截断不超出卡片 */
+.rec-note { color: #646566; margin-top: 3px; line-height: 1.4; word-break: break-all; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
+.rec-note.n1 { font-size: 12px; -webkit-line-clamp: 1; }
+.rec-note.n2 { font-size: 11.5px; -webkit-line-clamp: 2; }
+.rec-note.n3 { font-size: 11px; color: #969799; -webkit-line-clamp: 3; }
 .rec-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .rec-proxy { font-size: 11px; color: #1989fa; }
 .rec-review { font-size: 12px; color: #ee0a24; font-weight: 600; padding: 2px 6px; }
@@ -1719,6 +1786,9 @@ watch(
 .batch-btns .van-button { padding: 0 14px; height: 32px; }
 .rec-row.archived { opacity: 0.62; }
 .rec-arch-reason { font-size: 11px; color: #969799; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60vw; }
+/* 审核弹窗：不发分提示 + 打卡针对说明 */
+.rv-nopoint { font-size: 12px; color: #969799; }
+.rv-target-hint { margin-top: 6px; font-size: 11px; color: #969799; }
 .rec-arch { font-size: 12px; color: #ee0a24; }
 
 /* 事件流：归档/恢复留痕颜色 */

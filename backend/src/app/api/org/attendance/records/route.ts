@@ -69,7 +69,24 @@ export async function GET(req: Request) {
       orderBy: { name: "asc" },
     });
 
-    return ok({ setting, start, end, records, members, slots, pointTemplates });
+    // 每条记录的最新打卡备注（全员卡片展示；备注存在事件流里，这里一次查询汇总）
+    const recIds = records.map((r) => r.id).filter(Boolean);
+    const noteMap: Record<string, { in?: string; out?: string }> = {};
+    if (recIds.length) {
+      const evNotes = await prisma.attendanceEvent.findMany({
+        where: { orgId, recordId: { in: recIds }, type: { in: ["clock_in", "clock_out"] } },
+        orderBy: { createdAt: "desc" },
+        select: { recordId: true, type: true, content: true },
+      });
+      for (const ev of evNotes) {
+        if (!ev.recordId || !ev.content?.trim()) continue;
+        const slot = (noteMap[ev.recordId] ??= {});
+        const key = ev.type === "clock_in" ? "in" : "out";
+        if (!slot[key]) slot[key] = ev.content.trim();
+      }
+    }
+
+    return ok({ setting, start, end, records, members, slots, pointTemplates, notes: noteMap });
   } catch (e) {
     return handleError(e, "org/attendance/records");
   }
