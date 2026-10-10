@@ -204,7 +204,7 @@ export async function clockAttendance(args: {
   timeSlotId?: string;
   /** 打卡原因（requireNote 时必填，由调用方校验） */
   note?: string | null;
-}): Promise<{ record: { id: string; date: string; slotKey: string; status: string }; eventId: string }> {
+}): Promise<{ record: { id: string; date: string; slotKey: string; status: string }; eventId: string; round: number }> {
   const { setting, tz } = await getAttendanceContext(args.orgId);
   if (!setting || !setting.enabled) throw new BizError("该组织未启用上班打卡", 400);
   const today = localDateAndMinute(new Date(), tz).date;
@@ -248,24 +248,42 @@ export async function clockAttendance(args: {
 
   const now = new Date();
 
-  // 打卡状态校验：已打过的卡不允许重复提交（此前 upsert 会静默覆盖打卡时间）
-  const existing = await prisma.attendanceRecord.findUnique({
-    where: { orgMemberId_date_slotKey: { orgMemberId: args.orgMemberId, date, slotKey } },
-    select: { clockInAt: true, clockOutAt: true },
+  // 打卡状态校验：同成员同日同时段允许多轮打卡（每轮一条记录）；
+  // 同一时刻只能有一个未闭合轮次：上一轮未打下班前不允许再打上班
+  const dayRecords = await prisma.attendanceRecord.findMany({
+    where: { orgMemberId: args.orgMemberId, date, slotKey, active: true },
+    select: { id: true, clockInAt: true, clockOutAt: true, createdAt: true },
+    orderBy: { createdAt: "asc" },
   });
-  if (args.action === "in" && existing?.clockInAt) {
-    throw new BizError("已打过上班卡，请勿重复打卡", 400);
+  const openRound = dayRecords.find((r) => r.clockInAt && !r.clockOutAt);
+  const closedRounds = dayRecords.filter((r) => r.clockInAt && r.clockOutAt);
+  if (args.action === "in" && openRound) {
+    throw new BizError("已打过上班卡，请先打下班卡", 400);
+  }
+  if (args.action === "in" && closedRounds.length > 0) {
+    // 第 N 轮（N≥2）上班：备注必填且不得与此前轮次的打卡原因重复，便于审核区分
+    const note = args.note?.trim();
+    if (!note) throw new BizError("再次打卡需填写备注说明额外打卡原因", 400);
+    const prevNotes = await prisma.attendanceEvent.findMany({
+      where: { recordId: { in: closedRounds.map((r) => r.id) }, type: "clock_in" },
+      select: { content: true },
+    });
+    if (prevNotes.some((e) => (e.content ?? "").trim() === note)) {
+      throw new BizError("打卡原因与此前打卡重复，请填写不同的备注说明情况", 400);
+    }
   }
   if (args.action === "out") {
-    if (existing?.clockOutAt) throw new BizError("已打过下班卡，请勿重复打卡", 400);
-    if (!existing?.clockInAt) {
-      // 未打上班时禁止打下班；跨零点下班例外（昨日有上班未下班的未闭合记录则放行，打卡时刻归属当日）
+    if (openRound?.clockOutAt) throw new BizError("已打过下班卡，请勿重复打卡", 400);
+    // 打下班目标 = 最新未闭合轮次（多轮时打最新一轮的下班）
+    if (!openRound) {
+      // 当日无未闭合轮次；跨零点下班例外（昨日有上班未下班的未闭合记录则放行，打卡时刻归属当日）
       const open = await prisma.attendanceRecord.findFirst({
         where: {
           orgMemberId: args.orgMemberId,
           date: { lt: date },
           clockInAt: { not: null },
           clockOutAt: null,
+          active: true,
         },
         select: { id: true },
         orderBy: { date: "desc" },
@@ -274,26 +292,39 @@ export async function clockAttendance(args: {
     }
   }
 
-  // upsert 落库打卡时刻（唯一键防并发重复），随后按最终上下班时间重算状态
-  const record = await prisma.attendanceRecord.upsert({
-    where: { orgMemberId_date_slotKey: { orgMemberId: args.orgMemberId, date, slotKey } },
-    create: {
-      orgId: args.orgId,
-      orgMemberId: args.orgMemberId,
-      date,
-      slotKey,
-      ...(timeSlotId && { timeSlotId, slotName }),
-      ...(args.action === "in"
-        ? { clockInAt: now, clockInByMemberId: args.byMemberId }
-        : { clockOutAt: now, clockOutByMemberId: args.byMemberId }),
-      status: "normal",
-    },
-    update:
-      args.action === "in"
-        ? { clockInAt: now, clockInByMemberId: args.byMemberId }
-        : { clockOutAt: now, clockOutByMemberId: args.byMemberId },
-    select: { id: true, date: true, slotKey: true, clockInAt: true, clockOutAt: true, createdAt: true },
-  });
+  // 第 N≥2 轮上班建新记录；首轮上班建新记录（前面校验已排除开放轮，无重复风险）；
+  // 下班始终落在开放轮上（当日最新未闭合轮次，否则跨零点昨日开放轮）
+  const record =
+    args.action === "in" ?
+      await prisma.attendanceRecord.create({
+        data: {
+          orgId: args.orgId,
+          orgMemberId: args.orgMemberId,
+          date,
+          slotKey,
+          ...(timeSlotId && { timeSlotId, slotName }),
+          clockInAt: now,
+          clockInByMemberId: args.byMemberId,
+          status: "normal",
+        },
+        select: { id: true, date: true, slotKey: true, clockInAt: true, clockOutAt: true, createdAt: true },
+      })
+    : await (async () => {
+        const target =
+          (openRound && { id: openRound.id }) ??
+          (await prisma.attendanceRecord.findFirst({
+            // 跨零点：昨日的开放轮（clockOutAt null）——打卡时刻归属昨日记录
+            where: { orgMemberId: args.orgMemberId, date: { lt: date }, clockInAt: { not: null }, clockOutAt: null, active: true },
+            select: { id: true },
+            orderBy: { date: "desc" },
+          }));
+        if (!target) throw new BizError("请先打上班卡", 400);
+        return prisma.attendanceRecord.update({
+          where: { id: target.id },
+          data: { clockOutAt: now, clockOutByMemberId: args.byMemberId },
+          select: { id: true, date: true, slotKey: true, clockInAt: true, clockOutAt: true, createdAt: true },
+        });
+      })();
 
   // 下班先于上班：数据矛盾，拒绝（含补登场景）
   if (record.clockInAt && record.clockOutAt && record.clockOutAt < record.clockInAt) {
@@ -322,6 +353,7 @@ export async function clockAttendance(args: {
     }
   }
   // 打卡动作推翻既有审核结论的场景（如审核后补打下班卡）：重置回待审核，需重新审核
+  const round = closedRounds.length + 1; // 第几轮（上班=新建轮次序号；下班=当前闭合轮次序号）
   const final = await prisma.$transaction(async (tx) => {
     const updated = await tx.attendanceRecord.update({
       where: { id: record.id },
@@ -341,7 +373,7 @@ export async function clockAttendance(args: {
       },
       select: { id: true },
     });
-    return { record: updated, eventId: event.id };
+    return { record: updated, eventId: event.id, round };
   });
   return final;
 }

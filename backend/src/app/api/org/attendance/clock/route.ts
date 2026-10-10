@@ -119,7 +119,7 @@ export async function POST(req: Request) {
     }
 
     // 打卡 + 事件流落库
-    const { record, eventId } = await clockAttendance({
+    const { record, eventId, round } = await clockAttendance({
       orgId,
       orgMemberId: finalTargetId,
       byMemberId: self.id,
@@ -208,7 +208,7 @@ export async function POST(req: Request) {
       retro: record.date < todayStr,
     }).catch(() => {});
 
-    return ok({ ...record, proxy: isProxy, targetName: target?.name ?? null });
+    return ok({ ...record, round, proxy: isProxy, targetName: target?.name ?? null });
   } catch (e) {
     return handleError(e, "org/attendance/clock");
   }

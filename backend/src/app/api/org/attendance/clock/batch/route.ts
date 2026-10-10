@@ -78,7 +78,7 @@ export async function POST(req: Request) {
       ? (await prisma.timeSlot.findFirst({ where: { id: timeSlotId, orgId }, select: { name: true } }))?.name ?? null
       : null;
 
-    const results: { memberId: string; name: string; ok: boolean; status?: string; error?: string }[] = [];
+    const results: { memberId: string; name: string; ok: boolean; status?: string; error?: string; round?: number }[] = [];
     let eventId0: string | null = null;
     for (const id of [...new Set(memberIds)]) {
       const name = memberMap.get(id);
@@ -87,7 +87,7 @@ export async function POST(req: Request) {
         continue;
       }
       try {
-        const { record, eventId } = await clockAttendance({
+        const { record, eventId, round } = await clockAttendance({
           orgId,
           manageOverride: mgrOk,
           orgMemberId: id,
@@ -101,7 +101,7 @@ export async function POST(req: Request) {
           note: noteTrim || null,
         });
         eventId0 = eventId;
-        results.push({ memberId: id, name, ok: true, status: record.status });
+        results.push({ memberId: id, name, ok: true, status: record.status, round });
         // 逐人通知审核人（队列异步，失败不阻断批量）
         notifyAttendanceClock(orgId, {
           memberName: name,

@@ -2023,7 +2023,7 @@ export const attendanceApi = {
     code?: string;
     attachmentIds?: string[];
   }) =>
-    request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
+    request<AttendanceRecord & { round: number; proxy: boolean; targetName: string | null }>({
       method: "POST",
       url: "/org/attendance/clock",
       data,
@@ -2039,7 +2039,7 @@ export const attendanceApi = {
     code?: string;
     attachmentIds?: string[];
   }) =>
-    request<AttendanceRecord & { proxy: boolean; targetName: string | null }>({
+    request<AttendanceRecord & { round: number; proxy: boolean; targetName: string | null }>({
       method: "POST",
       url: "/org/attendance/clock",
       data,

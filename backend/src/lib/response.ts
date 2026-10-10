@@ -1,47 +1,37 @@
-import { createHash } from "node:crypto";
 import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { noteRequest } from "@/lib/metrics";
 
 /**
- * 统一成功响应（带 ETag 条件请求支持）
- * 响应为 no-store：浏览器不缓存、不自动附带 If-None-Match，304 分支仅对显式发送条件头的客户端生效
- * （如老版本移动端 SW 过渡期）；写入类请求不会带该头，不受影响
+ * 统一成功响应（不做 HTTP 协商缓存）
+ * 响应恒为 200 全量 + no-store：浏览器/CDN 无 ETag 可协商，不会出现 304；
+ * 新鲜度完全由移动端 SW 的 network-first + 60s 保鲜回退管理。
+ *
+ * 历史：曾用 ETag 支持 304（body sha1），但部署在 CDN 后，CDN 会拿缓存副本直接回 304 给 SW，
+ * Chromium 在 SW 内 fetch 收到 304 不会合并 HTTP 缓存体，透传空响应让页面拿到空数据
+ * （考勤页误显示「未启用打卡」/打卡列表空白，打卡页最严重）。客户端条件头（旧 SW/旧 CDN 缓存）
+ * 在无 ETag 响应下自然失效：服务端永远 200 全量，旧客户端不升级也能自愈。
  */
-export async function ok<T>(data: T, status = 200) {
+export function ok<T>(data: T, status = 200) {
   noteRequest(status);
   const body = JSON.stringify({ ok: true, data });
-  const res = new NextResponse(body, {
+  return new NextResponse(body, {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      // 跨域部署时允许前端读取 ETag（同源无影响）
-      "access-control-expose-headers": "etag",
-      // 不缓存（no-store）：API 响应不做浏览器缓存与 ETag/304 协商 ——
-      // 移动端 Service Worker 内 fetch 收到 304 不会合并 HTTP 缓存体，透传空响应会让页面拿到空数据
-      // （曾致考勤页误显示「未启用打卡」）；同时覆盖了早期“无缓存头时浏览器启发式缓存旧响应体”的问题。
-      // API JSON 均很小，全量拉取无碍；304 分支仅对仍携带 If-None-Match 的旧客户端/旧 SW 生效
+      // 不缓存（no-store）：浏览器与 CDN 都不做存储/304 协商，杜绝 SW 内 304 空体问题
       "cache-control": "no-store",
     },
   });
-  try {
-    const etag = `W/"${createHash("sha1").update(body).digest("base64url").slice(0, 20)}"`;
-    const inm = (await headers()).get("if-none-match");
-    if (inm && inm === etag) {
-      noteRequest(304);
-      return new NextResponse(null, { status: 304, headers: { etag, "cache-control": "no-store" } });
-    }
-    res.headers.set("etag", etag);
-  } catch {
-    /* 非请求上下文调用（预热/脚本）：跳过条件请求支持 */
-  }
-  return res;
 }
 
-/** 统一失败响应 */
+/** 统一失败响应（同样 no-store：错误响应绝不能被浏览器/CDN/SW 缓存，否则权限恢复后仍持续报错） */
 export function fail(message: string, status = 400, extra?: Record<string, unknown>) {
   noteRequest(status);
-  return NextResponse.json({ ok: false, error: message, ...extra }, { status });
+  return NextResponse.json(
+    { ok: false, error: message, ...extra },
+    { status, headers: { "cache-control": "no-store" } },
+  );
 }
 
 /** 捕获异常并返回 500；生产环境隐藏内部错误细节，避免泄漏 Prisma/堆栈信息 */

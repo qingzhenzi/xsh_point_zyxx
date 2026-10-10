@@ -1050,7 +1050,9 @@ model AttendanceRecord {
   pointLog   PointLog?  @relation(fields: [pointLogId], references: [id], onDelete: SetNull)
   events     AttendanceEvent[]
 
-  @@unique([orgMemberId, date, slotKey])
+  // 同成员同日同时段允许多轮打卡（如中途外出后返岗再上班）：每轮一条记录，
+  // 第二次及以上上班须填写与此前轮次不同的备注（clockAttendance 校验）
+  @@index([orgMemberId, date, slotKey])
   @@index([orgId, date])
   @@index([orgMemberId, date])
   @@index([orgId, reviewStatus])

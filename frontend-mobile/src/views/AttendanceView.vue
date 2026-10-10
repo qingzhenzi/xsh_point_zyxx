@@ -155,10 +155,17 @@ const targetRecord = computed<AttendanceRecord | null>(() => {
   if (!clockTarget.value) return isSlotMode.value ? (clockSlot.value ? slotToday(clockSlot.value.id) : null) : todayFixed.value;
   return targetState.value;
 });
-/** 动作锁定：已打过的卡禁选（杜绝「上了班还能选上班提交」） */
-const inDisabled = computed(() => !!targetRecord.value?.clockInAt);
+/** 动作锁定：上一轮未打下班前禁选上班（闭合轮允许再次上班=新一轮，需不同备注） */
+const inDisabled = computed(() => !!targetRecord.value?.clockInAt && !targetRecord.value?.clockOutAt);
 const outDisabled = computed(() => !targetRecord.value?.clockInAt || !!targetRecord.value?.clockOutAt);
 const bothClocked = computed(() => !!targetRecord.value?.clockInAt && !!targetRecord.value?.clockOutAt);
+/** 打卡目标今日已有轮数（本人=本地今日记录；代打卡=拉取时统计） */
+const targetRoundCount = ref(0);
+const targetRounds = computed(() => {
+  if (clockTarget.value) return targetRoundCount.value;
+  const key = isSlotMode.value ? clockSlot.value?.id || "-" : "-";
+  return todayRecords.value.filter((r) => r.slotKey === key).length;
+});
 // 禁用态变化时自动切到仍可用的动作（如打完上班后弹窗内自动切为下班）
 watch([inDisabled, outDisabled], () => {
   if (clockAction.value === "in" && inDisabled.value && !outDisabled.value) clockAction.value = "out";
@@ -174,7 +181,9 @@ async function loadTargetState() {
   try {
     const d = await attendanceApi.records(ctx.orgId, { date: clockDate.value, orgMemberIds: clockTarget.value.id });
     const key = isSlotMode.value ? clockSlot.value?.id || "-" : "-";
-    targetState.value = d.records.find((r) => r.orgMemberId === clockTarget.value!.id && r.slotKey === key) ?? null;
+    const mine = d.records.filter((r) => r.orgMemberId === clockTarget.value!.id && r.slotKey === key);
+    targetRoundCount.value = mine.length;
+    targetState.value = mine[0] ?? null; // 最新轮在前（接口按创建时间倒序）
   } catch {
     targetState.value = null; // 拉不到时不锁定动作，提交由后端状态校验兑底
   }
@@ -359,9 +368,12 @@ async function submitClock() {
   if (clockFiles.value.some((f) => f.status === "uploading")) return showToast("附件上传中，请稍候");
   if (clockFiles.value.some((f) => f.status === "failed")) return showToast("有附件上传失败，请删除或重试");
   // 动作状态守卫（与弹窗禁用态一致，后端也会校验）
-  if (clockAction.value === "in" && inDisabled.value) return showToast(bothClocked.value ? "上下班卡均已打过" : "已打过上班卡，请勿重复打卡");
+  if (clockAction.value === "in" && inDisabled.value) return showToast("已打过上班卡，请先打下班卡");
   if (clockAction.value === "out" && outDisabled.value)
     return showToast(targetRecord.value?.clockOutAt ? "已打过下班卡，请勿重复打卡" : "请先打上班卡");
+  // 再次上班（新轮次）：备注必填（后端还会校验不得与此前轮次重复）
+  const isNewRound = clockAction.value === "in" && bothClocked.value;
+  if (isNewRound && !note) return showToast("再次打卡需填写备注说明额外打卡原因");
   if (needVerify.value && !/^\d{6}$/.test(clockCode.value.trim())) return showToast("请输入 6 位邮件验证码");
   const isProxy = !!clockTarget.value;
   const isRetro = clockDate.value !== today.value;
@@ -370,6 +382,7 @@ async function submitClock() {
   }
   if (isOverdue.value && note.length < 4) return showToast("超期补卡必须填写详细备注说明补卡原因");
   const parts = [`${clockTarget.value ? `为 ${clockTarget.value.name}` : ""}${clockActionText.value}`];
+  if (isNewRound) parts.push(`第 ${targetRounds.value + 1} 次上班`);
   if (isRetro) parts.push(isOverdue.value ? `超期补卡 ${dateLabel(clockDate.value)}` : `补登 ${dateLabel(clockDate.value)}`);
   try {
     await showConfirmDialog({ title: "确认打卡", message: parts.filter(Boolean).join(" · ") });
@@ -390,7 +403,13 @@ async function submitClock() {
     const r = isProxy
       ? await attendanceApi.clockFor({ ...payload, orgMemberId: clockTarget.value!.id })
       : await attendanceApi.clock(payload);
-    showToast({ type: "success", message: `打卡成功${STATUS_TEXT[r.status] ? `（${STATUS_TEXT[r.status]}）` : ""}` });
+    showToast({
+      type: "success",
+      message:
+        clockAction.value === "in" && r.round > 1
+          ? `第 ${r.round} 次上班打卡成功${STATUS_TEXT[r.status] ? `（${STATUS_TEXT[r.status]}）` : ""}`
+          : `打卡成功${STATUS_TEXT[r.status] ? `（${STATUS_TEXT[r.status]}）` : ""}`,
+    });
     showClock.value = false;
     loadAll();
   } catch (e) {
@@ -1368,8 +1387,9 @@ watch(
               <van-radio name="out" :disabled="outDisabled">下班打卡</van-radio>
             </van-radio-group>
             <template #label>
-              <span v-if="bothClocked" class="lock-hint">上下班卡均已打过，无需再打</span>
-              <span v-else-if="inDisabled" class="lock-hint">已打过上班卡，本次为下班打卡</span>
+              <span v-if="clockAction === 'in' && bothClocked" class="round-hint">本时段今日已有 {{ targetRounds }} 轮打卡，本次为第 {{ targetRounds + 1 }} 次上班，请填写与此前不同的备注说明额外打卡原因</span>
+              <span v-else-if="clockAction === 'in' && inDisabled" class="lock-hint">已打过上班卡，请先打下班卡</span>
+              <span v-else-if="clockAction === 'out' && bothClocked" class="lock-hint">最新一轮已闭合，无需再打下班</span>
               <span v-else-if="outDisabled" class="lock-hint">尚未打上班卡，先打上班</span>
             </template>
           </van-cell>
@@ -2100,5 +2120,6 @@ watch(
 .clock-state.dim { color: #c8c9cc; }
 .clock-state.sep { margin: 0 6px; color: #c8c9cc; }
 .lock-hint { font-size: 11px; color: #ee9c01; }
+.round-hint { font-size: 11px; color: #b45309; }
 .code-hint { font-size: 10px; color: #969799; }
 </style>
