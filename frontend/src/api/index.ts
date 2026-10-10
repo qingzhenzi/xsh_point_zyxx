@@ -2095,6 +2095,38 @@ export const attendanceApi = {
       /** 每条记录的最新打卡备注（key = recordId；in = 上班原因 / out = 下班原因） */
       notes?: Record<string, { in?: string; out?: string }>;
     }>({ method: "GET", url: "/org/attendance/records", params: { orgId, ...params } }),
+  /** 打卡流水（事件流）：scope=mine 我的代打卡历史（代打卡权限）；scope=all 全员流水+成员统计（考勤管理/审核）；按记录归属日过滤，分页返回 */
+  eventLog: (
+    orgId: string,
+    params?: { scope?: "mine" | "all"; start?: string; end?: string; orgMemberId?: string; action?: "in" | "out"; page?: number; pageSize?: number }
+  ) =>
+    request<{
+      scope: "mine" | "all";
+      start: string;
+      end: string;
+      page: number;
+      pageSize: number;
+      total: number;
+      events: {
+        id: string;
+        action: "in" | "out";
+        note: string;
+        proxy: boolean;
+        operatorName: string;
+        at: string;
+        batch: boolean;
+        recordId: string;
+        memberId: string;
+        memberName: string;
+        date: string;
+        status: string;
+        slotName: string;
+      }[];
+      stats:
+        | { members: { id: string; name: string; attendDays: number; clocks: number; proxied: number; lastAt: string }[] }
+        | { total: number; members: number; lastAt: string }
+        | null;
+    }>({ method: "GET", url: "/org/attendance/event-log", params: { orgId, ...params } }),
   /** 批量代打卡（需成员级 member.attendance.proxy）：逐人独立落库，返回逐人结果 */
   clockBatch: (data: {
     orgId: string;

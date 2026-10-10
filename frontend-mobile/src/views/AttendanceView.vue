@@ -1088,6 +1088,100 @@ function allIsSel(r: AttendanceRecord) {
   return !!r.id && allSel.value.includes(r.id);
 }
 
+/* ---------- 打卡流水（代打者看自己代打历史；管理看全员流水 + 成员分析） ---------- */
+const showLog = ref(false);
+usePopupBack(showLog);
+type LogEvent = { id: string; action: "in" | "out"; note: string; proxy: boolean; operatorName: string; at: string; batch: boolean; recordId: string; memberId: string; memberName: string; date: string; status: string; slotName: string };
+const logScope = ref<"mine" | "all">("mine");
+/** 有代打资格看「我代打的」，有管理/审核看「全员流水」；双权限用 tab 切换，默认全员 */
+const logTabAll = computed(() => canManage.value || canReview.value);
+const logTabMine = computed(() => canProxy.value);
+const logPreset = ref("month");
+const logRange = ref<[string, string]>(["", ""]);
+const logMemberId = ref("");
+const logMemberName = ref("");
+const logAction = ref<"" | "in" | "out">("");
+const logEvents = ref<LogEvent[]>([]);
+const logStats = ref<any>(null);
+const logTotal = ref(0);
+const logPage = ref(1);
+const logLoading = ref(false);
+const logFinished = computed(() => logEvents.value.length >= logTotal.value);
+const LOG_PRESETS: { v: string; t: string }[] = [
+  { v: "today", t: "今天" },
+  { v: "week", t: "本周" },
+  { v: "month", t: "本月" },
+];
+function logRangeOf(p: string): [string, string] {
+  const today = today.value;
+  if (p === "today") return [today, today];
+  if (p === "week") return weekRange(today);
+  const [y, m] = today.split("-");
+  const last = new Date(Date.UTC(Number(y), Number(m), 0)).toISOString().slice(0, 10);
+  return [`${y}-${m}-01`, last];
+}
+function setLogPreset(p: string) {
+  logPreset.value = p;
+  logRange.value = logRangeOf(p);
+  void loadLog();
+}
+async function loadLog(append = false) {
+  if (!ctx.orgId || logLoading.value) return;
+  logLoading.value = true;
+  if (!append) logPage.value = 1;
+  try {
+    const r = await attendanceApi.eventLog(ctx.orgId, {
+      scope: logScope.value,
+      start: logRange.value[0],
+      end: logRange.value[1],
+      orgMemberId: logMemberId.value || undefined,
+      action: logAction.value || undefined,
+      page: logPage.value,
+      pageSize: 20,
+    });
+    logEvents.value = append ? [...logEvents.value, ...(r.events as LogEvent[])] : (r.events as LogEvent[]);
+    logStats.value = r.stats;
+    logTotal.value = r.total;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载打卡流水失败");
+  } finally {
+    logLoading.value = false;
+  }
+}
+function loadMoreLog() {
+  logPage.value++;
+  void loadLog(true);
+}
+function switchLogScope(s: "mine" | "all") {
+  if (logScope.value === s) return;
+  logScope.value = s;
+  logMemberId.value = "";
+  logMemberName.value = "";
+  logAction.value = "";
+  void loadLog();
+}
+/** 点统计卡 = 只看该成员流水（再点取消） */
+function pickLogMember(id: string, name: string) {
+  if (logMemberId.value === id) {
+    logMemberId.value = "";
+    logMemberName.value = "";
+  } else {
+    logMemberId.value = id;
+    logMemberName.value = name;
+  }
+  void loadLog();
+}
+function openLog() {
+  logScope.value = logTabAll.value ? "all" : "mine";
+  logMemberId.value = "";
+  logMemberName.value = "";
+  logAction.value = "";
+  logPreset.value = "month";
+  logRange.value = logRangeOf("month");
+  showLog.value = true;
+  void loadLog();
+}
+
 onMounted(loadAll);
 watch(
   () => ctx.orgId,
@@ -1203,6 +1297,16 @@ watch(
           <div class="proxy-text">
             <b>全员考勤</b>
             <span>{{ canReview ? "审核待处理记录，按模板发分" : "查看全员打卡与审核状态" }}</span>
+          </div>
+          <van-icon name="arrow" class="proxy-arrow" />
+        </div>
+
+        <!-- 打卡流水入口：代打卡者看自己代打历史；管理者看全员流水与分析 -->
+        <div v-if="canProxy || canManage || canReview" class="proxy-entry" @click="openLog">
+          <van-icon name="notes-o" class="proxy-icon" style="color: #ee9a24" />
+          <div class="proxy-text">
+            <b>打卡流水</b>
+            <span>{{ canManage || canReview ? "全员打卡流水与成员分析" : "你代打过的每一条记录都在这里" }}</span>
           </div>
           <van-icon name="arrow" class="proxy-arrow" />
         </div>
@@ -1640,6 +1744,66 @@ watch(
       </div>
     </van-popup>
 
+    <!-- 打卡流水弹层：全员流水+成员分析（管理）/ 我代打的（代打卡者） -->
+    <van-popup :show="showLog" position="bottom" round :style="{ height: '85vh' }" @update:show="(v: boolean) => !v && (showLog = false)">
+      <div class="popup-title">
+        打卡流水
+        <span v-if="logTabAll && logTabMine" class="log-tabs">
+          <span :class="{ on: logScope === 'all' }" @click="switchLogScope('all')">全员流水</span>
+          <span :class="{ on: logScope === 'mine' }" @click="switchLogScope('mine')">我代打的</span>
+        </span>
+      </div>
+      <div class="popup-body log-body">
+        <!-- 范围 + 动作筛选 -->
+        <div class="pt-dates">
+          <span v-for="p in LOG_PRESETS" :key="p.v" class="chip" :class="{ on: logPreset === p.v }" @click="setLogPreset(p.v)">{{ p.t }}</span>
+          <template v-if="logScope === 'all'">
+            <span v-for="a in [{ v: '', t: '全部' }, { v: 'in', t: '上班' }, { v: 'out', t: '下班' }]" :key="a.v || 'all'" class="chip" :class="{ on: logAction === a.v }" @click="() => { logAction = a.v as '' | 'in' | 'out'; void loadLog(); }">{{ a.t }}</span>
+          </template>
+        </div>
+        <!-- 已筛选成员提示 -->
+        <div v-if="logMemberId" class="pt-dates">
+          <span class="chip on">{{ logMemberName }}<van-icon name="cross" size="10" class="chip-x" @click="pickLogMember(logMemberId, '')" /></span>
+        </div>
+        <!-- 成员分析（全员流水） -->
+        <template v-if="logScope === 'all'">
+          <div v-if="logStats?.members?.length" class="log-stats">
+            <div v-for="s in logStats.members" :key="s.id" class="stat-card" :class="{ on: logMemberId === s.id }" @click="pickLogMember(s.id, s.name)">
+              <b>{{ s.name }}</b>
+              <span>出勤 {{ s.attendDays }} 天</span>
+              <span v-if="s.proxied">代打 {{ s.proxied }} 次</span>
+              <i>{{ s.lastAt ? hm(s.lastAt) : "—" }}</i>
+            </div>
+          </div>
+          <div v-else-if="!logLoading" class="no-records">该范围暂无打卡数据</div>
+        </template>
+        <!-- 我代打的汇总 -->
+        <div v-else-if="logStats && !logLoading && logStats.total" class="log-mine-sum">共代打 {{ logStats.total }} 次 · 涉及 {{ logStats.members }} 人 · 最近 {{ hm(logStats.lastAt) }}</div>
+        <!-- 流水列表 -->
+        <div class="log-list">
+          <div v-for="ev in logEvents" :key="ev.id" class="log-row">
+            <i class="log-dot" :class="ev.action">{{ ev.action === "in" ? "上" : "下" }}</i>
+            <div class="log-main">
+              <div class="log-name">
+                {{ ev.memberName }}
+                <span v-if="ev.slotName" class="rec-slot">{{ ev.slotName }}</span>
+                <van-tag v-if="ev.batch" type="primary" plain>批量</van-tag>
+              </div>
+              <div class="log-sub">
+                {{ dateLabel(ev.date) }} · {{ hm(ev.at) }} 打卡
+                <span v-if="ev.proxy && ev.operatorName" class="log-proxy"> · {{ ev.operatorName }}代打</span>
+              </div>
+              <div v-if="ev.note" class="log-note">原因：{{ ev.note }}</div>
+            </div>
+            <van-tag :type="(STATUS_TAG[ev.status] as 'success')" plain>{{ STATUS_TEXT[ev.status] ?? "—" }}</van-tag>
+          </div>
+          <van-empty v-if="!logLoading && !logEvents.length" :description="logScope === 'mine' ? '暂无代打卡记录' : '该范围暂无打卡流水'" />
+          <div v-if="logEvents.length && !logFinished" class="log-more" @click="loadMoreLog">加载更多（{{ logEvents.length }}/{{ logTotal }}）</div>
+          <div v-else-if="logEvents.length" class="log-more done">共 {{ logTotal }} 条</div>
+        </div>
+      </div>
+    </van-popup>
+
     <!-- 全员记录弹层 -->
     <van-popup :show="showAll" position="bottom" round :style="{ height: '80vh' }" @update:show="(v: boolean) => !v && (showAll = false)">
       <div class="popup-title">
@@ -1798,6 +1962,30 @@ watch(
 .rec-main { flex: 1; min-width: 0; }
 .rec-date { font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 6px; }
 .rec-slot { font-size: 11px; color: #1989fa; background: #eef4ff; padding: 1px 6px; border-radius: 4px; font-weight: 400; }
+/* 打卡流水弹层 */
+.log-tabs { display: inline-flex; margin-left: auto; background: #f2f3f5; border-radius: 8px; padding: 2px; }
+.log-tabs span { font-size: 12px; padding: 3px 10px; border-radius: 6px; color: #646566; }
+.log-tabs span.on { background: #1989fa; color: #fff; }
+.log-body { display: flex; flex-direction: column; overflow: hidden; }
+.log-stats { display: flex; gap: 8px; overflow-x: auto; padding: 10px 0 2px; }
+.stat-card { flex: 0 0 auto; min-width: 96px; padding: 8px 10px; border-radius: 10px; background: #f7f8fa; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
+.stat-card.on { background: #eef4ff; outline: 1px solid #1989fa; }
+.stat-card b { font-size: 13px; }
+.stat-card span { font-size: 11px; color: #646566; }
+.stat-card i { font-style: normal; font-size: 10px; color: #969799; }
+.log-mine-sum { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; background: #f7f8fa; color: #646566; font-size: 12px; }
+.log-list { margin-top: 10px; overflow-y: auto; flex: 1; }
+.log-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 2px; border-bottom: 1px solid #f2f3f5; }
+.log-dot { flex: 0 0 auto; width: 22px; height: 22px; border-radius: 6px; font-style: normal; font-size: 12px; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
+.log-dot.in { color: #1989fa; background: #eef4ff; }
+.log-dot.out { color: #07c160; background: #e8f8f0; }
+.log-main { flex: 1; min-width: 0; }
+.log-name { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
+.log-sub { font-size: 11.5px; color: #969799; margin-top: 2px; }
+.log-proxy { color: #ff976a; }
+.log-note { margin-top: 3px; font-size: 11px; color: #646566; background: #f7f8fa; border-radius: 6px; padding: 3px 8px; display: inline-block; }
+.log-more { text-align: center; font-size: 12px; color: #1989fa; padding: 10px 0; cursor: pointer; }
+.log-more.done { color: #969799; }
 .rec-times { font-variant-numeric: tabular-nums; font-size: 14px; display: flex; gap: 6px; margin-top: 2px; }
 .rec-times .dim { opacity: 0.4; }
 .rec-sep { opacity: 0.4; }
