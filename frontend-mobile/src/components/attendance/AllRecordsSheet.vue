@@ -19,11 +19,10 @@ const canReview = computed(() => ctx.attendReview);
 const canSeeMakeup = computed(() => canManage.value || canReview.value);
 
 const show = ref(false);
-const allRecords = ref<AttendanceRecord[]>([]);
 const allLoading = ref(false);
 const allGroupsActive = ref<string[]>([]);
 const allMemberList = ref<{ id: string; name: string; userId: string | null }[]>([]);
-const allReview = ref("all");
+const allReview = ref<string>("all");
 /** 时间：快捷段（默认今天）+ 可选自定义范围，不强制选日期 */
 type AllPreset = "today" | "yesterday" | "week" | "month" | "custom";
 const allPreset = ref<AllPreset>("today");
@@ -73,13 +72,31 @@ function pickAllMember(id: string | null) {
   showAllMemberPick.value = false;
   loadAllRecords();
 }
+/** 审核状态筛选：全部改客户端过滤（除已归档走服务端），点击零请求无竞态。
+ *  待审核 = 双方已打卡的完整记录；上班中 = 已打上班未打下班，可直接审核下班 */
 const REVIEW_FILTERS = [
   { v: "all", t: "全部" },
   { v: "pending", t: "待审核" },
+  { v: "onduty", t: "上班中" },
   { v: "done", t: "完成" },
   { v: "questioned", t: "未完成" },
   { v: "archived", t: "已归档" },
-];
+] as const;
+function matchReviewFilter(r: AttendanceRecord): boolean {
+  switch (allReview.value) {
+    case "pending":
+      // 默认待审核只列已提交完整（上班+下班）的记录；仍在上班中的在「上班中」处理
+      return r.reviewStatus === "pending" && !!r.clockInAt && !!r.clockOutAt;
+    case "onduty":
+      return r.active !== false && !!r.clockInAt && !r.clockOutAt;
+    case "done":
+      return r.reviewStatus === "done";
+    case "questioned":
+      return r.reviewStatus === "questioned";
+    default:
+      return true;
+  }
+}
 async function open() {
   show.value = true;
   allPreset.value = "today";
@@ -89,31 +106,49 @@ async function open() {
   allSelMap.value = new Map();
   await loadAllRecords();
 }
+/** 请求序号守卫：快速切范围/成员时旧响应后到不覆盖新数据 */
+let allSeq = 0;
 async function loadAllRecords() {
+  const seq = ++allSeq;
   allLoading.value = true;
   try {
-    /** 已归档视图：archived=1（仅看 active=false 的记录）；常规视图 active=true + 可选审核状态过滤 */
+    /** 已归档视图：archived=1（仅看 active=false 的记录）；常规视图 active=true，审核状态/上班中全部客户端过滤 */
     const archivedView = allReview.value === "archived";
     const data = await attendanceApi.records(ctx.orgId!, {
       start: allRange.value[0],
       end: allRange.value[1],
-      ...(archivedView ? { archived: true } : allReview.value !== "all" ? { reviewStatus: allReview.value } : {}),
+      ...(archivedView ? { archived: true } : {}),
       ...(allMemberIds.value.length ? { orgMemberIds: allMemberIds.value.join(",") } : {}),
     });
-    allRecords.value = data.records;
+    if (seq !== allSeq) return; // 已有更新的请求，丢弃本次旧响应
+    allRawRecords.value = data.records;
     allNotes.value = data.notes ?? {};
     if (data.members?.length) allMemberList.value = data.members;
     // 选中集随列表重置，避免残留失效 id
     allSel.value = [];
     allSelMap.value = new Map();
     // ≤3 天全展开，更长范围默认折叠
-    const days = [...new Set(data.records.map((r) => r.date))];
+    const days = [...new Set(allRecords.value.map((r) => r.date))];
     allGroupsActive.value = days.length > 0 && days.length <= 3 ? days : [];
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (seq === allSeq) showToast(e instanceof Error ? e.message : "加载失败");
   } finally {
-    allLoading.value = false;
+    if (seq === allSeq) allLoading.value = false;
   }
+}
+/** 原始记录（服务端返回）→ 按当前筛选客户端过滤；切筛选即时无请求 */
+const allRawRecords = ref<AttendanceRecord[]>([]);
+const allRecords = computed(() =>
+  allReview.value === "archived" ? allRawRecords.value : allRawRecords.value.filter(matchReviewFilter)
+);
+/** 切审核状态筛选：常规视图间纯客户端即时切换；进出已归档视图因服务端参数不同需重拉 */
+function setReviewFilter(v: (typeof REVIEW_FILTERS)[number]["v"]) {
+  if (allReview.value === v) return;
+  const wasArchived = allReview.value === "archived";
+  allReview.value = v;
+  allSel.value = [];
+  allSelMap.value = new Map();
+  if ((v === "archived") !== wasArchived) void loadAllRecords();
 }
 /** 记录映射为 DayGroups 项（业务日=打卡日） */
 const allLogs = computed(() => allRecords.value.map((r) => ({ ...r, createdAt: `${r.date}T00:00:00` })));
@@ -132,6 +167,10 @@ const allSelMap = ref<Map<string, AttendanceRecord>>(new Map());
 const allSelCount = computed(() => allSel.value.length);
 const allBatchAll = computed(() => allRecords.value.length > 0 && allSel.value.length === allRecords.value.length);
 const allSelPending = computed(() => allSel.value.filter((id) => allSelMap.value.get(id)?.reviewStatus === "pending").length);
+/** 选中的仍在上班中（未打下班）的记录数：审核将自动补下班 */
+const allSelOnduty = computed(
+  () => allSel.value.filter((id) => { const r = allSelMap.value.get(id); return r && r.clockInAt && !r.clockOutAt; }).length
+);
 const allSelActiveIds = computed(() => allSel.value.filter((id) => allSelMap.value.get(id)?.active !== false));
 const allSelArchivedIds = computed(() => allSel.value.filter((id) => allSelMap.value.get(id)?.active === false));
 function toggleAllBatch() {
@@ -168,7 +207,10 @@ function openReview(r: AttendanceRecord) {
   reviewRef.value?.open(r);
 }
 function openReviewBatch() {
-  reviewRef.value?.openBatch(allSel.value.filter((id) => allSelMap.value.get(id)?.reviewStatus === "pending"));
+  // 传记录快照（含上下班状态）供弹窗统计「上班中」提示
+  reviewRef.value?.openBatch(
+    allSel.value.map((id) => allSelMap.value.get(id)).filter((r): r is AttendanceRecord => !!r && r.reviewStatus === "pending")
+  );
 }
 function openEvents(r: AttendanceRecord) {
   eventsRef.value?.open(r);
@@ -242,49 +284,57 @@ defineExpose({ open, setRange, openReview });
           <van-icon v-else name="arrow-down" style="margin-left: 4px" />
         </span>
       </div>
-      <!-- 成员 + 审核状态 -->
+      <!-- 审核状态筛选：全部客户端过滤，点击即时切换（fade 过渡） -->
       <div class="pt-dates">
         <span class="chip" :class="{ on: allMemberIds.length > 0 }" @click="showAllMemberPick = true">
           {{ allMemberLabel }}<van-icon name="arrow-down" style="margin-left: 4px" />
         </span>
-        <span v-for="f in REVIEW_FILTERS" :key="f.v" class="chip" :class="{ on: allReview === f.v }" @click="() => { allReview = f.v; loadAllRecords(); }">{{ f.t }}</span>
+        <span v-for="f in REVIEW_FILTERS" :key="f.v" class="chip" :class="{ on: allReview === f.v }" @click="setReviewFilter(f.v)">{{ f.t }}</span>
       </div>
-      <div v-if="allLoading" class="no-records">加载中…</div>
-      <template v-else>
-        <div v-if="!allRecords.length" class="no-records">{{ allRangeLabel }} 暂无记录</div>
-        <DayGroups v-else v-model:active="allGroupsActive" class="all-recs" :logs="allLogs" :show-meta="false">
-          <template #row="{ log }">
-            <div class="rec-row" :class="{ archived: log.active === false }" @click="allBatch && log.id ? allToggleRow(log as AttendanceRecord) : openEvents(log as AttendanceRecord)">
-              <span v-if="allBatch" class="batch-check" :class="{ on: allIsSel(log as AttendanceRecord) }" @click.stop="allToggleRow(log as AttendanceRecord)"><van-icon v-if="allIsSel(log as AttendanceRecord)" name="success" /></span>
-              <div class="rec-main">
-                <div class="rec-date">
-                  {{ (log.orgMember as any)?.name ?? "?" }}
-                  <span v-if="log.slotName" class="rec-slot">{{ log.slotName }}</span>
-                  <van-tag v-if="canSeeMakeup && makeupAt(log as AttendanceRecord)" type="warning" plain>补卡</van-tag>
+      <div v-if="allLoading && !allRecords.length" class="no-records">加载中…</div>
+      <div v-else-if="allLoading" class="list-refreshing"><van-loading size="14" /> 正在刷新…</div>
+      <Transition name="fade" mode="out-in">
+        <div :key="`${allReview}-${allRange.join('~')}-${allMemberIds.join(',')}`">
+          <div v-if="!allRecords.length" class="no-records">{{ allRangeLabel }} 暂无{{ allReview === 'onduty' ? '上班中' : '' }}记录</div>
+          <DayGroups v-else v-model:active="allGroupsActive" class="all-recs" :logs="allLogs" :show-meta="false">
+            <template #row="{ log }">
+              <div class="rec-row" :class="{ archived: log.active === false }" @click="allBatch && log.id ? allToggleRow(log as AttendanceRecord) : openEvents(log as AttendanceRecord)">
+                <span v-if="allBatch" class="batch-check" :class="{ on: allIsSel(log as AttendanceRecord) }" @click.stop="allToggleRow(log as AttendanceRecord)"><van-icon v-if="allIsSel(log as AttendanceRecord)" name="success" /></span>
+                <div class="rec-main">
+                  <div class="rec-date">
+                    {{ (log.orgMember as any)?.name ?? "?" }}
+                    <span v-if="log.slotName" class="rec-slot">{{ log.slotName }}</span>
+                    <van-tag v-if="log.active !== false && log.clockInAt && !log.clockOutAt" color="#fdf3e7" text-color="#b45309">上班中</van-tag>
+                    <van-tag v-if="canSeeMakeup && makeupAt(log as AttendanceRecord)" type="warning" plain>补卡</van-tag>
+                  </div>
+                  <div class="rec-times">
+                    <span class="clock-chip" :class="{ on: !!log.clockInAt }"><i>上</i>{{ hm(log.clockInAt) }}</span>
+                    <span class="clock-chip" :class="{ on: !!log.clockOutAt }"><i>下</i>{{ hm(log.clockOutAt) }}</span>
+                  </div>
+                  <div v-if="canSeeMakeup && makeupAt(log as AttendanceRecord)" class="rec-note makeup">{{ makeupText(log as AttendanceRecord) }}<template v-if="noteOf(log as AttendanceRecord)"> · 原因：{{ noteOf(log as AttendanceRecord) }}</template></div>
+                  <div v-else-if="noteOf(log as AttendanceRecord)" class="rec-note" :class="noteClass(noteOf(log as AttendanceRecord))"><i>原因：</i>{{ noteOf(log as AttendanceRecord) }}</div>
+                  <div v-if="log.archiveReason" class="rec-arch-reason">归档原因：{{ log.archiveReason }}</div>
                 </div>
-                <div class="rec-times">
-                  <span class="clock-chip" :class="{ on: !!log.clockInAt }"><i>上</i>{{ hm(log.clockInAt) }}</span>
-                  <span class="clock-chip" :class="{ on: !!log.clockOutAt }"><i>下</i>{{ hm(log.clockOutAt) }}</span>
+                <div class="rec-right" @click.stop>
+                  <van-tag :type="(STATUS_TAG[log.status] as 'success')" plain>{{ STATUS_TEXT[log.status] }}</van-tag>
+                  <van-tag v-if="log.reviewStatus" :type="(REVIEW_TAG[log.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[log.reviewStatus] }}</van-tag>
+                  <van-tag v-if="log.active === false" type="default" plain>已归档</van-tag>
+                  <van-tag v-else-if="log.reviewTarget" :type="(REVIEW_TARGET_TAG[log.reviewTarget]?.type ?? 'warning') as 'primary'" plain>{{ REVIEW_TARGET_TAG[log.reviewTarget]?.text ?? "整条记录" }}</van-tag>
+                  <span v-if="canReview && log.active !== false && log.reviewStatus === 'pending'" class="rec-review" @click="openReview(log as AttendanceRecord)">
+                    {{ log.clockInAt && !log.clockOutAt ? "直接下班" : "审核" }}
+                  </span>
+                  <span v-if="canReview && log.active !== false && log.reviewStatus && log.reviewStatus !== 'pending'" class="rec-arch" @click="openArchive([log.id as string], false)">归档</span>
+                  <span v-if="canReview && log.active === false" class="rec-arch" @click="openArchive([log.id as string], true)">恢复</span>
+                  <span v-if="log.clockInBy && log.clockInBy.id !== log.orgMemberId" class="rec-proxy">{{ log.clockInBy.name }}代</span>
                 </div>
-                <div v-if="canSeeMakeup && makeupAt(log as AttendanceRecord)" class="rec-note makeup">{{ makeupText(log as AttendanceRecord) }}<template v-if="noteOf(log as AttendanceRecord)"> · 原因：{{ noteOf(log as AttendanceRecord) }}</template></div>
-                <div v-else-if="noteOf(log as AttendanceRecord)" class="rec-note" :class="noteClass(noteOf(log as AttendanceRecord))"><i>原因：</i>{{ noteOf(log as AttendanceRecord) }}</div>
-                <div v-if="log.archiveReason" class="rec-arch-reason">归档原因：{{ log.archiveReason }}</div>
               </div>
-              <div class="rec-right" @click.stop>
-                <van-tag :type="(STATUS_TAG[log.status] as 'success')" plain>{{ STATUS_TEXT[log.status] }}</van-tag>
-                <van-tag v-if="log.reviewStatus" :type="(REVIEW_TAG[log.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[log.reviewStatus] }}</van-tag>
-                <van-tag v-if="log.active === false" type="default" plain>已归档</van-tag>
-                <van-tag v-else-if="log.reviewTarget" :type="(REVIEW_TARGET_TAG[log.reviewTarget]?.type ?? 'warning') as 'primary'" plain>{{ REVIEW_TARGET_TAG[log.reviewTarget]?.text ?? "整条记录" }}</van-tag>
-                <span v-if="canReview && log.active !== false && log.reviewStatus === 'pending'" class="rec-review" @click="openReview(log as AttendanceRecord)">审核</span>
-                <span v-if="canReview && log.active !== false && log.reviewStatus && log.reviewStatus !== 'pending'" class="rec-arch" @click="openArchive([log.id as string], false)">归档</span>
-                <span v-if="canReview && log.active === false" class="rec-arch" @click="openArchive([log.id as string], true)">恢复</span>
-                <span v-if="log.clockInBy && log.clockInBy.id !== log.orgMemberId" class="rec-proxy">{{ log.clockInBy.name }}代</span>
-              </div>
-            </div>
-          </template>
-        </DayGroups>
-        <div v-if="allRecords.length && !allBatch" class="rec-tip">点记录查看流水；审核后可重复审核覆盖结论</div>
-      </template>
+            </template>
+          </DayGroups>
+          <div v-if="allRecords.length && !allBatch" class="rec-tip">
+            {{ allReview === 'onduty' ? '点「直接下班」为该成员审核并标记下班（时间=审核时刻）' : '点记录查看流水；审核后可重复审核覆盖结论' }}
+          </div>
+        </div>
+      </Transition>
     </div>
     <!-- 批量操作栏（弹窗内底部） -->
     <div v-if="allBatch" class="batch-bar">
@@ -293,7 +343,7 @@ defineExpose({ open, setRange, openReview });
         全选({{ allSelCount }})
       </div>
       <div class="batch-btns">
-        <van-button v-if="allReview !== 'archived'" size="small" type="primary" round :disabled="!allSelPending" @click="openReviewBatch">审核({{ allSelPending }})</van-button>
+        <van-button v-if="allReview !== 'archived'" size="small" type="primary" round :disabled="!allSelPending" @click="openReviewBatch">{{ allReview === 'onduty' ? '审核下班' : '审核' }}({{ allSelPending }})</van-button>
         <van-button v-if="allReview !== 'archived'" size="small" type="danger" round :disabled="!allSelActiveIds.length" @click="openArchive(allSelActiveIds, false)">归档({{ allSelActiveIds.length }})</van-button>
         <van-button size="small" type="success" round :disabled="!allSelArchivedIds.length" @click="openArchive(allSelArchivedIds, true)">恢复({{ allSelArchivedIds.length }})</van-button>
       </div>

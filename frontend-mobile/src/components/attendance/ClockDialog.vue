@@ -70,8 +70,10 @@ watch([inDisabled, outDisabled], () => {
   else if (clockAction.value === "out" && outDisabled.value && !inDisabled.value) clockAction.value = "in";
 });
 
-/** 拉取代打卡目标的当日记录（状态条 + 动作锁定 + 轮数；本人无需拉取） */
+/** 拉取代打卡目标的当日记录（状态条 + 动作锁定 + 轮数；本人无需拉取）；序号守卫防快速切时段/日期时旧响应覆盖新状态 */
+let targetSeq = 0;
 async function loadTargetState() {
+  const seq = ++targetSeq;
   if (!clockTarget.value || !ctx.orgId) {
     targetState.value = null;
     targetRoundCount.value = 0;
@@ -79,12 +81,15 @@ async function loadTargetState() {
   }
   try {
     const d = await attendanceApi.records(ctx.orgId, { date: clockDate.value, orgMemberIds: clockTarget.value.id });
+    if (seq !== targetSeq) return; // 已切到其它时段/日期，丢弃旧响应
     const key = isSlotMode.value ? clockSlot.value?.id || "-" : "-";
     const mine = d.records.filter((r) => r.orgMemberId === clockTarget.value!.id && r.slotKey === key);
     targetRoundCount.value = mine.length;
     targetState.value = mine[0] ?? null; // 最新轮在前（接口按创建时间倒序）
   } catch {
-    targetState.value = null; // 拉不到时不锁定动作，提交由后端状态校验兑底
+    if (seq === targetSeq) {
+      targetState.value = null; // 拉不到时不锁定动作，提交由后端状态校验兑底
+    }
   }
 }
 

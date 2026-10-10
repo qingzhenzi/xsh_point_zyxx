@@ -46,8 +46,11 @@ function setLogPreset(p: string) {
   logRange.value = logRangeOf(p);
   void loadLog();
 }
+/** 请求序号守卫：快速切范围/成员/动作时旧响应后到不覆盖新数据（旧实现 logLoading 防重入会直接丢新请求，导致 tab 与数据错配） */
+let logSeq = 0;
 async function loadLog(append = false) {
-  if (!ctx.orgId || logLoading.value) return;
+  if (!ctx.orgId) return;
+  const seq = ++logSeq;
   logLoading.value = true;
   if (!append) logPage.value = 1;
   try {
@@ -60,16 +63,18 @@ async function loadLog(append = false) {
       page: logPage.value,
       pageSize: 20,
     });
+    if (seq !== logSeq) return; // 已有更新的请求，丢弃本次旧响应
     logEvents.value = append ? [...logEvents.value, ...(r.events as LogEvent[])] : (r.events as LogEvent[]);
     logStats.value = r.stats;
     logTotal.value = r.total;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载打卡流水失败");
+    if (seq === logSeq) showToast(e instanceof Error ? e.message : "加载打卡流水失败");
   } finally {
-    logLoading.value = false;
+    if (seq === logSeq) logLoading.value = false;
   }
 }
 function loadMoreLog() {
+  if (logLoading.value) return; // 分页加载中不叠加页码，防连点跳页
   logPage.value++;
   void loadLog(true);
 }
@@ -140,9 +145,10 @@ defineExpose({ open });
       </template>
       <!-- 我代打的汇总 -->
       <div v-else-if="logStats && !logLoading && logStats.total" class="log-mine-sum">共代打 {{ logStats.total }} 次 · 涉及 {{ logStats.members }} 人 · 最近 {{ hm(logStats.lastAt) }}</div>
-      <!-- 流水列表 -->
-      <div class="log-list">
-        <div v-for="ev in logEvents" :key="ev.id" class="log-row">
+      <!-- 流水列表：切范围/成员/动作时 fade 过渡（key 变化触发），配合 seq 守卫不闪错数据 -->
+      <Transition name="fade" mode="out-in">
+        <div class="log-list" :key="`${logScope}-${logRange.join('~')}-${logMemberId}-${logAction}`">
+          <div v-for="ev in logEvents" :key="ev.id" class="log-row">
           <i class="log-dot" :class="ev.action">{{ ev.action === "in" ? "上" : "下" }}</i>
           <div class="log-main">
             <div class="log-name">
@@ -161,7 +167,8 @@ defineExpose({ open });
         <van-empty v-if="!logLoading && !logEvents.length" :description="logScope === 'mine' ? '暂无代打卡记录' : '该范围暂无打卡流水'" />
         <div v-if="logEvents.length && !logFinished" class="log-more" @click="loadMoreLog">加载更多（{{ logEvents.length }}/{{ logTotal }}）</div>
         <div v-else-if="logEvents.length" class="log-more done">共 {{ logTotal }} 条</div>
-      </div>
+        </div>
+      </Transition>
     </div>
   </van-popup>
 </template>

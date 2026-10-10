@@ -15,6 +15,8 @@ const show = ref(false);
 const reviewRecord = ref<AttendanceRecord | null>(null);
 /** 批量模式：reviewRecord 为空，勾选的待审核记录 id 列表 */
 const reviewBatchIds = ref<string[] | null>(null);
+/** 批量选中中仍在上班中（未打下班）的记录数：审核后端会自动补下班 */
+const reviewBatchOnduty = ref(0);
 const reviewBatchCount = computed(() => reviewBatchIds.value?.length ?? 0);
 const reviewTargetType = ref<"done" | "questioned">("done");
 /** 审核针对的打卡：in 上班 / out 下班；默认下班（发分场景） */
@@ -78,10 +80,12 @@ async function open(r: AttendanceRecord) {
 }
 
 /** 批量审核（全员记录批量模式）：同一结论/模板应用到所有勾选的待审核记录 */
-async function openBatch(ids: string[]) {
-  if (!ids.length) return showToast("请先勾选待审核记录");
+async function openBatch(items: AttendanceRecord[]) {
+  if (!items.length) return showToast("请先勾选待审核记录");
   reviewRecord.value = null;
-  reviewBatchIds.value = ids;
+  reviewBatchIds.value = items.map((r) => r.id!);
+  // 仍在上班中（未打下班）的记录数：审核结论落定后端会自动补下班（时间=审核时刻）
+  reviewBatchOnduty.value = items.filter((r) => r.clockInAt && !r.clockOutAt).length;
   reviewTargetType.value = "done";
   reviewContent.value = "";
   reviewPoint.value = undefined;
@@ -108,14 +112,16 @@ async function submitReview() {
   const needTpl = !!(batch || reviewTarget.value === "out") && reviewTargetType.value === "done";
   if (needTpl && !reviewTemplateId.value) return showToast(batch ? "标记完成需选择积分模板" : "下班审核标记完成需选择积分模板");
   const t = currentTemplate.value;
+  const onduty = batch ? reviewBatchOnduty.value : r && r.clockInAt && !r.clockOutAt ? 1 : 0;
+  const ondutyText = onduty ? `\n其中 ${onduty} 条仍在上班中，审核后自动标记下班（时间=审核时刻）` : "";
   const scopeText = batch ? "" : ` · ${REVIEW_TARGET_TAG[reviewTarget.value]?.text ?? ""}`;
   const pointText = reviewWillIssue.value ? `（${t?.name ?? ""}${reviewPoint.value != null ? ` ${reviewPoint.value}分` : ""}）` : "（不发分）";
   try {
     await showConfirmDialog({
       title: batch ? `确认批量审核（${batch!.length} 条）` : "确认审核",
       message: batch
-        ? `将按同一结论批量审核 ${batch!.length} 条记录\n标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}\n单条失败不影响其余`
-        : `标记「${REVIEW_TEXT[reviewTargetType.value]}」${scopeText}${pointText}${reviewWillIssue.value ? "\n发放积分并写入流水" : "\n不产生积分流水"}`,
+        ? `将按同一结论批量审核 ${batch!.length} 条记录\n标记「${REVIEW_TEXT[reviewTargetType.value]}」${pointText}${ondutyText}\n单条失败不影响其余`
+        : `标记「${REVIEW_TEXT[reviewTargetType.value]}」${scopeText}${pointText}${reviewWillIssue.value ? "\n发放积分并写入流水" : "\n不产生积分流水"}${ondutyText}`,
     });
   } catch {
     return;
@@ -171,9 +177,12 @@ defineExpose({ open, openBatch });
         <van-tag v-if="makeupAt(reviewRecord)" type="warning" plain>补卡</van-tag>
       </div>
       <div v-if="reviewRecord && makeupAt(reviewRecord)" class="makeup-hint">⚠ 该记录为补卡：{{ makeupText(reviewRecord) }}，请核实实际出勤后再审核</div>
-      <div class="rv-target" v-else>
+      <div v-else-if="!reviewRecord" class="rv-target">
         <b>已选 {{ reviewBatchCount }} 条待审核记录</b>
         <span>按同一结论与模板逐条审核</span>
+      </div>
+      <div v-if="reviewRecord ? (reviewRecord.clockInAt && !reviewRecord.clockOutAt) : reviewBatchOnduty > 0" class="onduty-hint">
+        ⚠ {{ reviewRecord ? "该成员仍在上班中" : `其中 ${reviewBatchOnduty} 条仍在上班中` }}：审核结论落定后将自动标记下班（下班时间 = 审核时刻，事件流留痕）
       </div>
       <van-cell-group inset>
         <van-cell title="审核结论">

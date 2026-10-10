@@ -404,6 +404,11 @@ export async function reviewAttendance(args: {
   if (record.active === false) throw new BizError("记录已归档，无法审核", 400);
   if (!record.clockInAt) throw new BizError("该记录未打上班卡，无法审核", 400);
 
+  // 审核即下班：仍在上班中（已打上班未打下班）的记录，审核结论落定后自动补下班
+  // （时间=审核时刻，操作人=审核人），并单独写一条 clock_out 事件留痕；
+  // 针对「上班」打卡的单项审核（target=in）不在此列。未完成结论同样关闭记录，
+  // 保证「上班中」待处理队列审完即清。
+  const autoClockOut = !record.clockOutAt && !!record.clockInAt && args.target !== "in";
   // 发分规则：上班打卡审核仅标记状态，永不产生积分流水；下班打卡「完成」必发分（模板必选）、
   // 「未完成」选了模板才发分（可配扣分模板，如缺勤扣 1 分）；无 target（桌面/批量缺省）保持旧语义。
   // 复审会归档旧流水并重算余额
@@ -452,12 +457,27 @@ export async function reviewAttendance(args: {
       pointLogId = issued.logId;
     }
     const targetLabel = args.target ? `【${args.target === "in" ? "上班" : "下班"}打卡】` : "";
+    const autoOutLabel = autoClockOut ? "【审核自动标记下班】" : "";
+    if (autoClockOut) {
+      await tx.attendanceEvent.create({
+        data: {
+          orgId: record.orgId,
+          recordId: record.id,
+          type: "clock_out",
+          content: `审核自动标记下班（${args.targetType === "done" ? "完成" : "未完成"}）`,
+          operatorUserId: args.operatorUserId,
+          operatorMemberId: args.operatorMemberId,
+          operatorName: args.operatorName,
+        },
+        select: { id: true },
+      });
+    }
     const event = await tx.attendanceEvent.create({
       data: {
         orgId: record.orgId,
         recordId: record.id,
         type: args.targetType === "done" ? "review_done" : "review_questioned",
-        content: [targetLabel, args.content?.trim() || null].filter(Boolean).join("") || null,
+        content: [autoOutLabel, targetLabel, args.content?.trim() || null].filter(Boolean).join("") || null,
         issuedPoint,
         pointLogId,
         operatorUserId: args.operatorUserId,
@@ -476,6 +496,7 @@ export async function reviewAttendance(args: {
         reviewedByName: args.operatorName,
         reviewedAt: new Date(),
         pointLogId,
+        ...(autoClockOut ? { clockOutAt: new Date(), clockOutByMemberId: args.operatorMemberId } : {}),
       },
       select: { id: true, reviewStatus: true },
     });

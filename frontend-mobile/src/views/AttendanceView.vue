@@ -280,34 +280,42 @@ watch(
           <span class="sec-month">{{ month }}</span>
           <van-icon name="arrow" @click="switchMonth(1)" />
         </div>
-        <div v-if="!records.length" class="no-records">本月暂无考勤记录</div>
-        <div v-for="r in records" :key="r.id ?? r.date" class="rec-row" :class="{ absent: r.absent }" @click="r.id && eventsRef?.open(r)">
-          <div class="rec-main">
-            <div class="rec-date">
-              {{ dateLabel(r.date) }}
-              <span v-if="r.slotName" class="rec-slot">{{ r.slotName }}</span>
+        <!-- 本月记录：切月 fade 过渡（loadAll 已有 seq 守卫，快速切月不闪错数据） -->
+        <Transition name="fade" mode="out-in">
+          <div :key="month">
+            <div v-if="!records.length" class="no-records">本月暂无考勤记录</div>
+            <div v-for="r in records" :key="r.id ?? r.date" class="rec-row" :class="{ absent: r.absent }" @click="r.id && eventsRef?.open(r)">
+              <div class="rec-main">
+                <div class="rec-date">
+                  {{ dateLabel(r.date) }}
+                  <span v-if="r.slotName" class="rec-slot">{{ r.slotName }}</span>
+                  <van-tag v-if="!r.absent && r.clockInAt && !r.clockOutAt" color="#fdf3e7" text-color="#b45309">上班中</van-tag>
+                </div>
+                <div class="rec-times">
+                  <span :class="{ dim: !r.clockInAt }">{{ hm(r.clockInAt) }}</span>
+                  <span class="rec-sep">~</span>
+                  <span :class="{ dim: !r.clockOutAt }">{{ r.absent ? "—" : hm(r.clockOutAt) }}</span>
+                </div>
+              </div>
+              <div class="rec-right" @click.stop>
+                <van-tag v-if="r.absent" type="default" plain>缺卡</van-tag>
+                <template v-else>
+                  <van-tag :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
+                  <van-tag v-if="r.reviewStatus && r.reviewStatus !== 'pending'" :type="(REVIEW_TAG[r.reviewStatus] as 'success')" plain>
+                    {{ REVIEW_TEXT[r.reviewStatus] }}
+                  </van-tag>
+                  <span v-if="canReview && r.id && r.reviewStatus === 'pending'" class="rec-review" @click="reviewRef?.open(r)">
+                    {{ r.clockInAt && !r.clockOutAt ? "直接下班" : "审核" }}
+                  </span>
+                  <span v-else-if="canReview && r.id" class="rec-review dim2" @click="reviewRef?.open(r)">复审</span>
+                </template>
+                <span v-if="r.clockInBy && r.clockInBy.id !== r.orgMemberId" class="rec-proxy">{{ r.clockInBy.name }}代</span>
+              </div>
             </div>
-            <div class="rec-times">
-              <span :class="{ dim: !r.clockInAt }">{{ hm(r.clockInAt) }}</span>
-              <span class="rec-sep">~</span>
-              <span :class="{ dim: !r.clockOutAt }">{{ r.absent ? "—" : hm(r.clockOutAt) }}</span>
-            </div>
+            <div v-if="!records.length && loadError" class="no-records">加载失败，下拉重试</div>
+            <div class="rec-tip">点记录可查看打卡/审核流水</div>
           </div>
-          <div class="rec-right" @click.stop>
-            <van-tag v-if="r.absent" type="default" plain>缺卡</van-tag>
-            <template v-else>
-              <van-tag :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
-              <van-tag v-if="r.reviewStatus && r.reviewStatus !== 'pending'" :type="(REVIEW_TAG[r.reviewStatus] as 'success')" plain>
-                {{ REVIEW_TEXT[r.reviewStatus] }}
-              </van-tag>
-              <span v-if="canReview && r.id && r.reviewStatus === 'pending'" class="rec-review" @click="reviewRef?.open(r)">审核</span>
-              <span v-else-if="canReview && r.id" class="rec-review dim2" @click="reviewRef?.open(r)">复审</span>
-            </template>
-            <span v-if="r.clockInBy && r.clockInBy.id !== r.orgMemberId" class="rec-proxy">{{ r.clockInBy.name }}代</span>
-          </div>
-        </div>
-        <div v-if="!records.length && loadError" class="no-records">加载失败，下拉重试</div>
-        <div class="rec-tip">点记录可查看打卡/审核流水</div>
+        </Transition>
       </template>
     </van-pull-refresh>
 
@@ -417,4 +425,7 @@ watch(
 .rec-review { font-size: 12px; color: #ee0a24; font-weight: 600; padding: 2px 6px; }
 .rec-review.dim2 { color: #969799; font-weight: 400; }
 .rec-tip { text-align: center; color: #c8c9cc; font-size: 11px; padding: 12px 0 4px; }
+/* 本月记录切月过渡 */
+.fade-enter-active, .fade-leave-active { transition: opacity .16s ease; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>
