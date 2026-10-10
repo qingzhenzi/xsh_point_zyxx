@@ -34,13 +34,16 @@ export function fail(message: string, status = 400, extra?: Record<string, unkno
   );
 }
 
-/** 捕获异常并返回 500；生产环境隐藏内部错误细节，避免泄漏 Prisma/堆栈信息 */
+/** 提取可安全返回给客户端的错误文案：业务错误透传，其他（Prisma/网络/未知）一律通用文案不泄漏内部细节 */
+export function safeErrMsg(e: unknown, fallback: string): string {
+  return e instanceof BizError ? e.message : fallback;
+}
+
+/** 捕获异常并返回 500；任何环境都不透传内部错误细节（Prisma/堆栈/SQL），细节仅进服务端日志 */
 export function handleError(e: unknown, context?: string) {
   if (e instanceof BizError) return fail(e.message, e.status);
   console.error(`[api${context ? ":" + context : ""}]`, e);
-  if (process.env.NODE_ENV === "production") return fail("服务器内部错误，请稍后重试", 500);
-  const message = e instanceof Error ? e.message : "服务器内部错误";
-  return fail(message, 500);
+  return fail("服务器内部错误，请稍后重试", 500);
 }
 
 /** 业务错误：可预测、由调用方输入或状态导致，返回 4xx 而非 500 */

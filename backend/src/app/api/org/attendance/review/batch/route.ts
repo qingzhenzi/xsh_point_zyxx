@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
-import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { ok, fail, handleError, zodMessage , safeErrMsg } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { reviewAttendance } from "@/lib/attendance";
 import { notifyAttendanceReview } from "@/lib/notify";
@@ -105,7 +105,7 @@ export async function POST(req: Request) {
           operatorName: auth.user.name,
         }).catch(() => {});
       } catch (e) {
-        results.push({ recordId: id, ok: false, error: e instanceof Error ? e.message : "审核失败" });
+        results.push({ recordId: id, ok: false, error: safeErrMsg(e, "审核失败，请稍后重试") });
       }
     }
 

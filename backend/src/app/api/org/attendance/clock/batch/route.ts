@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { ok, fail, handleError, zodMessage } from "@/lib/response";
+import { ok, fail, handleError, zodMessage , safeErrMsg } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY, localDateAndMinute } from "@/lib/attendance";
 import { attendanceCodeExempt, verifyAttendanceCode, consumeAttendanceCode, canProxyAttendance } from "@/lib/attendance-verify";
@@ -113,7 +113,7 @@ export async function POST(req: Request) {
           retro: record.date < todayStr,
         }).catch(() => {});
       } catch (err) {
-        results.push({ memberId: id, name, ok: false, error: err instanceof Error ? err.message : "打卡失败" });
+        results.push({ memberId: id, name, ok: false, error: safeErrMsg(err, "打卡失败，请稍后重试") });
       }
     }
 
