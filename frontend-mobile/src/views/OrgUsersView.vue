@@ -6,11 +6,14 @@ import { showConfirmDialog, showToast } from "vant";
 import { orgApi, systemApi, type OrgUser, type PermissionCatalog } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest } from "@app/composables/latest";
 
 const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
+/** 竞态守卫：搜索/重拉时旧响应丢弃 */
+const L = useLatest();
 
 const list = ref<OrgUser[]>([]);
 const loading = ref(false);
@@ -18,16 +21,18 @@ const catalog = ref<PermissionCatalog | null>(null);
 
 async function load() {
   if (!ctx.orgId) return;
+  const s = L.begin();
   loading.value = true;
   try {
     const [d, c] = await Promise.all([
       orgApi.listOrgUsers(ctx.orgId, { page: 1, pageSize: 100 }),
       systemApi.getPermissions().catch(() => null),
     ]);
+    if (!L.is(s)) return;
     list.value = d.list;
     catalog.value = c;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) showToast(e instanceof Error ? e.message : "加载失败");
   } finally {
     loading.value = false;
   }
@@ -45,11 +50,13 @@ async function openInvite() {
 }
 
 async function loadCandidates(q: string) {
+  const s = L.begin();
   try {
     const d = await orgApi.candidates(ctx.orgId!, q || undefined);
+    if (!L.is(s)) return; // 搜索防抖后仍可能交错，旧响应丢弃
     candidates.value = d.list;
   } catch {
-    candidates.value = [];
+    if (L.is(s)) candidates.value = [];
   }
 }
 

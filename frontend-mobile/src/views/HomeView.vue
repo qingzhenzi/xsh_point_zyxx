@@ -8,6 +8,7 @@ import { myApi } from "@app/api/my";
 import { alertApi, orgApi, type Alert } from "@/api";
 import AlertPopup from "@app/components/AlertPopup.vue";
 import { hydrateObj, trackSync, writeCache } from "@app/utils/dataCache";
+import { useLatest, withRefresh } from "@app/composables/latest";
 
 // keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
 defineOptions({ name: "HomeView" });
@@ -18,22 +19,27 @@ const ctx = useOrgCtx();
 
 const summary = ref<Awaited<ReturnType<typeof myApi.summary>> | null>(null);
 const loading = ref(false);
+/** 竞态守卫：快速刷新/切组织时旧响应丢弃 */
+const L = useLatest();
 /** 最近一次成功拉取时间：回访/回前台时超过 60s 才静默重验，避免无谓请求 */
 let lastLoadAt = 0;
 
 async function loadSummary() {
   const orgId = ctx.orgId;
   if (!orgId) return;
+  const s = L.begin();
   loading.value = true;
   try {
-    summary.value = await trackSync(() => myApi.summary(orgId));
+    const d = await trackSync(() => myApi.summary(orgId));
+    if (!L.is(s)) return; // 快速刷新/切组织时旧响应丢弃
+    summary.value = d;
     writeCache(`home:sum:${orgId}`, summary.value);
     lastLoadAt = Date.now();
   } catch {
     // 保留已有数据（可能是缓存兕底），仅无数据时置空
-    if (!summary.value) summary.value = null;
+    if (L.is(s) && !summary.value) summary.value = null;
   } finally {
-    loading.value = false;
+    if (L.is(s)) loading.value = false;
   }
 }
 
@@ -56,17 +62,15 @@ onMounted(() => {
   document.addEventListener("visibilitychange", onVisible);
 });
 
-// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验（角标同步状态随之更新）
+// keep-alive 页回访：无条件重验（用户明确在意新鲜度）；PWA 回前台仍 60s 节流
 let activatedOnce = false;
 onActivated(() => {
   if (!activatedOnce) {
     activatedOnce = true;
     return; // 首次 activated 紧随 mounted，避免双请求
   }
-  if (Date.now() - lastLoadAt > 60_000) {
-    loadSummary();
-    loadBanners();
-  }
+  loadSummary();
+  loadBanners();
 });
 function onVisible() {
   if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) {
@@ -97,9 +101,11 @@ const sysAlert = ref<Alert | null>(null);
 const alertClosed = ref(false);
 async function loadBanners() {
   const orgId = ctx.orgId;
+  const s = L.begin();
   const jobs: Promise<void>[] = [
     trackSync(() => alertApi.list({ page: 1, pageSize: 1 }))
       .then((d) => {
+        if (!L.is(s)) return;
         sysAlert.value = d.list[0] ?? null;
         alertClosed.value = false;
       })
@@ -109,6 +115,7 @@ async function loadBanners() {
     jobs.push(
       trackSync(() => orgApi.listAlerts(orgId, { page: 1, pageSize: 1 }))
         .then((d) => {
+          if (!L.is(s)) return;
           orgAlert.value = d.list[0] ?? null;
           orgAlertClosed.value = false;
         })
@@ -168,14 +175,12 @@ function onTap(item: GridItem) {
 
 const refreshing = ref(false);
 async function refresh() {
-  try {
+  navigator.vibrate?.(10);
+  await withRefresh(refreshing, async () => {
     await ctx.load(true).catch(() => {});
     await loadSummary();
     loadBanners();
-    navigator.vibrate?.(10);
-  } finally {
-    refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
-  }
+  });
 }
 </script>
 

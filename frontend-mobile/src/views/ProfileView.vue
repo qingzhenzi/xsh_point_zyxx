@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onActivated, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { authApi, orgApi, userApi, type Org } from "@/api";
@@ -21,6 +21,16 @@ onMounted(() => {
   idle(() => {
     import("@app/views/SettingsView.vue").catch(() => {});
   });
+});
+
+// keep-alive 页回访：刷新组织上下文（成员身份/权限可能被管理员变更）
+let activatedOnce = false;
+onActivated(() => {
+  if (!activatedOnce) {
+    activatedOnce = true;
+    return; // 首次 activated 紧随 mounted，避免双请求
+  }
+  void ctx.load().catch(() => {});
 });
 
 const showOrgPicker = ref(false);

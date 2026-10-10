@@ -8,6 +8,7 @@ import { computed, reactive, ref } from "vue";
 import { showConfirmDialog, showToast, type UploaderFileListItem } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+import { withRefresh } from "@app/composables/latest";
 import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
@@ -68,11 +69,14 @@ async function loadPage() {
 }
 
 function onRefresh() {
-  resume.abort(); // 用户下拉刷新：放弃重放缓冲，直接覆盖模式
-  page.value = 1;
-  finished.value = false;
-  loading.value = true;
-  loadPage();
+  navigator.vibrate?.(10);
+  void withRefresh(refreshing, async () => {
+    resume.abort(); // 用户下拉刷新：放弃重放缓冲，直接覆盖模式
+    page.value = 1;
+    finished.value = false;
+    loading.value = true;
+    await loadPage();
+  });
 }
 
 /** 缓存兕底：冷启动/离线先渲染上次数据（角标提示新鲜度），后台拉最新替换 */

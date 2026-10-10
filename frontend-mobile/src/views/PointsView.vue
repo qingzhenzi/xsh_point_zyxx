@@ -8,11 +8,14 @@ import PointAttaches from "@app/components/PointAttaches.vue";
 import { dayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { createResume, hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
+import { useLatest, withRefresh } from "@app/composables/latest";
 
 // keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
 defineOptions({ name: "PointsView" });
 
 const ctx = useOrgCtx();
+/** 竞态守卫：切日期/月份/快速刷新时旧响应后到直接丢弃 */
+const L = useLatest();
 
 const summary = ref<MySummary | null>(null);
 const loadingSummary = ref(false);
@@ -43,6 +46,7 @@ let lastLoadAt = 0;
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
+  const s = L.begin();
   if (reset) {
     if (!resumeBoot) resume.abort(); // 用户主动刷新/切日期：放弃重放缓冲，直接覆盖模式
     page.value = 1;
@@ -58,6 +62,7 @@ async function loadPage(reset = false) {
         ...(dateTo.value && { endDate: dateTo.value }),
       })
     );
+    if (!L.is(s)) return; // 快速切日期/tab 时旧响应后到，丢弃
     total.value = data.total;
     if (resume.active) {
       // 缓冲式重放：补齐到原进度前不触碰列表，避免先缩到一页再逐页增长的闪烁
@@ -83,11 +88,13 @@ async function loadPage(reset = false) {
     hadCache.value = false;
   } catch (e) {
     resume.abort(); // 重放失败：保留原列表（缓存数据），回归直接覆盖模式
-    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
-    finished.value = true;
+    if (L.is(s) && !hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (L.is(s)) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -115,18 +122,20 @@ function openDetail(l: MyPointLog) {
 }
 
 async function onRefresh() {
-  const orgId = ctx.orgId;
-  if (orgId) {
-    try {
-      summary.value = await trackSync(() => myApi.summary(orgId));
-      writeCache(`pts:sum:${orgId}`, summary.value);
-      lastLoadAt = Date.now();
-    } catch {
-      /* 概要失败不阻塞流水 */
-    }
-  }
-  loadPage(true);
   navigator.vibrate?.(10);
+  await withRefresh(refreshing, async () => {
+    const orgId = ctx.orgId;
+    if (orgId) {
+      try {
+        summary.value = await trackSync(() => myApi.summary(orgId));
+        writeCache(`pts:sum:${orgId}`, summary.value);
+        lastLoadAt = Date.now();
+      } catch {
+        /* 概要失败不阻塞流水 */
+      }
+    }
+    await loadPage(true);
+  });
 }
 
 /* ---------- 时间筛选（对齐桌面 DateRangeQuick 常用区间） ---------- */
@@ -168,14 +177,17 @@ function onCalConfirm(dates: [Date, Date]) {
 async function loadSummary() {
   const orgId = ctx.orgId;
   if (!orgId) return;
+  const s = L.begin();
   loadingSummary.value = true;
   try {
-    summary.value = await trackSync(() => myApi.summary(orgId));
+    const d = await trackSync(() => myApi.summary(orgId));
+    if (!L.is(s)) return;
+    summary.value = d;
     writeCache(`pts:sum:${orgId}`, summary.value);
   } catch {
     /* 空：保留缓存/现状 */
   } finally {
-    loadingSummary.value = false;
+    if (L.is(s)) loadingSummary.value = false;
   }
 }
 
@@ -197,14 +209,14 @@ onMounted(() => {
   document.addEventListener("visibilitychange", onVisible);
 });
 
-// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验（概要 + 流水第一页）
+// keep-alive 页回访：无条件重验（概要 + 流水第一页）；PWA 回前台仍 60s 节流
 let activatedOnce = false;
 onActivated(() => {
   if (!activatedOnce) {
     activatedOnce = true;
     return;
   }
-  if (Date.now() - lastLoadAt > 60_000) revalidate();
+  revalidate();
 });
 function onVisible() {
   if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) revalidate();
@@ -218,8 +230,7 @@ function revalidate() {
       summary.value = s;
       writeCache(`pts:sum:${orgId}`, s);
     })
-    .catch(() => {});
-  // 缓冲式重验：当前列表进度为目标，补齐后一次性覆盖，不缩水不闪烁
+    .catch(() => {});  // 缓冲式重验：当前列表进度为目标，补齐后一次性覆盖，不缩水不闪烁
   resume.start(page.value);
   resumeBoot = true;
   loadPage(true);

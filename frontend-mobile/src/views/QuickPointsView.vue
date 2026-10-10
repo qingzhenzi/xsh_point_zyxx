@@ -6,11 +6,14 @@ import { orgApi, type OrgMember, type PointTemplate, type TimeSlot } from "@/api
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest, withRefresh } from "@app/composables/latest";
 
 const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
+/** 竞态守卫：搜索/快速刷新时旧响应丢弃 */
+const L = useLatest();
 
 /* ---------- 第一步：选成员（多选） ---------- */
 interface MemberItem {
@@ -27,15 +30,13 @@ const q = ref("");
 const refreshing = ref(false);
 
 async function onRefreshMembers() {
-  try {
-    await loadMembers(true);
-  } finally {
-    refreshing.value = false; // 下拉刷新收尾，避免一直显示"刷新中"
-  }
+  navigator.vibrate?.(10);
+  await withRefresh(refreshing, () => loadMembers(true));
 }
 
 async function loadMembers(reset = false) {
   if (!ctx.orgId) return;
+  const s = L.begin();
   if (reset) {
     memberPage.value = 1;
     memberFinished.value = false;
@@ -48,6 +49,7 @@ async function loadMembers(reset = false) {
       active: true,
       q: q.value || undefined,
     });
+    if (!L.is(s)) return; // 搜索/快速刷新时旧响应丢弃
     const list: MemberItem[] = (data.list as unknown as OrgMember[]).map((m) => ({
       id: m.id,
       name: m.name,
@@ -57,10 +59,12 @@ async function loadMembers(reset = false) {
     if (members.value.length >= data.total || list.length < 30) memberFinished.value = true;
     else memberPage.value += 1;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载成员失败");
-    memberFinished.value = true;
+    if (L.is(s)) {
+      showToast(e instanceof Error ? e.message : "加载成员失败");
+      memberFinished.value = true;
+    }
   } finally {
-    memberLoading.value = false;
+    if (L.is(s)) memberLoading.value = false;
   }
 }
 

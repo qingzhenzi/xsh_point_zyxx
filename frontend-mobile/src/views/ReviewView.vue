@@ -8,6 +8,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest, withRefresh } from "@app/composables/latest";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
@@ -15,6 +16,8 @@ const onBack = useSafeBack();
 const router = useRouter();
 const auth = useAuthStore();
 const ctx = useOrgCtx();
+/** 竞态守卫：快速切「待审/已审」tab 时旧响应丢弃 */
+const L = useLatest();
 
 const tab = ref<"open" | "closed">("open");
 const items = ref<ScheduleChangeRequest[]>([]);
@@ -47,6 +50,7 @@ function bootLoad() {
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
+  const s = L.begin();
   if (reset) {
     if (!resumeBoot) resume.abort(); // 用户下拉刷新：放弃重放缓冲，直接覆盖模式
     page.value = 1;
@@ -62,6 +66,7 @@ async function loadPage(reset = false) {
         active: "true",
       })
     );
+    if (!L.is(s)) return; // 快速切「待审/已审」tab 时旧响应丢弃
     total.value = data.total;
     if (resume.active) {
       const r = resume.push(data.list, data.total, pageSize, page.value);
@@ -82,11 +87,13 @@ async function loadPage(reset = false) {
     hadCache.value = false;
   } catch (e) {
     resume.abort(); // 重放失败：保留原列表（缓存数据）
-    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
-    finished.value = true;
+    if (L.is(s) && !hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (L.is(s)) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -97,8 +104,8 @@ function switchTab(t: "open" | "closed") {
 }
 
 function onRefresh() {
-  loadPage(true);
   navigator.vibrate?.(10);
+  void withRefresh(refreshing, () => loadPage(true));
 }
 
 onMounted(() => {

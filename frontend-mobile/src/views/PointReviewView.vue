@@ -8,6 +8,7 @@ import { computed, reactive, ref } from "vue";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+import { withRefresh } from "@app/composables/latest";
 import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
@@ -102,7 +103,8 @@ function resetAndLoad(keepResume = false) {
 }
 
 function onRefresh() {
-  resetAndLoad();
+  navigator.vibrate?.(10);
+  void withRefresh(refreshing, () => resetAndLoad());
 }
 
 function switchTab(name: string | number) {

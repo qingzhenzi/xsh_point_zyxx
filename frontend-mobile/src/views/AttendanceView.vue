@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+import { withRefresh } from "@app/composables/latest";
 import { attendanceApi, type AttendanceRecord, type AttendanceSlot, type AttendanceSetting } from "@/api";
 import ClockDialog from "@app/components/attendance/ClockDialog.vue";
 import ProxySheet from "@app/components/attendance/ProxySheet.vue";
@@ -165,7 +166,7 @@ watch(
       </template>
     </van-nav-bar>
 
-    <van-pull-refresh v-model="loading" @refresh="loadAll">
+    <van-pull-refresh v-model="loading" @refresh="() => withRefresh(loading, loadAll)">
       <!-- 加载失败（网络/服务异常）：与「未启用」区分，避免异常空响应被误报成未启用 -->
       <van-empty v-if="loadError && !loading" image="network" description="加载失败，请检查网络后重试">
         <van-button round type="primary" size="small" @click="loadAll">重新加载</van-button>

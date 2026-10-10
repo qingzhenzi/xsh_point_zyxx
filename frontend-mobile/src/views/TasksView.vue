@@ -8,6 +8,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest, withRefresh } from "@app/composables/latest";
 
 const onBack = useSafeBack();
 
@@ -20,9 +21,12 @@ const loading = ref(false);
 const finished = ref(false);
 const refreshing = ref(false);
 const active = ref(true);
+/** 竞态守卫：快速切「在用/已归档」或连点刷新时旧响应丢弃 */
+const L = useLatest();
 
 async function loadPage(reset = false) {
   if (!ctx.orgId) return;
+  const s = L.begin();
   if (reset) {
     page.value = 1;
     finished.value = false;
@@ -30,15 +34,20 @@ async function loadPage(reset = false) {
   loading.value = true;
   try {
     const d = await orgApi.scheduleTask.list(ctx.orgId, { page: page.value, pageSize: 20, active: active.value ? "true" : "false" });
+    if (!L.is(s)) return;
     list.value = reset ? d.list : [...list.value, ...d.list];
     if (list.value.length >= d.total || d.list.length < 20) finished.value = true;
     else page.value += 1;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
-    finished.value = true;
+    if (L.is(s)) {
+      showToast(e instanceof Error ? e.message : "加载失败");
+      finished.value = true;
+    }
   } finally {
-    loading.value = false;
-    refreshing.value = false; // 下拉刷新收尾：无论成败都复位，避免一直显示"刷新中"
+    if (L.is(s)) {
+      loading.value = false;
+      refreshing.value = false; // 下拉刷新收尾：无论成败都复位，避免一直显示"刷新中"
+    }
   }
 }
 
@@ -434,7 +443,7 @@ onMounted(async () => {
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage(true)" />
     </div>
 
-    <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); loadPage(true); }">
+    <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); void withRefresh(refreshing, () => loadPage(true)); }">
       <div v-if="loading && !list.length" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
         <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />

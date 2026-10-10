@@ -8,6 +8,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { withRefresh } from "@app/composables/latest";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
@@ -173,8 +174,8 @@ function boundEmail(m: OrgMember) {
 }
 
 function onRefresh() {
-  loadPage(true);
   navigator.vibrate?.(10);
+  void withRefresh(refreshing, () => loadPage(true));
 }
 
 /* ---------- 新增/编辑 ---------- */

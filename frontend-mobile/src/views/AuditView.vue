@@ -7,11 +7,14 @@ import { auditApi, type AuditLog, type AuditActorSummary } from "@/api";
 import { formatAuditDetailZh, formatAuditRaw } from "@/api/auditdict";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest, withRefresh } from "@app/composables/latest";
 
 const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
+/** 竞态守卫：快速切 tab/筛选时旧响应丢弃 */
+const L = useLatest();
 
 const mode = ref<"logs" | "actors">("logs");
 const items = ref<AuditLog[]>([]);
@@ -110,6 +113,7 @@ const listParams = () => ({
 
 async function loadPage(reset = false) {
   if (!ctx.orgId) return;
+  const s = L.begin();
   if (reset) {
     page.value = 1;
     finished.value = false;
@@ -117,16 +121,21 @@ async function loadPage(reset = false) {
   loading.value = true;
   try {
     const data = await auditApi.list({ ...listParams(), page: page.value, pageSize });
+    if (!L.is(s)) return; // 快速切筛选/操作人时旧响应丢弃
     total.value = data.total;
     items.value = reset ? data.list : [...items.value, ...data.list];
     if (items.value.length >= data.total || data.list.length < pageSize) finished.value = true;
     else page.value += 1;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
-    finished.value = true;
+    if (L.is(s)) {
+      showToast(e instanceof Error ? e.message : "加载失败");
+      finished.value = true;
+    }
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (L.is(s)) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -135,14 +144,16 @@ const actors = ref<AuditActorSummary[]>([]);
 const actorsLoading = ref(false);
 async function loadActors() {
   if (!ctx.orgId) return;
+  const s = L.begin();
   actorsLoading.value = true;
   try {
     const d = await auditApi.actors({ orgId: ctx.orgId });
+    if (!L.is(s)) return;
     actors.value = d.list ?? [];
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) showToast(e instanceof Error ? e.message : "加载失败");
   } finally {
-    actorsLoading.value = false;
+    if (L.is(s)) actorsLoading.value = false;
   }
 }
 
@@ -168,8 +179,8 @@ function onSearch() {
   searchTimer = setTimeout(() => loadPage(true), 350);
 }
 function onRefresh() {
-  loadPage(true);
   navigator.vibrate?.(10);
+  void withRefresh(refreshing, () => loadPage(true));
 }
 
 const exporting = ref(false);
@@ -264,7 +275,7 @@ function fmt(iso: string) {
     </template>
 
     <template v-else>
-      <van-pull-refresh v-model="refreshing" @refresh="() => { loadActors(); refreshing = false; }">
+      <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); void withRefresh(refreshing, () => loadActors()); }">
         <van-loading v-if="actorsLoading" class="pg-pad" vertical>加载中…</van-loading>
         <div v-for="a in actors" :key="a.id" class="m-card actor-row" @click="pickActor(a)">
           <div class="actor-top">

@@ -12,6 +12,7 @@ import { dayKey } from "@app/utils/day";
 import { fmtDate } from "@app/utils/datetime";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 import { useSafeBack } from "@app/composables/navigation";
+import { withRefresh } from "@app/composables/latest";
 
 const onBack = useSafeBack();
 
@@ -222,13 +223,14 @@ function reload() {
   page.value = 1;
   finished.value = false;
   list.value = [];
-  loadPage();
+  return loadPage();
 }
 
 function onRefresh() {
-  refreshing.value = true;
-  reload();
-  refreshing.value = false;
+  navigator.vibrate?.(10);
+  void withRefresh(refreshing, async () => {
+    await reload();
+  });
 }
 
 /* ---------- 按天折叠（同公示页：天卡片，仅一天有记录时默认展开） ---------- */

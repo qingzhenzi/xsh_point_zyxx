@@ -5,11 +5,14 @@ import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import { systemApi, alertApi, userApi, orgApi, auditApi, type SystemStatus, type Alert, type User, type PermissionCatalog, type PermDef, type PermTemplate, type MailQueueResp, type MailTarget, type ScheduledTask, type ScheduledTaskRun, type LoadSnapshot, type AuditLog } from "@/api";
 import { useAuthStore } from "@/stores/auth";
+/** 竞态守卫：系统页多 tab/告警列表快速刷新时旧响应丢弃 */
+const L = useLatest();
 import { fmtDateTime } from "@app/utils/datetime";
 import PermEditor from "@app/components/PermEditor.vue";
 import RangeChips from "@app/components/RangeChips.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest, withRefresh } from "@app/composables/latest";
 
 const onBack = useSafeBack();
 
@@ -486,6 +489,7 @@ const SA_TAG: Record<string, { text: string; color: "danger" | "warning" | "prim
 };
 
 async function loadSysAlerts(reset = false) {
+  const s = L.begin();
   if (reset) {
     saPage.value = 1;
     saFinished.value = false;
@@ -494,15 +498,20 @@ async function loadSysAlerts(reset = false) {
   saLoading.value = true;
   try {
     const d = await auditApi.list({ scope: "task", action: "alert,reconcile", operatorType: "system", page: saPage.value, pageSize: 20 });
+    if (!L.is(s)) return; // 快速刷新/分页时旧响应丢弃
     sysAlerts.value = saPage.value === 1 ? d.list : [...sysAlerts.value, ...d.list];
     saFinished.value = sysAlerts.value.length >= d.total;
     saPage.value += 1;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
-    saFinished.value = true;
+    if (L.is(s)) {
+      showToast(e instanceof Error ? e.message : "加载失败");
+      saFinished.value = true;
+    }
   } finally {
-    saLoading.value = false;
-    saRefreshing.value = false;
+    if (L.is(s)) {
+      saLoading.value = false;
+      saRefreshing.value = false;
+    }
   }
 }
 
@@ -1322,7 +1331,7 @@ onMounted(() => {
       </van-tab>
       <van-tab title="系统告警">
         <div class="sa-tip">看门狗与定时任务产生的系统级异常：负载超标、任务连续失败、每日对账偏差等（同时会邮件通知订阅者）</div>
-        <van-pull-refresh v-model="saRefreshing" @refresh="loadSysAlerts(true)">
+        <van-pull-refresh v-model="saRefreshing" @refresh="() => withRefresh(saRefreshing, () => loadSysAlerts(true))">
           <van-list v-model:loading="saLoading" :finished="saFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadSysAlerts()">
             <van-empty v-if="!sysAlerts.length && saFinished" description="暂无系统告警，一切正常" image="search" />
             <div v-for="a in sysAlerts" :key="a.id" class="m-card sa-card" @click="saExpanded = saExpanded === a.id ? '' : a.id">

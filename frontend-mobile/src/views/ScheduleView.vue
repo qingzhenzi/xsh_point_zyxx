@@ -6,12 +6,15 @@ import { orgApi, type Schedule } from "@/api";
 import { fmtDateTime } from "@app/utils/datetime";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { useLatest, withRefresh } from "@app/composables/latest";
 
 // keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
 defineOptions({ name: "ScheduleView" });
 
 const router = useRouter();
 const ctx = useOrgCtx();
+/** 竞态守卫：切筛选/月份/代打卡视图时旧响应后到直接丢弃 */
+const L = useLatest();
 
 const items = ref<Schedule[]>([]);
 const total = ref(0);
@@ -58,6 +61,7 @@ async function loadPage(reset = false) {
   const orgId = ctx.orgId;
   if (!orgId) return;
   if (proxy.value === "1") return loadProxyAll();
+  const s = L.begin();
   if (reset) {
     if (!resumeBoot) resume.abort(); // 用户主动刷新/筛选/搜索：放弃重放缓冲，直接覆盖模式
     page.value = 1;
@@ -75,6 +79,7 @@ async function loadPage(reset = false) {
         ...(proxy.value === "1" && { proxy: "1" }),
       })
     );
+    if (!L.is(s)) return; // 快速切筛选/月份时旧响应后到，丢弃（列表与筛选不符的根因）
     memberName.value = data.memberName ?? memberName.value;
     total.value = data.total;
     if (resume.active) {
@@ -100,11 +105,13 @@ async function loadPage(reset = false) {
   } catch (e) {
     // 有缓存兕底时静默（角标已提示「缓存数据」），避免每次离线都弹 toast
     resume.abort(); // 重放失败：保留原列表（缓存数据），回归直接覆盖模式
-    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
-    finished.value = true;
+    if (L.is(s) && !hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (L.is(s)) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -113,13 +120,16 @@ async function loadPage(reset = false) {
 async function loadProxyAll() {
   const orgId = ctx.orgId;
   if (!orgId) return;
+  const s = L.begin();
   loading.value = true;
   try {
     const first = await trackSync(() => orgApi.mySchedule.list(orgId, { page: 1, pageSize: 100, proxy: "1" }));
+    if (!L.is(s)) return;
     const all: Schedule[] = [...first.list];
     let total = first.total;
     for (let p = 2; all.length < total && p <= 10; p++) {
       const d = await trackSync(() => orgApi.mySchedule.list(orgId, { page: p, pageSize: 100, proxy: "1" }));
+      if (!L.is(s)) return; // 中途切走即中止后续分页
       all.push(...d.list);
       total = d.total;
     }
@@ -130,17 +140,19 @@ async function loadProxyAll() {
     lastLoadAt = Date.now();
     hadCache.value = false;
   } catch (e) {
-    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
-    finished.value = true;
+    if (L.is(s) && !hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (L.is(s)) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
 function onRefresh() {
-  loadPage(true);
   navigator.vibrate?.(10);
+  void withRefresh(refreshing, () => loadPage(true));
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -210,14 +222,14 @@ onMounted(() => {
   document.addEventListener("visibilitychange", onVisible);
 });
 
-// keep-alive 页回访 / PWA 回前台：数据超过 60s 静默重验（缓冲式补齐，不缩水）
+// keep-alive 页回访：无条件重验（缓冲式补齐，不缩水）；PWA 回前台仍 60s 节流
 let activatedOnce = false;
 onActivated(() => {
   if (!activatedOnce) {
     activatedOnce = true;
     return;
   }
-  if (Date.now() - lastLoadAt > 60_000) revalidate();
+  revalidate();
 });
 function onVisible() {
   if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 60_000) revalidate();

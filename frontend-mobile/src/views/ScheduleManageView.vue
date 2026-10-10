@@ -22,6 +22,7 @@ import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+import { useLatest, withRefresh } from "@app/composables/latest";
 import { hydrateObj, trackSync, writeCache } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
@@ -58,6 +59,8 @@ function onSearch() {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => loadPage(), 350);
 }
+/** 竞态守卫：快速切状态/过期/搜索时旧响应后到直接丢弃 */
+const L = useLatest();
 
 /** 全量拉取：组日程按 batchId 聚合需要完整数据；后端单页上限 100（pageSize 再大也被鈐到 100），循环翻页取完 */
 async function fetchAll(): Promise<Schedule[]> {
@@ -78,20 +81,24 @@ async function fetchAll(): Promise<Schedule[]> {
 async function loadPage() {
   const orgId = ctx.orgId;
   if (!orgId) return;
+  const s = L.begin();
   loading.value = true;
   try {
     const d = await trackSync(() => fetchAll());
+    if (!L.is(s)) return; // 快速切换时旧响应丢弃
     total.value = d.length;
     list.value = d;
     finished.value = true;
     // 只缓存默认视图（在用 + 无筛选），筛选结果不入缓存
     if (active.value && !status.value && !expired.value && !q.value) writeCache(`smg:${orgId}`, d);
   } catch (e) {
-    if (!hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
-    finished.value = true;
+    if (L.is(s) && !hadCache.value) showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) finished.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (L.is(s)) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -1043,7 +1050,7 @@ onMounted(async () => {
       </van-dropdown-menu>
     </div>
 
-    <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); loadPage(); }">
+    <van-pull-refresh v-model="refreshing" @refresh="() => { navigator.vibrate?.(10); void withRefresh(refreshing, () => loadPage()); }">
       <div v-if="loading && !list.length" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
         <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
