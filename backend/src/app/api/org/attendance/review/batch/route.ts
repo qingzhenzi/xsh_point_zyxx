@@ -11,7 +11,7 @@ const batchSchema = z.object({
   orgId: z.string().min(1),
   /** 待审核记录 id（去重后逐条独立事务，单条失败不影响其余） */
   recordIds: z.array(z.string().min(1)).min(1).max(100),
-  /** 审核结论：done 完成（必选积分模板发分）/ questioned 疑问（可选模板发分） */
+  /** 审核结论：done 完成（下班必选模板发分）/ questioned 未完成（可选模板发分，可扣分） */
   targetType: z.enum(["done", "questioned"]),
   /** 积分模板（done 必填；questioned 选填；批量固定分/范围分规则同单条审核） */
   pointTemplateId: z.string().optional(),
@@ -42,8 +42,8 @@ export async function POST(req: Request) {
     const wr = await canWriteOrg(auth.user, orgId, "org.attendance.review");
     if (!wr.ok) return fail(wr.error, wr.status);
 
-    // 发分规则同单条审核：上班不发分；下班完成才发分；疑问不发放（无 target 保持整条完成发分的旧语义）
-    const willIssue = target === "in" ? false : target === "out" ? targetType === "done" : targetType === "done";
+    // 发分规则同单条审核：上班永不发分；下班「完成」必发分、「未完成」选了模板才发；无 target 保持旧语义
+    const willIssue = target === "in" ? false : targetType === "done" ? true : !!pointTemplateId;
     if (targetType === "done" && willIssue && !pointTemplateId) return fail("下班审核标记完成需选择积分模板", 400);
 
     const self = await prisma.orgMember.findFirst({

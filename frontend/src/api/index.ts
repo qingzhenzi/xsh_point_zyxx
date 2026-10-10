@@ -1919,6 +1919,8 @@ export interface AttendanceSetting {
   requireNote: boolean;
   /** 默认下班积分模板：下班审核「完成」时按此发放（null = 审核时手动选择） */
   outTemplateId: string | null;
+  /** 默认未完成积分模板：下班审核「未完成」时按此模板发放（可配扣分模板；null = 不发放） */
+  outQuestionedTemplateId: string | null;
 }
 
 /** 考勤时段（时段模式可选项；来自组织 TimeSlot） */
@@ -1947,7 +1949,7 @@ export interface AttendanceRecord {
   clockOutByMemberId?: string | null;
   /** normal/late/early/late_early；absent 占位无 id */
   status: string;
-  /** 审核状态：pending 待审核 / done 完成 / questioned 有疑问 */
+  /** 审核状态：pending 待审核 / done 完成 / questioned 未完成 */
   reviewStatus?: string;
   /** 审核针对的打卡：in 上班 / out 下班（空 = 整条记录） */
   reviewTarget?: string | null;
@@ -2001,6 +2003,7 @@ export interface AttendanceSettingInput {
   requireNote?: boolean;
   /** 默认下班积分模板（null/空 = 清除） */
   outTemplateId?: string | null;
+  outQuestionedTemplateId?: string | null;
 }
 
 export const attendanceApi = {
@@ -2107,7 +2110,7 @@ export const attendanceApi = {
       total: number;
       results: { memberId: string; name: string; ok: boolean; status?: string; error?: string }[];
     }>({ method: "POST", url: "/org/attendance/clock/batch", data }),
-  /** 审核（需 org.attendance.review）：done 完成必选模板发分；questioned 疑问可选模板发分；可重复审核覆盖（旧发分自动归档） */
+  /** 审核（需 org.attendance.review）：done 完成下班必选模板发分；questioned 未完成可选模板发分（可扣分）；可重复审核覆盖（旧发分自动归档） */
   review: (data: {
     orgId: string;
     recordId: string;

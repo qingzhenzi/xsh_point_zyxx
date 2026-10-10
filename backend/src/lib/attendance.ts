@@ -4,7 +4,7 @@
  *   两种模式：固定班次（workdays/workStart/workEnd）或时间段模式（useTimeSlots，按组织 TimeSlot 逐段打卡）。
  *   requireNote 控制打卡是否必须填写原因；retroDays 限制补登范围。
  * - 记录：AttendanceRecord 固定班次每成员每日一条（slotKey="-"），时段模式每成员每日每时段一条（slotKey=时段 id）。
- * - 审核：打卡后由持考勤审核权限者标记 done（完成，必选积分模板发分）或 questioned（疑问，可选模板发分）。
+ * - 审核：打卡后由持考勤审核权限者标记 done（完成）或 questioned（未完成）。下班打卡「完成」必发分；「未完成」选了模板即发分（可配扣分模板）；上班审核仅标记状态不发分。
  * - 事件流：打卡/补登/审核全动作写 AttendanceEvent（支持附件），审核发分走 issueTemplatePoints（流水+余额+通知）。
  * - 代打卡：持 member.attendance.proxy 权限的成员可为本组织任意启用中成员打卡（写入操作人留痕）。
  * - 状态：打卡时即时计算 normal/late/early/late_early；补登视为正常。
@@ -29,7 +29,7 @@ export const ATTENDANCE_STATUS: Record<string, string> = {
 export const ATTENDANCE_REVIEW_STATUS: Record<string, string> = {
   pending: "待审核",
   done: "完成",
-  questioned: "有疑问",
+  questioned: "未完成",
 };
 
 /** 事件类型文案 */
@@ -37,7 +37,7 @@ export const ATTENDANCE_EVENT_TYPE: Record<string, string> = {
   clock_in: "上班打卡",
   clock_out: "下班打卡",
   review_done: "审核完成",
-  review_questioned: "审核疑问",
+  review_questioned: "审核未完成",
 };
 
 /** 固定班次记录的 slotKey 占位（时段模式存时段 id） */
@@ -341,7 +341,7 @@ export async function clockAttendance(args: {
 }
 
 /**
- * 考勤审核：标记完成（必选积分模板发分）或疑问（可选模板发分）。
+ * 考勤审核：标记完成或未完成。下班「完成」必选模板发分；「未完成」可选模板发分（可扣分）；上班仅标记状态。
  * 事务内发分（issueTemplatePoints：流水 + 余额 + 通知）→ 写审核事件 → 回写记录审核字段。
  * 可重复审核（覆盖结论；每次独立事件与发分）。
  */
@@ -366,11 +366,11 @@ export async function reviewAttendance(args: {
   if (record.active === false) throw new BizError("记录已归档，无法审核", 400);
   if (!record.clockInAt) throw new BizError("该记录未打上班卡，无法审核", 400);
 
-  // 发分规则：积分只在下班打卡审核「完成」时发放（无 target 的旧路径/桌面端保持整条完成发分）；
-  // 上班打卡审核仅标记状态不产生积分流水；疑问一律不发放（复审会归档旧流水）
-  const willIssue =
-    args.target === "in" ? false : args.target === "out" ? args.targetType === "done" : args.targetType === "done";
-  if (args.targetType === "done" && willIssue && !args.pointTemplateId) {
+  // 发分规则：上班打卡审核仅标记状态，永不产生积分流水；下班打卡「完成」必发分（模板必选）、
+  // 「未完成」选了模板才发分（可配扣分模板，如缺勤扣 1 分）；无 target（桌面/批量缺省）保持旧语义。
+  // 复审会归档旧流水并重算余额
+  const willIssue = args.target === "in" ? false : !!args.pointTemplateId;
+  if (args.targetType === "done" && args.target !== "in" && !args.pointTemplateId) {
     throw new BizError("下班审核标记完成需选择积分模板", 400);
   }
   if (!willIssue) {
@@ -386,7 +386,7 @@ export async function reviewAttendance(args: {
     select: { content: true },
   });
   const logNote = [
-    `考勤${args.targetType === "done" ? "完成" : "疑问"}${slotLabel}：${record.date}`,
+    `考勤${args.targetType === "done" ? "完成" : "未完成"}${slotLabel}：${record.date}`,
     ...(clockEvent?.content?.trim() ? [`打卡原因：${clockEvent.content.trim()}`] : []),
     ...(args.content?.trim() ? [`审核意见：${args.content.trim()}`] : []),
   ].join("｜");
@@ -448,7 +448,7 @@ export async function reviewAttendance(args: {
 
 /**
  * 复审时归档上次发分流水：active=false + 原因「复审：…」，并按 SUM(active) 重算余额。
- * 归档后若本次不发分（疑问且未选模板），余额重算在此完成；若随后发分，issueTemplatePoints 会再重算一次（结果一致）。
+ * 归档后若本次不发分（未选模板），余额重算在此完成；若随后发分，issueTemplatePoints 会再重算一次（结果一致）。
  */
 function archivePreviousPointLog(
   tx: Prisma.TransactionClient,
@@ -457,7 +457,7 @@ function archivePreviousPointLog(
   targetType: "done" | "questioned"
 ): Promise<number | null> {
   if (!record.pointLogId) return Promise.resolve(null);
-  const reason = `复审：${content || (targetType === "done" ? "重新审核，调整发放积分" : "标记疑问，撤回发放积分")}`;
+  const reason = `复审：${content || (targetType === "done" ? "重新审核，调整发放积分" : "标记未完成，撤回发放积分")}`;
   return archivePointLogTx(tx, record, reason).then((log) => (log ? log.point : null));
 }
 

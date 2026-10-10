@@ -419,7 +419,7 @@ export async function notifyAttendanceReview(
   }
 ) {
   if (!userId) return { queued: 0, skipped: 0 };
-  const act = evt.result === "done" ? "完成" : "有疑问";
+  const act = evt.result === "done" ? "完成" : "未完成";
   const subject = `【考勤审核】${evt.date} 打卡已审核：${act}`;
   const lines = [
     `${evt.memberName} 您好：`,

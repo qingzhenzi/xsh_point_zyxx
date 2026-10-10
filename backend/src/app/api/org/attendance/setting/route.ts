@@ -27,6 +27,7 @@ const putSchema = z.object({
   requireNote: z.boolean().optional(),
   /** 默认下班积分模板：下班审核「完成」时按此发放；null/空 = 清除（审核时手动选择） */
   outTemplateId: z.string().max(50).nullable().optional(),
+  outQuestionedTemplateId: z.string().max(50).nullable().optional(),
 });
 
 /** 组织考勤配置（登录即可读：成员端需知道是否启用/模式/班次以渲染打卡页） */
@@ -69,22 +70,30 @@ export async function PUT(req: Request) {
     const parsed = putSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, slotIds, outTemplateId, ...rest } = parsed.data;
+    const { orgId, slotIds, outTemplateId, outQuestionedTemplateId, ...rest } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.attendance.manage");
     if (!wr.ok) return fail(wr.error, wr.status);
 
     const invalid = validateSettingInput(rest);
     if (invalid) return fail(invalid, 400);
 
-    // 默认下班积分模板：空值 = 清除；非空须为本组织启用中的积分模板
+    // 默认下班/未完成积分模板：空值 = 清除；非空须为本组织启用中的积分模板
     let outTpl: string | null | undefined;
-    if (outTemplateId !== undefined) {
-      const v = (outTemplateId || "").trim();
-      if (!v) outTpl = null;
-      else {
+    let outQTpl: string | null | undefined;
+    for (const [raw, slot] of [
+      [outTemplateId, "outTpl"],
+      [outQuestionedTemplateId, "outQTpl"],
+    ] as const) {
+      if (raw === undefined) continue;
+      const v = (raw || "").trim();
+      if (!v) {
+        if (slot === "outTpl") outTpl = null;
+        else outQTpl = null;
+      } else {
         const tpl = await prisma.pointTemplate.findFirst({ where: { id: v, orgId, active: true }, select: { id: true } });
-        if (!tpl) return fail("默认下班积分模板无效", 400);
-        outTpl = v;
+        if (!tpl) return fail(slot === "outTpl" ? "默认下班积分模板无效" : "默认未完成积分模板无效", 400);
+        if (slot === "outTpl") outTpl = v;
+        else outQTpl = v;
       }
     }
 
@@ -101,8 +110,8 @@ export async function PUT(req: Request) {
 
     const setting = await prisma.attendanceSetting.upsert({
       where: { orgId },
-      create: { orgId, ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }), ...(outTpl !== undefined && { outTemplateId: outTpl }) },
-      update: { ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }), ...(outTpl !== undefined && { outTemplateId: outTpl }) },
+      create: { orgId, ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }), ...(outTpl !== undefined && { outTemplateId: outTpl }), ...(outQTpl !== undefined && { outQuestionedTemplateId: outQTpl }) },
+      update: { ...rest, ...(slotIdsJson !== undefined && { slotIds: slotIdsJson }), ...(outTpl !== undefined && { outTemplateId: outTpl }), ...(outQTpl !== undefined && { outQuestionedTemplateId: outQTpl }) },
     });
 
     await recordAudit({

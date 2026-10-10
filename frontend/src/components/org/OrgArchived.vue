@@ -30,7 +30,7 @@ const total = computed(
 );
 
 const ATT_STATUS_TEXT: Record<string, string> = { normal: "正常", late: "迟到", early: "早退", late_early: "迟到+早退" };
-const ATT_REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "有疑问" };
+const ATT_REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "未完成" };
 
 const memberTable = ref<TableInstance>();
 const selection = ref<OrgMember[]>([]);

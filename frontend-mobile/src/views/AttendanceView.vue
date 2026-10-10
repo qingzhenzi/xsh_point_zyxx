@@ -3,7 +3,7 @@
  * 上班打卡（移动端）
  * - 双模式：固定班次（workdays/workStart/workEnd）或时间段（按组织 TimeSlot 逐段打卡）
  * - 打卡弹窗：原因（按配置必填）+ 附件（先传后提）+ 代打卡补登日期
- * - 审核流（org.attendance.review）：标记完成（必选积分模板发分）/ 有疑问（可选模板发分），可重复审核
+ * - 审核流（org.attendance.review）：标记完成（下班必选模板发分）/ 未完成（可选模板发分，可扣分），可重复审核
  * - 事件流：打卡/补登/审核全动作留痕（含附件），随时查看
  * - 考勤管理（org.attendance.manage）：模式/班次/时段/阈值配置 + 全员记录（审核过滤）
  */
@@ -30,9 +30,9 @@ const ctx = useOrgCtx();
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 const STATUS_TEXT: Record<string, string> = { normal: "正常", late: "迟到", early: "早退", late_early: "迟到+早退" };
 const STATUS_TAG: Record<string, string> = { normal: "success", late: "warning", early: "warning", late_early: "danger", absent: "default" };
-const REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "有疑问" };
+const REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "未完成" };
 const REVIEW_TAG: Record<string, string> = { pending: "warning", done: "success", questioned: "danger" };
-const EVENT_TEXT: Record<string, string> = { clock_in: "上班打卡", clock_out: "下班打卡", review_done: "审核完成", review_questioned: "审核疑问", archive: "归档", restore: "恢复" };
+const EVENT_TEXT: Record<string, string> = { clock_in: "上班打卡", clock_out: "下班打卡", review_done: "审核完成", review_questioned: "审核未完成", archive: "归档", restore: "恢复" };
 
 const setting = ref<AttendanceSetting | null>(null);
 const today = ref("");
@@ -407,7 +407,22 @@ function memberTodayStatus(memberId: string): AttendanceRecord | undefined {
   return proxyRecords.value.find((r) => r.orgMemberId === memberId);
 }
 function memberTodayTimes(memberId: string): number {
-  return proxyRecords.value.filter((r) => r.orgMemberId === memberId).length;
+  return proxyRecords.value.filter((r) => r.orgMemberId === memberId && r.clockInAt).length;
+}
+/** 成员今日打卡进度：应打 = 启用时段数（固定班次为 1）；已打 = 有上班卡的记录数 */
+function memberTodayProgress(memberId: string): { done: number; todo: number } {
+  const useSlots = !!setting.value?.useTimeSlots;
+  const white = setting.value?.slotIds ? (JSON.parse(setting.value.slotIds) as string[]) : [];
+  const total = useSlots ? (white.length ? white.length : slots.value.length) : 1;
+  const done = memberTodayTimes(memberId);
+  return { done, todo: Math.max(0, total - done) };
+}
+/** 成员卡片进度文案：未打/进行中/全部完成三态 */
+function memberTodayText(memberId: string): { text: string; full: boolean } {
+  const { done, todo } = memberTodayProgress(memberId);
+  if (!done && todo) return { text: `今日未打卡 · 还应打 ${todo} 次`, full: false };
+  if (todo) return { text: `已打 ${done} 次 · 未打 ${todo} 次`, full: false };
+  return { text: `已打 ${done} 次 · 全部完成`, full: true };
 }
 async function openProxy() {
   showProxy.value = true;
@@ -593,13 +608,15 @@ const allowOverride = computed(() => {
   return !!t && (t.minPoint != null || t.maxPoint != null);
 });
 const tplPickerIndex = computed(() => Math.max(0, tplColumns.value.findIndex((c) => c.value === reviewTemplateId.value)));
-/** 发分规则：积分只在下班打卡审核「完成」时发放——上班审核仅标记状态；疑问不发放。
- *  批量审核为整条记录（无 target），保持完成发分语义 */
-const reviewWillIssue = computed(() => {
-  if (reviewBatchIds.value) return reviewTargetType.value === "done";
-  if (reviewTarget.value === "in") return false;
-  if (reviewTargetType.value === "questioned") return false;
-  return true;
+/** 发分规则：上班审核仅标记状态永不发分；其余（含未完成）选了模板就发——下班「完成」必选模板，
+ *  「未完成」可选（可配扣分模板）；批量审核为整条记录（无 target），同样按是否选了模板发分 */
+const reviewWillIssue = computed(() => !!reviewTemplateId.value && !(reviewTarget.value === "in" && !reviewBatchIds.value));
+/** 切换审核对象/结论时自动填入对应默认模板（完成→默认下班模板；未完成→默认未完成模板） */
+watch([reviewTarget, reviewTargetType], () => {
+  if (reviewBatchIds.value) return;
+  const want = reviewTargetType.value === "done" ? setting.value?.outTemplateId : setting.value?.outQuestionedTemplateId;
+  reviewTemplateId.value = want && templates.value.some((t) => t.id === want) ? want : "";
+  reviewPoint.value = undefined;
 });
 /** 审核针对打卡的标签（颜色区分：上班蓝 / 下班绿） */
 const REVIEW_TARGET_TAG: Record<string, { type: "primary" | "success"; text: string }> = {
@@ -659,8 +676,9 @@ async function submitReview() {
   const batch = reviewBatchIds.value;
   const r = reviewRecord.value;
   if ((!batch && !r?.id) || !ctx.orgId || reviewSaving.value) return;
-  if (reviewWillIssue.value && !reviewTemplateId.value)
-    return showToast(batch ? "标记完成需选择积分模板" : "下班审核标记完成需选择积分模板");
+  // 下班/整条的「完成」必选模板；未完成可选（不选则不发分）；上班无需模板
+  const needTpl = !!(batch || reviewTarget.value === "out") && reviewTargetType.value === "done";
+  if (needTpl && !reviewTemplateId.value) return showToast(batch ? "标记完成需选择积分模板" : "下班审核标记完成需选择积分模板");
   const t = currentTemplate.value;
   const scopeText = batch ? "" : ` · ${REVIEW_TARGET_TAG[reviewTarget.value]?.text ?? ""}`;
   const pointText = reviewWillIssue.value
@@ -790,18 +808,26 @@ const cfgForm = ref({
   slotIds: [] as string[],
   requireNote: true,
   outTemplateId: "",
+  outQuestionedTemplateId: "",
 });
 const cfgSaving = ref(false);
-/** 配置默认下班模板的弹层 */
+/** 配置默认模板的弹层（out = 下班完成；q = 未完成） */
 const showCfgTplPicker = ref(false);
+const cfgTplMode = ref<"out" | "q">("out");
 const cfgTplColumns = computed(() => [
-  { text: "不设置（审核时手动选择）", value: "" },
+  { text: cfgTplMode.value === "out" ? "不设置（审核时手动选择）" : "不设置（不发放积分）", value: "" },
   ...tplColumns.value,
 ]);
-const cfgTplText = computed(() => {
-  const t = templates.value.find((x) => x.id === cfgForm.value.outTemplateId);
+function cfgTplTextOf(field: "outTemplateId" | "outQuestionedTemplateId") {
+  const t = templates.value.find((x) => x.id === cfgForm.value[field]);
   return t ? `${t.name}（${t.point}分）` : "未设置";
-});
+}
+function onCfgTplConfirm({ selectedOptions }: { selectedOptions: { value: string | number }[] }) {
+  const v = String(selectedOptions[0]?.value ?? "");
+  if (cfgTplMode.value === "out") cfgForm.value.outTemplateId = v;
+  else cfgForm.value.outQuestionedTemplateId = v;
+  showCfgTplPicker.value = false;
+}
 const DAY_CHIPS = [
   { v: 1, t: "一" }, { v: 2, t: "二" }, { v: 3, t: "三" }, { v: 4, t: "四" },
   { v: 5, t: "五" }, { v: 6, t: "六" }, { v: 0, t: "日" },
@@ -830,6 +856,7 @@ async function openCfg() {
     slotIds: s?.slotIds ? (JSON.parse(s.slotIds) as string[]) : [],
     requireNote: s?.requireNote ?? true,
     outTemplateId: s?.outTemplateId ?? "",
+    outQuestionedTemplateId: s?.outQuestionedTemplateId ?? "",
   };
   showCfg.value = true;
   await ensureCfgSlots();
@@ -861,6 +888,7 @@ async function saveCfg() {
       slotIds: cfgForm.value.slotIds,
       requireNote: cfgForm.value.requireNote,
       outTemplateId: cfgForm.value.outTemplateId || null,
+      outQuestionedTemplateId: cfgForm.value.outQuestionedTemplateId || null,
     });
     setting.value = s;
     ctx.attendSetting = s;
@@ -936,7 +964,7 @@ const REVIEW_FILTERS = [
   { v: "all", t: "全部" },
   { v: "pending", t: "待审核" },
   { v: "done", t: "完成" },
-  { v: "questioned", t: "有疑问" },
+  { v: "questioned", t: "未完成" },
   { v: "archived", t: "已归档" },
 ];
 async function openAll() {
@@ -1297,7 +1325,7 @@ watch(
                 <span class="pt-name">{{ m.name }}</span>
                 <van-tag v-if="!m.userId" plain type="warning">未绑定账号</van-tag>
               </div>
-              <div v-if="m.userId" class="pt-sub">{{ memberTodayTimes(m.id) ? `今日已打卡 ${memberTodayTimes(m.id)} 次` : "今日未打卡" }}</div>
+              <div v-if="m.userId" class="pt-sub" :class="{ full: memberTodayText(m.id).full }">{{ memberTodayText(m.id).text }}</div>
             </div>
             <template v-if="m.userId">
               <span class="pt-state">
@@ -1404,7 +1432,7 @@ watch(
             <template #label>
               <van-radio-group v-model="reviewTargetType" direction="horizontal">
                 <van-radio name="done">完成</van-radio>
-                <van-radio name="questioned">有疑问</van-radio>
+                <van-radio name="questioned">未完成</van-radio>
               </van-radio-group>
             </template>
           </van-cell>
@@ -1414,21 +1442,23 @@ watch(
                 <van-radio name="out">下班打卡</van-radio>
                 <van-radio name="in">上班打卡</van-radio>
               </van-radio-group>
-              <div class="rv-target-hint">下班打卡审核「完成」时发放积分；上班打卡仅标记状态</div>
+              <div class="rv-target-hint">下班「完成」必发分，「未完成」可选扣分模板；上班仅标记状态</div>
             </template>
           </van-cell>
-          <van-cell v-if="reviewWillIssue" is-link title="积分模板（必选）" :value="currentTemplate ? `${currentTemplate.name}（${currentTemplate.point}分）` : '请选择'" @click="templates.length && (showTplPicker = true)" />
+          <template v-if="reviewBatchCount || reviewTarget === 'out'">
+            <van-cell is-link title="积分模板" :value="currentTemplate ? `${currentTemplate.name}（${currentTemplate.point}分）` : reviewTargetType === 'done' ? '请选择（必选）' : '不选则不发放'" :label="reviewTargetType === 'questioned' ? '未完成可选模板发放（可配扣分模板）' : undefined" @click="templates.length && (showTplPicker = true)" />
+            <van-cell v-if="currentTemplate && allowOverride" center title="调整分值">
+              <template #label>范围 {{ currentTemplate.minPoint ?? "-∞" }} ~ {{ currentTemplate.maxPoint ?? "+∞" }}；留空按模板默认 {{ currentTemplate.point }} 分</template>
+              <van-stepper v-model="reviewPoint" :min="currentTemplate.minPoint ?? -999" :max="currentTemplate.maxPoint ?? 999" :default-value="currentTemplate.point ?? undefined" />
+            </van-cell>
+            <van-cell v-else-if="currentTemplate" center title="分值">
+              <template #label>固定分模板，分值不可调整</template>
+              <span>{{ currentTemplate.point }} 分</span>
+            </van-cell>
+          </template>
           <van-cell v-else title="积分">
-            <template #label>{{ reviewBatchCount ? "标记疑问的记录不发放积分" : reviewTarget === "in" ? "上班打卡审核仅标记状态，不产生积分流水" : "标记疑问不发放积分" }}</template>
+            <template #label>上班打卡审核仅标记状态，不产生积分流水</template>
             <span class="rv-nopoint">不发分</span>
-          </van-cell>
-          <van-cell v-if="reviewWillIssue && currentTemplate && allowOverride" center title="调整分值">
-            <template #label>范围 {{ currentTemplate.minPoint ?? "-∞" }} ~ {{ currentTemplate.maxPoint ?? "+∞" }}；留空按模板默认 {{ currentTemplate.point }} 分</template>
-            <van-stepper v-model="reviewPoint" :min="currentTemplate.minPoint ?? -999" :max="currentTemplate.maxPoint ?? 999" :default-value="currentTemplate.point ?? undefined" />
-          </van-cell>
-          <van-cell v-else-if="reviewWillIssue && currentTemplate" center title="分值">
-            <template #label>固定分模板，分值不可调整</template>
-            <span>{{ currentTemplate.point }} 分</span>
           </van-cell>
           <van-field v-model="reviewContent" label="审核意见" type="textarea" rows="2" autosize maxlength="200" placeholder="选填，将显示在记录与事件流" />
         </van-cell-group>
@@ -1441,12 +1471,12 @@ watch(
       <van-picker :columns="tplColumns" :default-index="tplPickerIndex" @confirm="onTplConfirm" @cancel="showTplPicker = false" />
     </van-popup>
 
-    <!-- 配置：默认下班模板选择器 -->
+    <!-- 配置：默认模板选择器（完成/未完成共用） -->
     <van-popup :show="showCfgTplPicker" position="bottom" round>
       <van-picker
         :columns="cfgTplColumns"
-        :default-index="Math.max(0, cfgTplColumns.findIndex((c) => c.value === cfgForm.outTemplateId))"
-        @confirm="({ selectedOptions }: { selectedOptions: { value: string | number }[] }) => { cfgForm.outTemplateId = String(selectedOptions[0]?.value ?? ''); showCfgTplPicker = false; }"
+        :default-index="Math.max(0, cfgTplColumns.findIndex((c) => c.value === (cfgTplMode === 'out' ? cfgForm.outTemplateId : cfgForm.outQuestionedTemplateId)))"
+        @confirm="onCfgTplConfirm"
         @cancel="showCfgTplPicker = false"
       />
     </van-popup>
@@ -1558,8 +1588,11 @@ watch(
             <template #label>关闭后成员打卡可不填原因</template>
             <template #right-icon><van-switch v-model="cfgForm.requireNote" size="22" /></template>
           </van-cell>
-          <van-cell is-link title="默认下班积分模板" :value="cfgTplText" @click="showCfgTplPicker = true">
+          <van-cell is-link title="默认下班积分模板" :value="cfgTplTextOf('outTemplateId')" @click="cfgTplMode = 'out'; showCfgTplPicker = true">
             <template #label>下班打卡审核「完成」时按此模板发放积分；上班打卡审核不发分</template>
+          </van-cell>
+          <van-cell is-link title="默认未完成积分模板" :value="cfgTplTextOf('outQuestionedTemplateId')" @click="cfgTplMode = 'q'; showCfgTplPicker = true">
+            <template #label>下班打卡审核「未完成」时按此模板发放，可配扣分模板；不设置则不发放</template>
           </van-cell>
         </van-cell-group>
         <div style="height: 16px" />
@@ -1606,7 +1639,7 @@ watch(
                     <span class="clock-chip" :class="{ on: !!log.clockInAt }"><i>上</i>{{ hm(log.clockInAt) }}</span>
                     <span class="clock-chip" :class="{ on: !!log.clockOutAt }"><i>下</i>{{ hm(log.clockOutAt) }}</span>
                   </div>
-                  <div v-if="noteOf(log as AttendanceRecord)" class="rec-note" :class="noteClass(noteOf(log as AttendanceRecord))">{{ noteOf(log as AttendanceRecord) }}</div>
+                  <div v-if="noteOf(log as AttendanceRecord)" class="rec-note" :class="noteClass(noteOf(log as AttendanceRecord))"><i>原因：</i>{{ noteOf(log as AttendanceRecord) }}</div>
                   <div v-if="log.archiveReason" class="rec-arch-reason">归档原因：{{ log.archiveReason }}</div>
                 </div>
                 <div class="rec-right" @click.stop>
@@ -1732,7 +1765,8 @@ watch(
 .clock-chip.on { color: #1989fa; background: #e8f1ff; }
 .clock-chip.on + .clock-chip.on { color: #0a8f4d; background: #e5f6ec; }
 /* 打卡备注：按长度分档自适应字号/行数，clamp 截断不超出卡片 */
-.rec-note { color: #646566; margin-top: 3px; line-height: 1.4; word-break: break-all; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
+.rec-note { color: #4b4d52; margin-top: 3px; line-height: 1.4; word-break: break-all; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; background: #f7f8fa; border-radius: 6px; padding: 3px 8px; }
+.rec-note i { font-style: normal; color: #969799; }
 .rec-note.n1 { font-size: 12px; -webkit-line-clamp: 1; }
 .rec-note.n2 { font-size: 11.5px; -webkit-line-clamp: 2; }
 .rec-note.n3 { font-size: 11px; color: #969799; -webkit-line-clamp: 3; }
@@ -1759,7 +1793,7 @@ watch(
 .pbatch-left { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #323233; flex: 1; cursor: pointer; }
 .pbatch-left .van-icon { font-size: 20px; color: #c8c9cc; }
 .pbatch-left .van-icon.on { color: #1989fa; }
-.pt-list.has-bar { padding-bottom: 64px; }
+.pt-list.has-bar { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
 .batch-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #323233; cursor: pointer; }
 .batch-check .van-icon { font-size: 18px; color: #c8c9cc; }
 .batch-check .van-icon.on { color: #1989fa; }
@@ -1777,7 +1811,7 @@ watch(
 /* ---- 全员记录批量操作（对齐积分流水批量样式） ---- */
 .title-batch { float: right; font-size: 13px; font-weight: 500; color: #1989fa; padding: 2px 10px; border-radius: 999px; background: #e8f3ff; }
 .title-batch.on { color: #969799; background: #f2f3f5; }
-.popup-body.has-bar { padding-bottom: 76px; }
+.popup-body.has-bar { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 .batch-check { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid #c8c9cc; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: 12px; flex-shrink: 0; background: #fff; }
 .batch-check.on { background: #1989fa; border-color: #1989fa; }
 .batch-bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(10px); box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06); }
@@ -1798,6 +1832,7 @@ watch(
 .pt-name-line { display: flex; align-items: center; gap: 6px; }
 .pt-name { font-size: 15px; font-weight: 500; color: #323233; }
 .pt-sub { font-size: 11px; color: #969799; margin-top: 2px; }
+.pt-sub.full { color: #0a8f4d; }
 .pt-state { display: flex; gap: 4px; }
 .pt-state i { font-style: normal; width: 22px; height: 22px; line-height: 22px; border-radius: 50%; background: #f2f3f5; color: #c8c9cc; font-size: 12px; text-align: center; }
 .pt-state i.on { background: #07c160; color: #fff; }

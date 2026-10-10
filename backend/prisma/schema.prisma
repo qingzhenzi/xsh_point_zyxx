@@ -988,6 +988,8 @@ model AttendanceSetting {
   requireNote  Boolean @default(true) @map("require_note")
   /// 默认下班积分模板：下班打卡审核「完成」时按此模板发放积分（空 = 审核时手动选择）
   outTemplateId String? @map("out_template_id")
+  /// 默认未完成积分模板：下班打卡审核「未完成」时按此模板发放（可配扣分模板；空 = 不发放）
+  outQuestionedTemplateId String? @map("out_questioned_template_id")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 

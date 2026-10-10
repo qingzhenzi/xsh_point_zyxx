@@ -11,7 +11,7 @@ const reviewSchema = z.object({
   orgId: z.string().min(1),
   /** 考勤记录 id */
   recordId: z.string().min(1),
-  /** 审核结论：done 完成（必选积分模板发分）/ questioned 疑问（可选模板发分） */
+  /** 审核结论：done 完成（下班必选模板发分）/ questioned 未完成（可选模板发分，可扣分） */
   targetType: z.enum(["done", "questioned"]),
   /** 积分模板（done 必填；questioned 选填） */
   pointTemplateId: z.string().optional(),
@@ -26,7 +26,7 @@ const reviewSchema = z.object({
 /**
  * 考勤审核（独立权限 org.attendance.review，成员级同键可授权组长）：
  * - done：标记完成 + 按积分模板发放（流水/余额/邮件通知，同日程结评流程）
- * - questioned：标记疑问，可同时选择模板发分（如按出席但存疑酌情）
+ * - questioned：标记未完成，可同时选择模板发分（如按扣分模板酌情扣分）
  * - 可重复审核：新结论覆盖旧结论，每次独立事件留痕
  */
 export async function POST(req: Request) {
