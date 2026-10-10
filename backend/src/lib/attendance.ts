@@ -194,6 +194,8 @@ export async function clockAttendance(args: {
   byName: string;
   /** 是否代操作 */
   proxy: boolean;
+  /** 管理权限豁免：超出 retroDays 的超期补卡允许（须详细备注，由调用方按 org.attendance.manage 判定） */
+  manageOverride?: boolean;
   /** in 上班 / out 下班 */
   action: "in" | "out";
   /** 归属日期 yyyy-MM-dd（默认今天；过去日期受 retroDays 限制） */
@@ -213,7 +215,11 @@ export async function clockAttendance(args: {
   const isRetro = date < today;
   if (isRetro) {
     const days = (new Date(today + "T00:00:00Z").getTime() - new Date(date + "T00:00:00Z").getTime()) / 86400000;
-    if (days > setting.retroDays) throw new BizError(`仅允许补登最近 ${setting.retroDays} 天内的考勤`, 400);
+    if (days > setting.retroDays) {
+      // 超出常规补登范围：仅管理权限可超期补卡，且必须填写详细备注说明原因
+      if (!args.manageOverride) throw new BizError(`仅允许补登最近 ${setting.retroDays} 天内的考勤`, 400);
+      if (!args.note?.trim()) throw new BizError("超期补卡必须填写详细备注说明补卡原因", 400);
+    }
   }
 
   const member = await prisma.orgMember.findFirst({ where: { id: args.orgMemberId, orgId: args.orgId } });

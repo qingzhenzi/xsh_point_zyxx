@@ -136,6 +136,15 @@ const clockRetroMin = computed(() => {
   d.setUTCDate(d.getUTCDate() - n);
   return d.toISOString().slice(0, 10);
 });
+/** 常规补登下限（retroDays；默认 1 = 昨天）；管理权限在日历上可越过此限（超期补卡） */
+const retroLimit = computed(() => {
+  const n = setting.value?.retroDays ?? 0;
+  const d = new Date(today.value + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+});
+/** 超期补卡：所选补登日早于常规范围（仅管理权限可选到） */
+const isOverdue = computed(() => !!clockTarget.value && clockDate.value < retroLimit.value);
 const clockActionText = computed(() => (clockAction.value === "in" ? "上班打卡" : "下班打卡"));
 const clockTitle = computed(() => (clockTarget.value ? `为 ${clockTarget.value.name}打卡` : clockActionText.value));
 const clockDateReadonly = computed(() => !clockTarget.value); // 本人打卡仅今天；代打卡可选补登日
@@ -229,7 +238,8 @@ function openCalendar(mode: typeof calMode.value) {
   calMode.value = mode;
   const now = new Date();
   if (mode === "clock" || mode === "batch") {
-    const retro = setting.value?.retroDays ?? 0;
+    // 默认仅最近 retroDays 天（默认 1 = 昨天）；管理权限可超期补卡（回溯 180 天，须详细备注）
+    const retro = canManage.value ? 180 : setting.value?.retroDays ?? 0;
     calMin.value = new Date(now.getFullYear(), now.getMonth(), now.getDate() - retro);
     calMax.value = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   } else {
@@ -358,8 +368,9 @@ async function submitClock() {
   if (isProxy && isRetro && clockAction.value === "out" && !isSlotMode.value) {
     return showToast("过去日期请先补登上班打卡");
   }
+  if (isOverdue.value && note.length < 4) return showToast("超期补卡必须填写详细备注说明补卡原因");
   const parts = [`${clockTarget.value ? `为 ${clockTarget.value.name}` : ""}${clockActionText.value}`];
-  if (isRetro) parts.push(`补登 ${dateLabel(clockDate.value)}`);
+  if (isRetro) parts.push(isOverdue.value ? `超期补卡 ${dateLabel(clockDate.value)}` : `补登 ${dateLabel(clockDate.value)}`);
   try {
     await showConfirmDialog({ title: "确认打卡", message: parts.filter(Boolean).join(" · ") });
   } catch {
@@ -1016,6 +1027,29 @@ function noteOf(r: AttendanceRecord): string {
 function noteClass(s: string): string {
   return s.length <= 24 ? "n1" : s.length <= 60 ? "n2" : "n3";
 }
+/** 打卡时刻的北京（UTC+8）日期与时分 */
+function cnParts(iso: string): { date: string; time: string } {
+  const d = new Date(new Date(iso).getTime() + 8 * 3600e3);
+  return { date: d.toISOString().slice(0, 10), time: d.toISOString().slice(11, 16) };
+}
+/** 补卡判定（仅管理可见）：打卡时刻的北京日期晚于归属日 = 非当时打的卡。
+ *  下班卡在次日凌晨 00:00~05:59 打的视为跨零点正常下班，不算补卡 */
+function makeupAt(r: AttendanceRecord): string | null {
+  const cin = r.clockInAt ? cnParts(r.clockInAt) : null;
+  if (cin && cin.date > r.date) return r.clockInAt!;
+  const cout = r.clockOutAt ? cnParts(r.clockOutAt) : null;
+  if (cout && cout.date > r.date && cout.time >= "06:00") return r.clockOutAt!;
+  return null;
+}
+/** 补卡自动备注：何时补打（+原因由 note 区展示） */
+function makeupText(r: AttendanceRecord): string {
+  const t = makeupAt(r);
+  if (!t) return "";
+  const p = cnParts(t);
+  return `补卡于 ${Number(p.date.slice(5, 7))}月${Number(p.date.slice(8, 10))}日 ${p.time}`;
+}
+/** 补卡标注可见性：仅考勤管理/审核权限 */
+const canSeeMakeup = computed(() => canManage.value || canReview.value);
 
 /* ---------- 全员记录批量操作（批量审核/归档/恢复，交互对齐积分流水批量） ---------- */
 const allBatch = ref(false);
@@ -1266,7 +1300,9 @@ watch(
           </van-field>
           <van-field
             v-model="clockNote"
-            :label="setting?.requireNote ? '打卡原因' : '原因（选填）'"
+            :label="isOverdue ? '补卡备注（必填）' : setting?.requireNote ? '打卡原因' : '原因（选填）'"
+            :placeholder="isOverdue ? '请详细说明补卡原因，如：10月8日参加校运会值班，忘记打卡' : undefined"
+            :required="isOverdue"
             type="textarea"
             rows="2"
             autosize
@@ -1422,7 +1458,9 @@ watch(
           <span>{{ dateLabel(reviewRecord.date) }}<template v-if="reviewRecord.slotName"> · {{ reviewRecord.slotName }}</template></span>
           <span>{{ hm(reviewRecord.clockInAt) }} ~ {{ hm(reviewRecord.clockOutAt) }}</span>
           <van-tag :type="(STATUS_TAG[reviewRecord.status] as 'success')" plain>{{ STATUS_TEXT[reviewRecord.status] ?? "—" }}</van-tag>
+          <van-tag v-if="makeupAt(reviewRecord)" type="warning" plain>补卡</van-tag>
         </div>
+        <div v-if="reviewRecord && makeupAt(reviewRecord)" class="makeup-hint">⚠ 该记录为补卡：{{ makeupText(reviewRecord) }}，请核实实际出勤后再审核</div>
         <div class="rv-target" v-else>
           <b>已选 {{ reviewBatchCount }} 条待审核记录</b>
           <span>按同一结论与模板逐条审核</span>
@@ -1442,7 +1480,7 @@ watch(
                 <van-radio name="out">下班打卡</van-radio>
                 <van-radio name="in">上班打卡</van-radio>
               </van-radio-group>
-              <div class="rv-target-hint">下班「完成」必发分，「未完成」可选扣分模板；上班仅标记状态</div>
+              <div class="rv-target-hint">下班「完成」必发分，「未完成」可选扣分模板；上班仅标记状态。积分按审核完成时的时间入账，与打卡时间无关</div>
             </template>
           </van-cell>
           <template v-if="reviewBatchCount || reviewTarget === 'out'">
@@ -1496,7 +1534,9 @@ watch(
           <van-tag v-if="eventsRecord.reviewTarget" :type="(REVIEW_TARGET_TAG[eventsRecord.reviewTarget]?.type ?? 'warning') as 'primary'" plain>
             {{ REVIEW_TARGET_TAG[eventsRecord.reviewTarget]?.text ?? "整条记录" }}
           </van-tag>
+          <van-tag v-if="canSeeMakeup && makeupAt(eventsRecord)" type="warning" plain>补卡</van-tag>
         </div>
+        <div v-if="canSeeMakeup && makeupAt(eventsRecord)" class="makeup-hint">{{ makeupText(eventsRecord) }}<template v-if="noteOf(eventsRecord)"> · 原因：{{ noteOf(eventsRecord) }}</template></div>
         <div v-if="eventsLoading" class="no-records">加载中…</div>
         <div v-else-if="!events.length" class="no-records">暂无事件</div>
         <div v-else class="ev-list">
@@ -1634,12 +1674,14 @@ watch(
                   <div class="rec-date">
                     {{ (log.orgMember as any)?.name ?? "?" }}
                     <span v-if="log.slotName" class="rec-slot">{{ log.slotName }}</span>
+                    <van-tag v-if="canSeeMakeup && makeupAt(log as AttendanceRecord)" type="warning" plain>补卡</van-tag>
                   </div>
                   <div class="rec-times">
                     <span class="clock-chip" :class="{ on: !!log.clockInAt }"><i>上</i>{{ hm(log.clockInAt) }}</span>
                     <span class="clock-chip" :class="{ on: !!log.clockOutAt }"><i>下</i>{{ hm(log.clockOutAt) }}</span>
                   </div>
-                  <div v-if="noteOf(log as AttendanceRecord)" class="rec-note" :class="noteClass(noteOf(log as AttendanceRecord))"><i>原因：</i>{{ noteOf(log as AttendanceRecord) }}</div>
+                  <div v-if="canSeeMakeup && makeupAt(log as AttendanceRecord)" class="rec-note makeup">{{ makeupText(log as AttendanceRecord) }}<template v-if="noteOf(log as AttendanceRecord)"> · 原因：{{ noteOf(log as AttendanceRecord) }}</template></div>
+                  <div v-else-if="noteOf(log as AttendanceRecord)" class="rec-note" :class="noteClass(noteOf(log as AttendanceRecord))"><i>原因：</i>{{ noteOf(log as AttendanceRecord) }}</div>
                   <div v-if="log.archiveReason" class="rec-arch-reason">归档原因：{{ log.archiveReason }}</div>
                 </div>
                 <div class="rec-right" @click.stop>
@@ -1767,6 +1809,8 @@ watch(
 /* 打卡备注：按长度分档自适应字号/行数，clamp 截断不超出卡片 */
 .rec-note { color: #4b4d52; margin-top: 3px; line-height: 1.4; word-break: break-all; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; background: #f7f8fa; border-radius: 6px; padding: 3px 8px; }
 .rec-note i { font-style: normal; color: #969799; }
+.rec-note.makeup { color: #b45309; background: #fdf3e7; }
+.makeup-hint { margin: 8px 16px 0; padding: 6px 10px; border-radius: 6px; background: #fdf3e7; color: #b45309; font-size: 12px; line-height: 1.4; }
 .rec-note.n1 { font-size: 12px; -webkit-line-clamp: 1; }
 .rec-note.n2 { font-size: 11.5px; -webkit-line-clamp: 2; }
 .rec-note.n3 { font-size: 11px; color: #969799; -webkit-line-clamp: 3; }

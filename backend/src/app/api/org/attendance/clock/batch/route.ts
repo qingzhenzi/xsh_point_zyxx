@@ -5,6 +5,7 @@ import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY, localDateAndMinute } from "@/lib/attendance";
 import { attendanceCodeExempt, verifyAttendanceCode, consumeAttendanceCode, canProxyAttendance } from "@/lib/attendance-verify";
+import { canWriteOrg } from "@/lib/org";
 import { notifyAttendanceClock } from "@/lib/notify";
 
 const batchSchema = z.object({
@@ -59,6 +60,7 @@ export async function POST(req: Request) {
 
     const { setting } = await getAttendanceContext(orgId);
     if (!setting || !setting.enabled) return fail("该组织未启用上班打卡", 400);
+    const mgrOk = (await canWriteOrg(auth.user, orgId, "org.attendance.manage")).ok;
     const noteTrim = note?.trim() || "";
     if (setting.requireNote && !noteTrim) return fail("请填写打卡原因", 400);
 
@@ -87,6 +89,7 @@ export async function POST(req: Request) {
       try {
         const { record, eventId } = await clockAttendance({
           orgId,
+          manageOverride: mgrOk,
           orgMemberId: id,
           byMemberId: self.id,
           byUserId: auth.user.id,
