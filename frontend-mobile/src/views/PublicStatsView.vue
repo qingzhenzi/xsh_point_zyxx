@@ -246,6 +246,7 @@ async function loadRank(reset = false) {
       ...(q.value.trim() && { q: q.value.trim() }),
       ...filter.value,
     });
+    if (mySeq !== rankSeq) return; // 旧筛选/旧分页的迟到响应丢弃
     rank.value = reset ? d.list : [...rank.value, ...d.list];
     if (rank.value.length >= d.total || d.list.length < 20) rankFinished.value = true;
     else rankPage.value += 1;
@@ -408,6 +409,7 @@ async function loadLogs(reset = false) {
       ...(logsTemplate.value && { template: logsTemplate.value }),
       ...(logsSlot.value && { slot: logsSlot.value }),
     });
+    if (mySeq !== logsSeq) return; // 旧筛选/旧分页的迟到响应丢弃
     logsMeta.value = { rank: d.member.rank, totalActive: d.member.totalActive, rangeNet: d.member.rangeNet };
     logs.value = reset ? d.list : [...logs.value, ...d.list];
     if (logs.value.length >= d.total || d.list.length < 20) logsFinished.value = true;

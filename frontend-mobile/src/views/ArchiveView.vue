@@ -6,12 +6,15 @@ import { showConfirmDialog, showToast } from "vant";
 import { attendanceApi, orgApi, type OrgMember, type PointTemplate, type WorkTemplate, type TimeSlot, type GroupPreset, type Schedule, type ScheduleChangeRequest, type ScheduledTask, type AttendanceRecord } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest } from "@app/composables/latest";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 
 const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
+/** 竞态守卫：快速切归档分区 tab 时旧响应丢弃 */
+const L = useLatest();
 
 type Kind = "members" | "templates" | "works" | "slots" | "groups" | "schedules" | "requests" | "tasks" | "attendance";
 const KINDS: { key: Kind; label: string }[] = [
@@ -57,6 +60,7 @@ const currentList = computed<readonly { id: string }[]>(() => {
 
 async function loadSection(kind: Kind) {
   if (!ctx.orgId) return;
+  const s = L.begin();
   loading.value = true;
   try {
     switch (kind) {
@@ -71,9 +75,9 @@ async function loadSection(kind: Kind) {
       case "attendance": attendance.value = (await attendanceApi.records(ctx.orgId, { archived: true })).records; break;
     }
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) showToast(e instanceof Error ? e.message : "加载失败");
   } finally {
-    loading.value = false;
+    if (L.is(s)) loading.value = false;
   }
 }
 

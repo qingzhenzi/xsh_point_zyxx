@@ -44,12 +44,18 @@ export const useOrgCtx = defineStore("orgctx", () => {
   /** 任一组织是 owner / 超管（决定「组织管理」入口可见性，不随当前组织切换消失） */
   const isOwnerAnywhere = computed(() => isSuper.value || Object.values(permsMap.value).some((r) => r.owner));
 
+  /** 竞态守卫：快速连发/切组织时，旧响应后到不得覆盖新状态 */
+  let loadSeq = 0;
+  let attSeq = 0;
+
   async function load(force = false) {
     if (loaded.value && !force) return;
+    const s = ++loadSeq;
     const [data, perms] = await Promise.all([
       orgApi.myOrgs({ page: 1, pageSize: 50 }),
       orgApi.myPerms().catch(() => null),
     ]);
+    if (s !== loadSeq) return; // 已有更新的 load 在途，丢弃本次（防旧快照拨回旧组织）
     orgs.value = (data.list ?? []).filter((o) => o.active !== false);
     if (perms) {
       isSuper.value = perms.superadmin;
@@ -70,8 +76,13 @@ export const useOrgCtx = defineStore("orgctx", () => {
   async function loadAttendance(force = false) {
     if (!org.value) return;
     if (attendLoaded.value && !force && attendSetting.value?.orgId === org.value.id) return;
+    const targetOrg = org.value.id;
+    const s = ++attSeq;
     attendLoaded.value = true;
-    attendSetting.value = await attendanceApi.getSetting(org.value.id).catch(() => null);
+    const d = await attendanceApi.getSetting(targetOrg).catch(() => null);
+    // 发起后已切走或已有更新的请求：丢弃，防旧组织配置覆盖当前组织
+    if (s !== attSeq || org.value?.id !== targetOrg) return;
+    attendSetting.value = d;
   }
 
   function select(id: string) {

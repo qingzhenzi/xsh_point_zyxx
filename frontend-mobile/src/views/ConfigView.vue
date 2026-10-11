@@ -529,8 +529,11 @@ async function openGm(g: GroupPreset) {
   gmSearch.value = "";
   loadGmCandidates("");
 }
+let gmSeq = 0;
 async function loadGmCandidates(kw: string) {
+  const s = ++gmSeq;
   const d = await orgApi.listUsers(ctx.orgId!, { page: 1, pageSize: 20, active: true, q: kw || undefined }).catch(() => null);
+  if (s !== gmSeq) return; // 快速输入时旧关键词的迟到响应丢弃
   gmCandidates.value = d?.list ?? [];
 }
 let gmTimer: ReturnType<typeof setTimeout> | undefined;

@@ -7,11 +7,14 @@ import { orgApi, type AnalyzeResult } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import RangeChips from "@app/components/RangeChips.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { useLatest } from "@app/composables/latest";
 
 const onBack = useSafeBack();
 
 const router = useRouter();
 const ctx = useOrgCtx();
+/** 竞态守卫：快速切筛选时旧响应丢弃 */
+const L = useLatest();
 
 const data = ref<AnalyzeResult | null>(null);
 const loading = ref(false);
@@ -36,18 +39,21 @@ const qDirection = ref<"" | "plus" | "minus">("");
 
 async function load() {
   if (!ctx.orgId) return;
+  const s = L.begin();
   loading.value = true;
   try {
-    data.value = await orgApi.analyze(ctx.orgId, {
+    const d = await orgApi.analyze(ctx.orgId, {
       ...(dateFrom.value && { startDate: dateFrom.value }),
       ...(dateTo.value && { endDate: dateTo.value }),
       ...(qType.value && { type: qType.value }),
       ...(qDirection.value && { direction: qDirection.value }),
     });
+    if (!L.is(s)) return; // 快速切筛选时旧响应丢弃
+    data.value = d;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "加载失败");
+    if (L.is(s)) showToast(e instanceof Error ? e.message : "加载失败");
   } finally {
-    loading.value = false;
+    if (L.is(s)) loading.value = false;
   }
 }
 
