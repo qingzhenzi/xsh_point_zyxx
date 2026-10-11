@@ -2,7 +2,7 @@
 /** 组织积分流水（全组织）：多维度筛选 + 按天折叠 + 快照详情 + 附件预览下载 + 归档（填原因）/恢复 + CSV 导出（权限 org.point.log，对齐桌面 OrgPointLogs） */
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { showToast } from "vant";
+import { showToast, showConfirmDialog } from "vant";
 import { orgApi, type PointLog, type PointTemplate, type TimeSlot, type OrgMember } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import PointAttaches from "@app/components/PointAttaches.vue";
@@ -271,6 +271,42 @@ function exportCsv() {
   navigator.vibrate?.(10);
 }
 
+/* ---------- 重算余额（按流水修复成员余额快照；对齐桌面 积分流水→重算余额） ---------- */
+const recalcing = ref(false);
+async function recalcBalance() {
+  if (!ctx.orgId || recalcing.value) return;
+  try {
+    await showConfirmDialog({
+      title: "重算余额",
+      message: "按积分流水重新汇总全部成员余额（Point = Σ 有效流水）。\n用于修复历史遗留的余额与流水不一致；正常使用不会漂移。\n\n确定执行？",
+    });
+  } catch {
+    return;
+  }
+  recalcing.value = true;
+  try {
+    const d = await orgApi.recalcPointBalance(ctx.orgId);
+    navigator.vibrate?.(15);
+    if (d.fixed === 0) {
+      showToast({ type: "success", message: `已扫描 ${d.scanned} 人，余额全部一致，无需修复` });
+    } else {
+      const lines = d.changed
+        .slice(0, 8)
+        .map((c) => `${c.name}: ${c.before} → ${c.after}`)
+        .join("\n");
+      await showConfirmDialog({
+        title: `已修复 ${d.fixed} 人（共扫 ${d.scanned} 人）`,
+        message: `${lines}${d.changed.length > 8 ? `\n… 等共 ${d.changed.length} 人` : ""}${d.orphanRemoved ? `\n另清理孤儿余额行 ${d.orphanRemoved} 条` : ""}`,
+        showCancelButton: false,
+      }).catch(() => {});
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "重算失败");
+  } finally {
+    recalcing.value = false;
+  }
+}
+
 /* ---------- 批量归档/恢复（点行勾选；按所选状态分别归档/恢复；原因必填） ---------- */
 const batchMode = ref(false);
 const batchSel = ref<string[]>([]);
@@ -398,6 +434,7 @@ onMounted(async () => {
       <template #right>
         <span class="nav-batch" @click="toggleBatch">{{ batchMode ? "取消" : "批量" }}</span>
         <van-icon name="description" size="18" @click="exportCsv" />
+        <van-icon name="balance-o" size="18" :class="{ spin: recalcing }" @click="recalcBalance" />
       </template>
     </van-nav-bar>
 
@@ -557,6 +594,12 @@ onMounted(async () => {
 .f-row .clr { color: #c8c9cc; }
 .f-row .f-clear { color: #c8c9cc; margin-left: auto; }
 .nav-batch { margin-right: 14px; font-size: 14px; color: #1989fa; cursor: pointer; }
+/* 导航栏右侧图标间距 + 重算中转圈 */
+.van-nav-bar .van-icon { margin-left: 14px; cursor: pointer; }
+.van-nav-bar .van-icon.spin { animation: icon-spin 0.9s linear infinite; }
+@keyframes icon-spin {
+  to { transform: rotate(360deg); }
+}
 .batch-check { display: inline-flex; flex: none; cursor: pointer; }
 .batch-check .van-icon { font-size: 20px; color: #c8c9cc; }
 .batch-check .van-icon.on { color: #1989fa; }
