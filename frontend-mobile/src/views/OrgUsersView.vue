@@ -142,20 +142,6 @@ async function removeU(u: OrgUser) {
 }
 
 const PREMS_TEXT: Record<string, string> = { superadmin: "超级管理员", admin: "管理员", user: "普通用户" };
-const PERM_LABELS: Record<string, string> = {
-  "org:members:read": "成员查看",
-  "org:members:write": "成员管理",
-  "org:points:read": "积分查看",
-  "org:points:exec": "积分发放",
-  "org:points:archive": "流水归档",
-  "org:templates:write": "模板管理",
-  "org:schedule:write": "日程管理",
-  "org:schedule:review": "日程审核",
-  "org:tasks:write": "任务管理",
-  "org:audit:read": "审计查看",
-  "org:orgusers:write": "组织用户管理",
-  "org:archive:read": "归档查看",
-};
 
 onMounted(load);
 </script>
@@ -168,7 +154,7 @@ onMounted(load);
       </template>
     </van-nav-bar>
 
-    <div class="page-hint">组织用户 = 可登录本组织管理端的系统账号。权限仅对普通用户生效，owner/超管全权。</div>
+    <div class="page-hint">组织用户 = 可登录本组织管理端的系统账号。权限对所有组织用户生效（含管理员账号）；组织所有者与超级管理员天然全权，邀请/移除/改权限仅限所有者与超管。</div>
 
 <div v-if="loading" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 4" :key="n" class="sk-row">
@@ -221,18 +207,19 @@ onMounted(load);
     <van-popup :show="!!editing" position="bottom" round :style="{ height: '80vh' }" @update:show="(v: boolean) => !v && (editing = null)">
       <div class="popup-title">权限 · {{ editing?.user.email }}</div>
       <div class="perm-list">
-        <div class="perm-hint">点选开关权限（仅影响普通用户角色）</div>
-        <div v-for="(label, key) in PERM_LABELS" :key="key" class="perm-row" @click="togglePerm(key)">
-          <span>{{ label }}</span>
-          <span class="perm-key">{{ key }}</span>
-          <van-icon :name="perms.has(key) ? 'checked' : 'circle'" :color="perms.has(key) ? '#1989fa' : '#c8c9cc'" size="20" />
-        </div>
+        <div class="perm-hint">点选权限（对所有组织用户生效，含管理员账号；所有者与超管天然全权）</div>
         <div v-if="catalog" class="perm-catalog">
-          <div class="perm-hint">组织权限目录（{{ catalog.org?.length ?? 0 }} 项）</div>
           <div v-for="p in catalog.org ?? []" :key="p.key" class="perm-row" @click="togglePerm(p.key)">
-            <span>{{ p.label || p.key }}</span>
+            <span class="perm-name">{{ p.label || p.key }}<i v-if="p.desc" class="perm-desc">{{ p.desc }}</i></span>
             <span class="perm-key">{{ p.key }}</span>
             <van-icon :name="perms.has(p.key) ? 'checked' : 'circle'" :color="perms.has(p.key) ? '#1989fa' : '#c8c9cc'" size="20" />
+          </div>
+        </div>
+        <div v-else class="perm-fallback">
+          <div class="perm-hint warn">权限目录加载失败，仅可取消已授权项</div>
+          <div v-for="key in [...perms]" :key="key" class="perm-row" @click="togglePerm(key)">
+            <span class="perm-name">{{ key }}</span>
+            <van-icon name="checked" color="#1989fa" size="20" />
           </div>
         </div>
       </div>
@@ -266,7 +253,10 @@ onMounted(load);
 .cand-name { font-size: 12px; color: #969799; }
 .perm-list { overflow-y: auto; max-height: calc(80vh - 130px); }
 .perm-hint { font-size: 12px; color: #969799; padding: 8px 16px; }
+.perm-hint.warn { color: #ee9a24; }
 .perm-row { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; font-size: 14px; color: #323233; }
+.perm-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.perm-desc { font-style: normal; font-size: 11px; color: #969799; line-height: 1.3; }
 .perm-key { flex: 1; text-align: right; font-size: 11px; color: #c8c9cc; font-family: monospace; }
 .perm-catalog { margin-top: 10px; border-top: 1px solid #ebedf0; }
 .popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }

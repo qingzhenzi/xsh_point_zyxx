@@ -1,4 +1,4 @@
-import { requireAccess } from "@/lib/auth";
+import { requireUser, hasRole, ROLES } from "@/lib/auth";
 import { ok, fail, handleError } from "@/lib/response";
 import {
   SYSTEM_PERMISSIONS,
@@ -9,23 +9,26 @@ import {
 } from "@/lib/permissions";
 
 /**
- * RBAC 权限目录（登录即可读，无敏感信息）：
- * - system：系统级权限定义（授予对象：用户，superadmin 忽略）
- * - org：组织级权限定义（授予对象：组织成员，owner/superadmin 忽略）
- * - templates：默认授权模板（系统/组织各一组）
+ * RBAC 权限目录：
+ * - superadmin：全量（system/org/member + 模板）
+ * - admin：组织/成员目录 + 组织授权模板（无系统级；消费方：组织用户/成员权限编辑）
+ * - 普通用户：403
  */
 export async function GET() {
   try {
-    // 权限目录仅超管可见（消费方：用户权限编辑/目录查看，均 super-only）
-    const auth = await requireAccess("system.config", "superadmin", "无权查看权限目录");
+    const auth = await requireUser();
     if (!auth.ok) return fail(auth.error, auth.status);
+    const isSuper = hasRole(auth.user.prems, ROLES.superadmin);
+    if (!isSuper && !hasRole(auth.user.prems, ROLES.admin)) return fail("无权查看权限目录", 403);
 
     return ok({
-      system: SYSTEM_PERMISSIONS,
+      system: isSuper ? SYSTEM_PERMISSIONS : [],
       org: ORG_PERMISSIONS,
       /** 成员级权限白名单（授予对象：绑定账号的组织成员） */
       member: MEMBER_PERMISSIONS,
-      templates: { system: SYSTEM_PERM_TEMPLATES, org: ORG_PERM_TEMPLATES },
+      templates: isSuper
+        ? { system: SYSTEM_PERM_TEMPLATES, org: ORG_PERM_TEMPLATES }
+        : { system: [], org: ORG_PERM_TEMPLATES },
     });
   } catch (e) {
     return handleError(e, "system/permissions");

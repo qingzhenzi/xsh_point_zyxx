@@ -164,7 +164,7 @@ const manageItems = computed<GridItem[]>(() => [
   { icon: "setting-o", text: "组织配置", to: "/config", show: ctx.perm("org.timeslot.manage") || ctx.perm("org.point.template") || ctx.perm("org.work.manage") || ctx.perm("org.group.manage") },
   { icon: "shield-o", text: "操作审计", to: "/audit", show: ctx.perm("org.audit.view") },
   { icon: "box", text: "归档数据", to: "/archive", show: ctx.canManage },
-  { icon: "manager", text: "组织用户", to: "/orgusers", show: ctx.canManage },
+  { icon: "manager", text: "组织用户", to: "/orgusers", show: ctx.canManage || ctx.perm("org.member.manage") },
   { icon: "apps-o", text: "组织管理", to: "/orgs", show: ctx.isOwnerAnywhere },
   { icon: "warning-o", text: "系统管理", to: "/system", show: auth.canManageUsers },
 ].filter((i) => i.show));
