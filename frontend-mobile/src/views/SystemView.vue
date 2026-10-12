@@ -209,6 +209,8 @@ async function saveUser() {
     if (f.id) {
       await userApi.update(f.id, {
         name: f.name.trim(),
+        // 邮箱可改（后端查重 + 忽略未变化）；改动后用户需用新邮箱登录
+        email: f.email.trim(),
         phone: f.phone.trim() || null,
         description: f.description.trim() || null,
         // 角色与系统级权限仅超管可改（后端同步强制）：管理员不提交这两个字段
@@ -1426,7 +1428,7 @@ onMounted(() => {
       <div class="form-scroll">
         <van-cell-group inset>
           <van-field v-if="!userForm.id" v-model="userForm.email" label="邮箱" placeholder="登录邮箱" />
-          <van-field v-else :model-value="userForm.email" label="邮箱" disabled />
+          <van-field v-else v-model="userForm.email" label="邮箱" placeholder="登录邮箱（改动保存后生效）" clearable />
           <van-field v-model="userForm.name" label="姓名" maxlength="20" />
           <van-field v-model="userForm.password" label="密码" type="password" :placeholder="userForm.id ? '留空不修改' : '初始密码'" />
           <van-field v-model="userForm.phone" label="手机号" type="tel" maxlength="20" placeholder="选填" />

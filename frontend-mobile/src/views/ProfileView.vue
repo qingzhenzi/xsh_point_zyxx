@@ -35,6 +35,34 @@ onActivated(() => {
 
 const showOrgPicker = ref(false);
 
+/* ---------- 改名（管理员/超管自改；普通用户不显示入口） ---------- */
+const showNameEdit = ref(false);
+const nameForm = ref("");
+const nameSaving = ref(false);
+function openNameEdit() {
+  nameForm.value = auth.user?.name ?? "";
+  showNameEdit.value = true;
+}
+async function saveName() {
+  const name = nameForm.value.trim();
+  if (!name) return showToast("请输入姓名");
+  if (name === auth.user?.name) return (showNameEdit.value = false);
+  nameSaving.value = true;
+  try {
+    const r = await userApi.updateMyName(name);
+    if (r.changed) {
+      await auth.fetchInfo(); // 刷新本地用户快照
+      navigator.vibrate?.(15);
+      showToast({ type: "success", message: "姓名已更新" });
+    }
+    showNameEdit.value = false;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "保存失败");
+  } finally {
+    nameSaving.value = false;
+  }
+}
+
 const cfgPerm = computed(
   () => ctx.perm("org.timeslot.manage") || ctx.perm("org.point.template") || ctx.perm("org.work.manage") || ctx.perm("org.group.manage")
 );
@@ -102,6 +130,7 @@ async function logout() {
           <div class="user-email">{{ auth.user?.email }}</div>
         </div>
         <van-tag type="primary">{{ ROLE_TEXT[auth.user?.prems ?? "user"] }}</van-tag>
+        <van-button v-if="auth.isAdmin" size="mini" plain round class="name-edit-btn" @click="openNameEdit">改名</van-button>
       </div>
 
       <!-- 组织 -->
@@ -166,6 +195,18 @@ async function logout() {
       </div>
     </van-popup>
 
+    <!-- 改名弹层（管理员/超管自改） -->
+    <van-popup v-model:show="showNameEdit" position="bottom" round>
+      <div class="picker-title">修改姓名</div>
+      <van-cell-group inset>
+        <van-field v-model="nameForm" label="姓名" placeholder="1~20 字" maxlength="20" clearable />
+      </van-cell-group>
+      <div class="popup-foot safe-bottom">
+        <van-button block round @click="showNameEdit = false">取消</van-button>
+        <van-button block round type="primary" :loading="nameSaving" @click="saveName">保存</van-button>
+      </div>
+    </van-popup>
+
     <!-- 创建组织弹层 -->
     <van-popup v-model:show="showCreate" position="bottom" round>
       <div class="picker-title">创建组织</div>
@@ -186,6 +227,10 @@ async function logout() {
   display: flex;
   align-items: center;
   gap: 14px;
+}
+.name-edit-btn {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 .avatar {
   width: 52px;

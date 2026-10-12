@@ -703,6 +703,9 @@ export const userApi = {
   /** 确认修改邮箱（校验新邮箱收到的 6 位验证码） */
   updateMyEmail: (email: string, code: string) =>
     request<{ email: string }>({ method: "POST", url: "/user/info/email", data: { email, code } }),
+  /** 修改自己的姓名（个人页；管理员/超管可自改，普通用户 403 由管理员在用户管理中改） */
+  updateMyName: (name: string) =>
+    request<{ name: string; changed: boolean }>({ method: "PATCH", url: "/user/info/name", data: { name } }),
   list: (params: { page?: number; pageSize?: number; q?: string; prems?: string; active?: string }) =>
     request<Paged<User>>({ method: "GET", url: "/user/manage", params }),
   create: (data: {
