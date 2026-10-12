@@ -7,7 +7,7 @@ import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import ReviewDialog from "./ReviewDialog.vue";
 import EventsDialog from "./EventsDialog.vue";
-import { dateLabel, hm, STATUS_TAG, STATUS_TEXT, REVIEW_TAG, REVIEW_TEXT, REVIEW_TARGET_TAG, makeupAt, makeupText, noteClass, fmtLocal, weekRange } from "./shared";
+import { dateLabel, hm, REVIEW_TAG, REVIEW_TEXT, REVIEW_TARGET_TAG, makeupAt, makeupText, noteClass, fmtLocal, weekRange } from "./shared";
 
 /** 全员考勤弹层（管理/审核）：时间快捷段、成员/审核过滤、按天折叠列表、批量审核/归档/恢复 */
 const props = defineProps<{ today: string }>();
@@ -316,7 +316,6 @@ defineExpose({ open, setRange, openReview });
                   <div v-if="log.archiveReason" class="rec-arch-reason">归档原因：{{ log.archiveReason }}</div>
                 </div>
                 <div class="rec-right" @click.stop>
-                  <van-tag :type="(STATUS_TAG[log.status] as 'success')" plain>{{ STATUS_TEXT[log.status] }}</van-tag>
                   <van-tag v-if="log.reviewStatus" :type="(REVIEW_TAG[log.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[log.reviewStatus] }}</van-tag>
                   <van-tag v-if="log.active === false" type="default" plain>已归档</van-tag>
                   <van-tag v-else-if="log.reviewTarget" :type="(REVIEW_TARGET_TAG[log.reviewTarget]?.type ?? 'warning') as 'primary'" plain>{{ REVIEW_TARGET_TAG[log.reviewTarget]?.text ?? "整条记录" }}</van-tag>

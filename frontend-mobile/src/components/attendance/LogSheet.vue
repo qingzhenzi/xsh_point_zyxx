@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { attendanceApi } from "@/api";
 import { showToast } from "vant";
-import { dateLabel, hm, STATUS_TAG, STATUS_TEXT, weekRange, type LogEvent } from "./shared";
+import { dateLabel, hm, weekRange, type LogEvent } from "./shared";
 
 /** 打卡流水弹层：代打者看自己代打历史；管理看全员流水 + 成员分析 */
 const props = defineProps<{ today: string }>();
@@ -162,7 +162,6 @@ defineExpose({ open });
             </div>
             <div v-if="ev.note" class="log-note">原因：{{ ev.note }}</div>
           </div>
-          <van-tag :type="(STATUS_TAG[ev.status] as 'success')" plain>{{ STATUS_TEXT[ev.status] ?? "—" }}</van-tag>
         </div>
         <van-empty v-if="!logLoading && !logEvents.length" :description="logScope === 'mine' ? '暂无代打卡记录' : '该范围暂无打卡流水'" />
         <div v-if="logEvents.length && !logFinished" class="log-more" @click="loadMoreLog">加载更多（{{ logEvents.length }}/{{ logTotal }}）</div>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { attendanceApi, type AttendanceRecord, type AttendanceEvent } from "@/api";
-import { dateLabel, hm, STATUS_TAG, STATUS_TEXT, REVIEW_TAG, REVIEW_TEXT, REVIEW_TARGET_TAG, EVENT_TEXT, makeupAt, makeupText, noteClass } from "./shared";
+import { dateLabel, hm, REVIEW_TAG, REVIEW_TEXT, REVIEW_TARGET_TAG, EVENT_TEXT, makeupAt, makeupText, noteClass } from "./shared";
 
 /** 考勤记录流水详情（打卡/审核/归档事件时间线） */
 defineExpose({
@@ -48,7 +48,6 @@ function noteOf(r: AttendanceRecord): string {
         <b>{{ record.orgMember?.name ?? "成员" }}</b>
         <span>{{ dateLabel(record.date) }}<template v-if="record.slotName"> · {{ record.slotName }}</template></span>
         <span>{{ hm(record.clockInAt) }} ~ {{ hm(record.clockOutAt) }}</span>
-        <van-tag :type="(STATUS_TAG[record.status] as 'success')" plain>{{ STATUS_TEXT[record.status] ?? "—" }}</van-tag>
         <van-tag v-if="record.reviewStatus" :type="(REVIEW_TAG[record.reviewStatus] as 'success')" plain>{{ REVIEW_TEXT[record.reviewStatus] }}</van-tag>
         <van-tag v-if="record.reviewTarget" :type="(REVIEW_TARGET_TAG[record.reviewTarget]?.type ?? 'warning') as 'primary'" plain>
           {{ REVIEW_TARGET_TAG[record.reviewTarget]?.text ?? "整条记录" }}

@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { attendanceApi, type AttendanceRecord, type AttendanceSlot, type AttendanceSetting } from "@/api";
 import { showConfirmDialog, showToast } from "vant";
-import { dateLabel, hm, STATUS_TEXT } from "./shared";
+import { dateLabel, hm } from "./shared";
 
 /** 单人打卡弹窗（本人/代打卡共用）：验证码、附件、多轮上班提示、超期补卡 */
 const props = defineProps<{
@@ -232,7 +232,7 @@ async function submitClock() {
       type: "success",
       message:
         clockAction.value === "in" && r.round > 1
-          ? `第 ${r.round} 次上班打卡成功${STATUS_TEXT[r.status] ? `（${STATUS_TEXT[r.status]}）` : ""}`
+          ? `第 ${r.round} 次上班打卡成功`
           : `打卡成功`,
     });
     show.value = false;

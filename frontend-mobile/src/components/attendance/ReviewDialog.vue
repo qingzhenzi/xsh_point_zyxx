@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { attendanceApi, type AttendanceRecord, type AttendanceSetting } from "@/api";
 import { showConfirmDialog, showToast } from "vant";
-import { dateLabel, hm, STATUS_TAG, STATUS_TEXT, REVIEW_TEXT, REVIEW_TARGET_TAG, makeupAt, makeupText } from "./shared";
+import { dateLabel, hm, REVIEW_TEXT, REVIEW_TARGET_TAG, makeupAt, makeupText } from "./shared";
 
 /** 考勤审核弹窗（单条 / 批量）：结论、针对哪次打卡、积分模板与分值 */
 const props = defineProps<{ setting: AttendanceSetting | null; today: string }>();
@@ -173,7 +173,6 @@ defineExpose({ open, openBatch });
         <b>{{ reviewRecord.orgMember?.name ?? "成员" }}</b>
         <span>{{ dateLabel(reviewRecord.date) }}<template v-if="reviewRecord.slotName"> · {{ reviewRecord.slotName }}</template></span>
         <span>{{ hm(reviewRecord.clockInAt) }} ~ {{ hm(reviewRecord.clockOutAt) }}</span>
-        <van-tag :type="(STATUS_TAG[reviewRecord.status] as 'success')" plain>{{ STATUS_TEXT[reviewRecord.status] ?? "—" }}</van-tag>
         <van-tag v-if="makeupAt(reviewRecord)" type="warning" plain>补卡</van-tag>
       </div>
       <div v-if="reviewRecord && makeupAt(reviewRecord)" class="makeup-hint">⚠ 该记录为补卡：{{ makeupText(reviewRecord) }}，请核实实际出勤后再审核</div>

@@ -7,7 +7,7 @@
  * - 审核：打卡后由持考勤审核权限者标记 done（完成）或 questioned（未完成）。下班打卡「完成」必发分；「未完成」选了模板即发分（可配扣分模板）；上班审核仅标记状态不发分。
  * - 事件流：打卡/补登/审核全动作写 AttendanceEvent（支持附件），审核发分走 issueTemplatePoints（流水+余额+通知）。
  * - 代打卡：持 member.attendance.proxy 权限的成员可为本组织任意启用中成员打卡（写入操作人留痕）。
- * - 状态：打卡时即时计算 normal/late/early/late_early；补登视为正常。
+ * - 状态：打卡状态恒为 normal（迟到/早退系统判定已停用，完全依靠审核标注；历史 late/early 值保留不再展示）。
  * - 日期归属：按系统设置 task_timezone 的「本地日期」归档（与定时任务一致，服务器多为 UTC）。
  */
 import { prisma } from "./prisma";
@@ -16,14 +16,6 @@ import { getTaskTimezone } from "./settings";
 import { zonedParts } from "./tz";
 import { issueTemplatePoints } from "./schedule";
 import type { Prisma } from "@prisma/client";
-
-/** 考勤状态文案（前端字典对齐） */
-export const ATTENDANCE_STATUS: Record<string, string> = {
-  normal: "正常",
-  late: "迟到",
-  early: "早退",
-  late_early: "迟到+早退",
-};
 
 /** 审核状态文案 */
 export const ATTENDANCE_REVIEW_STATUS: Record<string, string> = {
@@ -139,21 +131,11 @@ export function validateSettingInput(v: {
   return null;
 }
 
-/** 状态计算：上班状态 + 下班是否早退 → 最终状态 */
-export function computeStatus(
-  inMin: number | null,
-  outMin: number | null,
-  cfg: { workStart: number; workEnd: number; lateAfterMin: number; earlyLeaveMin: number }
-): string {
-  let late = false;
-  let early = false;
-  if (inMin != null && inMin > cfg.workStart + cfg.lateAfterMin) late = true;
-  if (outMin != null && outMin < cfg.workEnd - cfg.earlyLeaveMin) early = true;
-  if (late && early) return "late_early";
-  if (late) return "late";
-  if (early) return "early";
-  return "normal";
-}
+/**
+ * 状态计算已停用（2026-10 需求）：迟到/早退不再由系统判定与展示，完全依靠审核标注。
+ * 打卡状态恒为 normal（历史记录中已存的 late/early 值保留但不再展示）；
+ * setting 的 lateAfterMin/earlyLeaveMin 字段保留（兼容旧数据），不参与任何判定。
+ */
 
 /**
  * 时段模式下可打卡的时段（按配置白名单过滤 + 仅启用中；按 sort/startTime 排序）。
@@ -229,7 +211,6 @@ export async function clockAttendance(args: {
   // 时段解析：时段模式必须带有效时段；固定模式 slotKey="-"
   let slotKey = FIXED_SLOT_KEY;
   let slotName: string | null = null;
-  let slotCfg: { workStart: number | null; workEnd: number | null } = { workStart: null, workEnd: null };
   let timeSlotId: string | null = null;
   if (setting.useTimeSlots) {
     const slot = (await getAttendanceSlots(args.orgId, setting)).find((s) => s.id === args.timeSlotId);
@@ -237,7 +218,6 @@ export async function clockAttendance(args: {
     slotKey = slot.id;
     slotName = slot.name;
     timeSlotId = slot.id;
-    slotCfg = { workStart: parseHM(slot.startTime), workEnd: parseHM(slot.endTime) };
   } else {
     if (args.timeSlotId) throw new BizError("该组织未启用时段打卡", 400);
     // 固定模式：校验工作日（补登也校验；时段模式不校验工作日，时段本身即活动日）
@@ -331,27 +311,8 @@ export async function clockAttendance(args: {
     throw new BizError("下班打卡需晚于上班打卡", 400);
   }
 
-  const inMin = record.clockInAt ? localDateAndMinute(record.clockInAt, tz).minute : null;
-  const outMin = record.clockOutAt ? localDateAndMinute(record.clockOutAt, tz).minute : null;
-  // 迟到/早退判定基准：时段用时段自身起止；固定模式用配置班次；时段缺起止或补登 → 正常
-  let status = "normal";
-  if (!isRetro) {
-    if (setting.useTimeSlots && slotCfg.workStart != null && slotCfg.workEnd != null) {
-      status = computeStatus(inMin, outMin, {
-        workStart: slotCfg.workStart,
-        workEnd: slotCfg.workEnd,
-        lateAfterMin: setting.lateAfterMin,
-        earlyLeaveMin: setting.earlyLeaveMin,
-      });
-    } else if (!setting.useTimeSlots) {
-      status = computeStatus(inMin, outMin, {
-        workStart: parseHM(setting.workStart) ?? 8 * 60,
-        workEnd: parseHM(setting.workEnd) ?? 17 * 60,
-        lateAfterMin: setting.lateAfterMin,
-        earlyLeaveMin: setting.earlyLeaveMin,
-      });
-    }
-  }
+  // 迟到/早退判定已停用：状态恒为 normal，迟到与否由审核人标注（见 computeStatus 停用说明）
+  const status = "normal";
   // 打卡动作推翻既有审核结论的场景（如审核后补打下班卡）：重置回待审核，需重新审核
   const round = closedRounds.length + 1; // 第几轮（上班=新建轮次序号；下班=当前闭合轮次序号）
   const final = await prisma.$transaction(async (tx) => {

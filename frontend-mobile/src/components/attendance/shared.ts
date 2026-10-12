@@ -1,8 +1,7 @@
 /** 考勤组件共享常量与纯函数工具（无 Vue 依赖） */
 
 export const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
-export const STATUS_TEXT: Record<string, string> = { normal: "正常", late: "迟到", early: "早退", late_early: "迟到+早退" };
-export const STATUS_TAG: Record<string, string> = { normal: "success", late: "warning", early: "warning", late_early: "danger", absent: "default" };
+/** 打卡状态（迟到/早退）已停用展示：系统不判定迟到，完全依靠审核标注 */
 export const REVIEW_TEXT: Record<string, string> = { pending: "待审核", done: "完成", questioned: "未完成" };
 export const REVIEW_TAG: Record<string, string> = { pending: "warning", done: "success", questioned: "danger" };
 export const EVENT_TEXT: Record<string, string> = { clock_in: "上班打卡", clock_out: "下班打卡", review_done: "审核完成", review_questioned: "审核未完成", archive: "归档", restore: "恢复" };

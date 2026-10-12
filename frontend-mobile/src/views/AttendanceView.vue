@@ -11,7 +11,7 @@ import LogSheet from "@app/components/attendance/LogSheet.vue";
 import CfgDialog from "@app/components/attendance/CfgDialog.vue";
 import ReviewDialog from "@app/components/attendance/ReviewDialog.vue";
 import EventsDialog from "@app/components/attendance/EventsDialog.vue";
-import { dateLabel, hm, WEEKDAYS, STATUS_TAG, STATUS_TEXT, REVIEW_TAG, REVIEW_TEXT } from "@app/components/attendance/shared";
+import { dateLabel, hm, WEEKDAYS, REVIEW_TAG, REVIEW_TEXT } from "@app/components/attendance/shared";
 
 /** 考勤主页：今日状态 / 时段行 / 入口。打卡、批量、流水、审核、配置等弹层已拆分为独立组件 */
 const onBack = useSafeBack("/home");
@@ -183,9 +183,6 @@ watch(
           <div class="today-head">
             <span class="today-date">{{ dateLabel(today) }}</span>
             <van-tag v-if="!isWorkday(today)" plain type="warning">非工作日</van-tag>
-            <van-tag v-else-if="todayFixed?.status" :type="(STATUS_TAG[todayFixed.status] as 'success')" plain>
-              {{ STATUS_TEXT[todayFixed.status] }}
-            </van-tag>
           </div>
           <div class="clock-show">
             <div class="clock-item">
@@ -230,9 +227,6 @@ watch(
             <div class="slot-state">
               <i :class="{ on: slotToday(s.id)?.clockInAt }">上</i>
               <i :class="{ on: slotToday(s.id)?.clockOutAt }">下</i>
-              <van-tag v-if="slotToday(s.id)?.status" :type="(STATUS_TAG[slotToday(s.id)!.status] as 'success')" plain>
-                {{ STATUS_TEXT[slotToday(s.id)!.status] }}
-              </van-tag>
             </div>
             <div class="slot-actions">
               <van-button size="small" round type="primary" :disabled="!!slotToday(s.id)?.clockInAt" @click="clickSlotClock(s, 'in')">
@@ -301,7 +295,6 @@ watch(
               <div class="rec-right" @click.stop>
                 <van-tag v-if="r.absent" type="default" plain>缺卡</van-tag>
                 <template v-else>
-                  <van-tag :type="(STATUS_TAG[r.status] as 'success')" plain>{{ STATUS_TEXT[r.status] }}</van-tag>
                   <van-tag v-if="r.reviewStatus && r.reviewStatus !== 'pending'" :type="(REVIEW_TAG[r.reviewStatus] as 'success')" plain>
                     {{ REVIEW_TEXT[r.reviewStatus] }}
                   </van-tag>

@@ -18,8 +18,6 @@ const cfgForm = ref({
   workdays: [1, 2, 3, 4, 5] as number[],
   workStart: "08:00",
   workEnd: "17:00",
-  lateAfterMin: 10,
-  earlyLeaveMin: 10,
   retroDays: 1,
   slotIds: [] as string[],
   requireNote: true,
@@ -77,8 +75,6 @@ async function open(current: AttendanceSetting | null, currentSlots: AttendanceS
     workdays: s ? (s.workdays || "1,2,3,4,5").split(",").map(Number).filter((n) => n >= 0 && n <= 6) : [1, 2, 3, 4, 5],
     workStart: s?.workStart ?? "08:00",
     workEnd: s?.workEnd ?? "17:00",
-    lateAfterMin: s?.lateAfterMin ?? 10,
-    earlyLeaveMin: s?.earlyLeaveMin ?? 10,
     retroDays: s?.retroDays ?? 1,
     slotIds: s?.slotIds ? (JSON.parse(s.slotIds) as string[]) : [],
     requireNote: s?.requireNote ?? true,
@@ -105,8 +101,6 @@ async function saveCfg() {
       workdays: [...cfgForm.value.workdays].sort().join(","),
       workStart: cfgForm.value.workStart,
       workEnd: cfgForm.value.workEnd,
-      lateAfterMin: cfgForm.value.lateAfterMin,
-      earlyLeaveMin: cfgForm.value.earlyLeaveMin,
       retroDays: cfgForm.value.retroDays,
       slotIds: cfgForm.value.slotIds,
       requireNote: cfgForm.value.requireNote,
@@ -171,14 +165,6 @@ defineExpose({ open });
             </template>
           </van-cell>
         </template>
-        <van-cell center title="迟到阈值">
-          <template #label>{{ cfgForm.useTimeSlots ? "时段开始后 N 分钟内算正常" : "上班时间后 N 分钟内算正常" }}</template>
-          <van-stepper v-model="cfgForm.lateAfterMin" :min="0" :max="240" />
-        </van-cell>
-        <van-cell center title="早退阈值">
-          <template #label>{{ cfgForm.useTimeSlots ? "时段结束前 N 分钟内算早退" : "下班时间前 N 分钟内算早退" }}</template>
-          <van-stepper v-model="cfgForm.earlyLeaveMin" :min="0" :max="240" />
-        </van-cell>
         <van-cell center title="补登天数">
           <template #label>允许代打卡补登的过去天数</template>
           <van-stepper v-model="cfgForm.retroDays" :min="0" :max="30" />

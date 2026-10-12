@@ -42,7 +42,6 @@ const schedules = ref<Schedule[]>([]);
 const requests = ref<ScheduleChangeRequest[]>([]);
 const tasks = ref<ScheduledTask[]>([]);
 const attendance = ref<AttendanceRecord[]>([]);
-const ATT_STATUS_TEXT: Record<string, string> = { normal: "正常", late: "迟到", early: "早退", late_early: "迟到+早退" };
 
 const currentList = computed<readonly { id: string }[]>(() => {
   switch (tab.value) {
@@ -103,7 +102,7 @@ function rowSub(item: { id: string }): string {
   const any = item as unknown as Record<string, unknown>;
   if (tab.value === "attendance") {
     const r = item as AttendanceRecord;
-    return `${r.slotName || "固定班次"} · ${ATT_STATUS_TEXT[r.status] ?? r.status} · 归档原因：${r.archiveReason ?? "—"}`;
+    return `${r.slotName || "固定班次"} · 归档原因：${r.archiveReason ?? "—"}`;
   }
   if (tab.value === "members") return `归档原因：${(any.archiveReason as string) ?? "—"}`;
   if (tab.value === "templates") return `分值 ${any.point} · ${(any.archiveReason as string) ?? "—"}`;
