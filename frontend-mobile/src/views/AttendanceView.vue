@@ -37,6 +37,8 @@ const enabled = computed(() => !!setting.value?.enabled);
 const isSlotMode = computed(() => !!setting.value?.useTimeSlots);
 
 const todayFixed = computed(() => todayRecords.value.find((r) => r.slotKey === "-") ?? null);
+/** 是否有本组织成员绑定（管理账号可无绑定：隐藏个人打卡区，仅保留代打卡/审核入口） */
+const isMember = ref(true);
 
 function isWorkday(date: string): boolean {
   if (!setting.value) return true;
@@ -64,6 +66,7 @@ async function loadAll() {
     todayRecords.value = data.todayRecords ?? [];
     month.value = data.month;
     records.value = data.records;
+    isMember.value = data.member != null;
     slots.value = data.slots ?? [];
     verify.value = data.verify ?? null;
     loadError.value = false;
@@ -178,8 +181,8 @@ watch(
       </van-empty>
 
       <template v-else-if="setting">
-        <!-- 固定班次：今日状态卡 -->
-        <div v-if="!isSlotMode" class="today-card">
+        <!-- 固定班次：今日状态卡（无成员绑定仅管理账号：隐藏个人打卡区） -->
+        <div v-if="isMember && !isSlotMode" class="today-card">
           <div class="today-head">
             <span class="today-date">{{ dateLabel(today) }}</span>
             <van-tag v-if="!isWorkday(today)" plain type="warning">非工作日</van-tag>
@@ -212,8 +215,8 @@ watch(
           </div>
         </div>
 
-        <!-- 时段模式：每时段一行 -->
-        <div v-else class="slot-panel">
+        <!-- 时段模式：每时段一行（无成员绑定时隐藏，仅保留代打卡/审核入口） -->
+        <div v-else-if="isMember" class="slot-panel">
           <div class="slot-panel-head">
             <span class="today-date">{{ dateLabel(today) }}</span>
             <span class="slot-hint">按时间段打卡</span>
@@ -269,7 +272,8 @@ watch(
           <van-icon name="arrow" class="proxy-arrow" />
         </div>
 
-        <!-- 本月记录 -->
+        <!-- 本月记录（无成员绑定时隐藏：无个人记录可看） -->
+        <template v-if="isMember">
         <div class="sec-bar">
           <van-icon name="arrow-left" @click="switchMonth(-1)" />
           <span class="sec-month">{{ month }}</span>
@@ -310,6 +314,7 @@ watch(
             <div class="rec-tip">点记录可查看打卡/审核流水</div>
           </div>
         </Transition>
+        </template>
       </template>
     </van-pull-refresh>
 

@@ -9,7 +9,8 @@ import {
   localDateAndMinute,
   addDaysStr,
 } from "@/lib/attendance";
-import { attendanceVerifyInfo } from "@/lib/attendance-verify";
+import { attendanceVerifyInfo, canProxyAttendance } from "@/lib/attendance-verify";
+import { canWriteOrg } from "@/lib/org";
 
 /**
  * 我的考勤：今日状态 + 指定月份记录（默认当月）。
@@ -29,7 +30,14 @@ export async function GET(req: Request) {
       where: { orgId, userId: auth.user.id, active: true },
       select: { id: true, name: true, permissions: true },
     });
-    if (!self) return fail("未找到你在该组织的成员档案", 404);
+    // 无成员档案：持考勤审核/代打卡/管理权限者仍可使用打卡页的代打卡与审核（member=null，前端隐藏个人打卡区）
+    if (!self) {
+      const privileged =
+        (await canWriteOrg(auth.user, orgId, "org.attendance.review")).ok ||
+        (await canWriteOrg(auth.user, orgId, "org.attendance.manage")).ok ||
+        (await canProxyAttendance(auth.user, orgId));
+      if (!privileged) return fail("未找到你在该组织的成员档案", 404);
+    }
 
     const { setting, tz } = await getAttendanceContext(orgId);
     const nowLocal = localDateAndMinute(new Date(), tz);
@@ -38,7 +46,12 @@ export async function GET(req: Request) {
     const start = `${ym}-01`;
     const end = ym === today.slice(0, 7) ? today : lastDayOfMonth(ym);
 
-    const { records, slots } = await listAttendanceRecords({ orgId, start, end, orgMemberIds: [self.id] });
+    const { records, slots } = await listAttendanceRecords({
+      orgId,
+      start,
+      end,
+      orgMemberIds: self ? [self.id] : [],
+    });
 
     const todayRecords = records.filter((r) => r.date === today);
 
@@ -53,7 +66,7 @@ export async function GET(req: Request) {
       setting: setting ?? null,
       today,
       month: ym,
-      member: { id: self.id, name: self.name, canProxy: false },
+      member: self ? { id: self.id, name: self.name, canProxy: false } : null,
       todayRecords,
       records: withAbsent,
       slots,

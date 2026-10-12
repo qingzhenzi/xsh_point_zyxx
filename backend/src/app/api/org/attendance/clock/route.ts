@@ -65,20 +65,26 @@ export async function POST(req: Request) {
     const { orgId, action, date, timeSlotId, note, attachmentIds } = parsedRaw;
     const targetId = parsedRaw.orgMemberId || "";
 
-    // 操作人必须在该组织有启用中的成员档案（本人打卡资格）
+    // 操作人成员档案（本人打卡资格；管理账号可无绑定，仅能代打卡）
     const self = await prisma.orgMember.findFirst({
       where: { orgId, userId: auth.user.id, active: true },
       select: { id: true, name: true, permissions: true },
     });
-    if (!self) return fail("未找到你在该组织的成员档案", 404);
+    if (!self && !targetId) {
+      // 无档案且未指定代打对象：持代打卡权限者引导选择对象，其余照旧 404
+      if (await canProxyAttendance(auth.user, orgId)) {
+        return fail("你不在该组织成员名单中，请选择代打卡对象", 400);
+      }
+      return fail("未找到你在该组织的成员档案", 404);
+    }
 
-    const finalTargetId = targetId || self.id;
-    const isProxy = finalTargetId !== self.id;
+    const finalTargetId = targetId || self!.id;
+    const isProxy = !self || finalTargetId !== self.id;
 
     // 代打卡资格：superadmin/owner 越权；成员持 member.attendance.proxy；或组织用户持考勤管理权限
     // 超期补卡豁免（org.attendance.manage）：仅限管理，且 clockTx 内强制详细备注
     const manageOverride = (await canWriteOrg(auth.user, orgId, "org.attendance.manage")).ok;
-    if (isProxy && !(await canProxyAttendance(auth.user, orgId, self.permissions))) {
+    if (isProxy && !(await canProxyAttendance(auth.user, orgId, self?.permissions))) {
       return fail("无上班代打卡权限", 403);
     }
 
@@ -122,7 +128,7 @@ export async function POST(req: Request) {
     const { record, eventId, round } = await clockAttendance({
       orgId,
       orgMemberId: finalTargetId,
-      byMemberId: self.id,
+      byMemberId: self?.id ?? null,
       manageOverride,
       byUserId: auth.user.id,
       byName: auth.user.name,
@@ -171,7 +177,7 @@ export async function POST(req: Request) {
     const target = isProxy
       ? await prisma.orgMember.findUnique({ where: { id: finalTargetId }, select: { name: true } })
       : null;
-    const memberName = target?.name ?? self.name;
+    const memberName = target?.name ?? self?.name ?? auth.user.name;
 
     await recordAudit({
       ...userOperator(auth.user),
@@ -185,7 +191,7 @@ export async function POST(req: Request) {
         action,
         proxy: isProxy,
         verified: !codeExempt,
-        operatorMemberId: self.id,
+        operatorMemberId: self?.id ?? null,
         slot: record.slotKey !== FIXED_SLOT_KEY ? record.slotKey : undefined,
         ...(noteTrim && { note: noteTrim }),
         ...(stagingIds.length && { attachments: stagingIds.length + pendingFiles.length }),

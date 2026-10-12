@@ -53,7 +53,9 @@ export async function POST(req: Request) {
           await lockBalance(tx, log.orgMemberId);
           await tx.pointLog.update({
             where: { id },
-            data: active ? { active: true, archiveReason: null, note: reason } : { active: false, archiveReason: reason },
+            data: active
+              ? { active: true, archiveReason: null, note: [log.note, `恢复：${reason}`].filter(Boolean).join("；").slice(0, 200) }
+              : { active: false, archiveReason: reason },
           });
           const sum = await tx.pointLog.aggregate({
             _sum: { point: true },

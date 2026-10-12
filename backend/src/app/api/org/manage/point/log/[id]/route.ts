@@ -39,7 +39,7 @@ const patchSchema = z.object({
   active: z.boolean(),
   /** 归档原因（归档时必填，1~100 字） */
   archiveReason: z.string().trim().min(1).max(100).optional(),
-  /** 恢复原因（恢复时必填，1~100 字；写入流水 note 作为该得分的最新原因） */
+  /** 恢复原因（恢复时必填，1~100 字；包装后追加到流水备注，不覆盖原备注） */
   restoreReason: z.string().trim().min(1).max(100).optional(),
 });
 
@@ -85,7 +85,7 @@ export async function PATCH(
         data: {
           active,
           ...(active
-            ? { archiveReason: null, note: restoreReason! } // 恢复原因作为该得分的最新备注
+            ? { archiveReason: null, note: [log.note, `恢复：${restoreReason}`].filter(Boolean).join("；").slice(0, 200) } // 恢复原因包装后追加，不覆盖原备注
             : { archiveReason: archiveReason! }),
         },
         include: {

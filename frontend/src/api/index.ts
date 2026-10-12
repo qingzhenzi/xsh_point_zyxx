@@ -2072,7 +2072,7 @@ export const attendanceApi = {
       setting: AttendanceSetting | null;
       today: string;
       month: string;
-      member: { id: string; name: string; canProxy: boolean };
+      member: { id: string; name: string; canProxy: boolean } | null;
       todayRecords: AttendanceRecord[];
       records: AttendanceRecord[];
       slots: AttendanceSlot[];

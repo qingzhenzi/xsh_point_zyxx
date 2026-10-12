@@ -1,4 +1,4 @@
-import { requireUser } from "@/lib/auth";
+import { requireAccess } from "@/lib/auth";
 import { ok, fail, handleError } from "@/lib/response";
 import {
   SYSTEM_PERMISSIONS,
@@ -16,7 +16,8 @@ import {
  */
 export async function GET() {
   try {
-    const auth = await requireUser();
+    // 权限目录仅超管可见（消费方：用户权限编辑/目录查看，均 super-only）
+    const auth = await requireAccess("system.config", "superadmin", "无权查看权限目录");
     if (!auth.ok) return fail(auth.error, auth.status);
 
     return ok({

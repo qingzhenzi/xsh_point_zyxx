@@ -211,9 +211,9 @@ async function saveUser() {
         name: f.name.trim(),
         phone: f.phone.trim() || null,
         description: f.description.trim() || null,
-        prems: f.prems,
+        // 角色与系统级权限仅超管可改（后端同步强制）：管理员不提交这两个字段
+        ...(isSuper.value ? { prems: f.prems, permissions: [...f.permissions] } : {}),
         active: f.active,
-        permissions: [...f.permissions],
         ...(f.password && { password: f.password }),
       });
     } else {
@@ -223,7 +223,7 @@ async function saveUser() {
         password: f.password,
         phone: f.phone.trim() || undefined,
         description: f.description.trim() || undefined,
-        prems: f.prems,
+        prems: isSuper.value ? f.prems : "user", // 管理员只能创建普通用户
       });
     }
     navigator.vibrate?.(15);
@@ -458,6 +458,11 @@ async function queueAction(action: "dispatch" | "clearSent" | "clearDead") {
 }
 
 function onTabChange() {
+  // 管理员：唯一 tab = 用户管理（敏感 tab 不渲染，索引不会命中后续分支）
+  if (!isSuper.value) {
+    loadUsers(true);
+    return;
+  }
   if (tab.value === 0) loadStatus();
   else if (tab.value === 1) loadConfig();
   else if (tab.value === 2) loadAlerts();
@@ -974,12 +979,14 @@ function confirmOrgPick() {
 }
 
 onMounted(() => {
-  if (!isSuper.value) {
-    showToast("需要超级管理员权限");
+  if (!canAccess.value) {
+    showToast("需要管理员权限");
     onBack();
     return;
   }
-  loadStatus();
+  // 超管：默认状态 tab；管理员：仅有用户管理 tab（敏感 tab 不渲染，见模板 v-if）
+  if (isSuper.value) loadStatus();
+  else loadUsers(true);
 });
 </script>
 
@@ -989,7 +996,7 @@ onMounted(() => {
     <van-empty v-if="!canAccess" description="无权访问系统管理（需要管理员角色或「用户管理」权限）" image="search" />
     <template v-else>
     <van-tabs v-model:active="tab" sticky @change="onTabChange">
-      <van-tab title="状态">
+      <van-tab v-if="isSuper" title="状态">
         <template v-if="status">
           <div class="stat-block">
             <div class="sec-title">运行时</div>
@@ -1024,7 +1031,7 @@ onMounted(() => {
         <van-loading v-else class="pg-pad" vertical>加载中…</van-loading>
       </van-tab>
 
-      <van-tab title="配置">
+      <van-tab v-if="isSuper" title="配置">
         <div class="sec-title with-btn">
           系统配置（敏感项）
           <van-button size="mini" plain round icon="plus" @click="openKv('config')">新增</van-button>
@@ -1044,7 +1051,7 @@ onMounted(() => {
         <van-empty v-if="!configKv.length && !cfgKv.length" description="暂无配置项" :image-size="60" />
       </van-tab>
 
-      <van-tab title="全局公告">
+      <van-tab v-if="isSuper" title="全局公告">
         <div class="sec-title with-btn">
           系统公告（登录后可见）
           <van-button size="mini" plain round icon="plus" @click="openAlert()">新增</van-button>
@@ -1060,6 +1067,7 @@ onMounted(() => {
         <van-empty v-if="!alerts.length" description="暂无公告" :image-size="60" />
       </van-tab>
 
+      <!-- 用户管理：管理员可见（后端强制：不能操作同级/更高级，不能改 prems/permissions） -->
       <van-tab title="用户管理">
         <van-search v-model="userQ" placeholder="搜索邮箱/姓名/手机号" @update:model-value="onUserSearch" />
         <van-dropdown-menu class="user-filter">
@@ -1094,7 +1102,7 @@ onMounted(() => {
       </van-tab>
 
       <!-- 权限目录（只读） -->
-      <van-tab title="权限目录">
+      <van-tab v-if="isSuper" title="权限目录">
         <template v-if="permCatalog">
           <div class="stat-block">
             <div class="sec-title">系统级权限（User.permissions）</div>
@@ -1124,7 +1132,7 @@ onMounted(() => {
       </van-tab>
 
       <!-- 数据导出 -->
-      <van-tab title="导出">
+      <van-tab v-if="isSuper" title="导出">
         <div class="stat-block">
           <div class="sec-title">导出范围</div>
           <div class="ex-chips">
@@ -1159,7 +1167,7 @@ onMounted(() => {
           <div class="ex-hint" style="margin-top: 8px">导出行为会记录审计日志；系统用户导出不含密码。</div>
         </div>
       </van-tab>
-      <van-tab title="设置">
+      <van-tab v-if="isSuper" title="设置">
         <div class="set-tip">设置优先存数据库，未设置时回退 .env 环境变量；密码留空 = 不修改</div>
         <template v-for="g in ['site', 'mail', 'security', 'notify', 'report', 'monitor']" :key="g">
           <div class="sec-title">{{ GROUP_LABELS[g] }}</div>
@@ -1226,7 +1234,7 @@ onMounted(() => {
           <van-button type="primary" round block :loading="settingSaving" @click="saveSettings">保存设置</van-button>
         </div>
       </van-tab>
-      <van-tab title="邮件队列">
+      <van-tab v-if="isSuper" title="邮件队列">
         <template v-if="qStats">
           <div class="sec-title">队列概览</div>
           <div class="kv-grid">
@@ -1267,7 +1275,7 @@ onMounted(() => {
         </div>
       </van-tab>
 
-      <van-tab title="邮件投递">
+      <van-tab v-if="isSuper" title="邮件投递">
         <div class="mq-actions">
           <van-button size="small" round type="primary" plain icon="plus" @click="openMt()">新增目标</van-button>
           <van-button size="small" round plain icon="guide-o" :loading="mtLoading" @click="testMt">发送测试邮件</van-button>
@@ -1289,7 +1297,7 @@ onMounted(() => {
         <van-empty v-if="!mtList.length && !mtLoading" description="暂无投递目标" :image-size="70" />
       </van-tab>
 
-      <van-tab title="系统任务">
+      <van-tab v-if="isSuper" title="系统任务">
         <!-- 调度器健康（看门狗心跳）：停摆时定时任务不会触发 -->
         <div v-if="stScheduler" class="mq-item" style="margin: 10px 16px 0">
           <div class="mq-top">
@@ -1329,7 +1337,7 @@ onMounted(() => {
           <van-button block round plain :loading="stLoading" @click="stMore">加载更多（{{ stList.length }}/{{ stTotal }}）</van-button>
         </div>
       </van-tab>
-      <van-tab title="系统告警">
+      <van-tab v-if="isSuper" title="系统告警">
         <div class="sa-tip">看门狗与定时任务产生的系统级异常：负载超标、任务连续失败、每日对账偏差等（同时会邮件通知订阅者）</div>
         <van-pull-refresh v-model="saRefreshing" @refresh="() => withRefresh(saRefreshing, () => loadSysAlerts(true))">
           <van-list v-model:loading="saLoading" :finished="saFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadSysAlerts()">
@@ -1385,7 +1393,7 @@ onMounted(() => {
 
     <!-- KV 弹层 -->
 
-    <van-floating-bubble v-if="tab === 2" axis="y" icon="plus" @click="openAlert()" />
+    <van-floating-bubble v-if="isSuper && tab === 2" axis="y" icon="plus" @click="openAlert()" />
 
     <!-- KV 编辑 -->
     <van-popup :show="!!editingKv" position="bottom" round @update:show="(v: boolean) => !v && (editingKv = null)">
@@ -1425,11 +1433,12 @@ onMounted(() => {
           <van-field v-model="userForm.description" label="描述" maxlength="50" placeholder="选填" />
           <van-field label="角色">
             <template #input>
-              <van-radio-group v-model="userForm.prems" direction="horizontal">
+              <van-radio-group v-model="userForm.prems" direction="horizontal" :disabled="!isSuper">
                 <van-radio name="user">用户</van-radio>
-                <van-radio name="admin">管理员</van-radio>
+                <van-radio v-if="isSuper" name="admin">管理员</van-radio>
               </van-radio-group>
             </template>
+            <template #label><span v-if="!isSuper">角色由超级管理员分配</span></template>
           </van-field>
           <van-cell v-if="userForm.id" title="启用">
             <template #right-icon>
@@ -1438,7 +1447,7 @@ onMounted(() => {
           </van-cell>
         </van-cell-group>
         <van-cell
-          v-if="userForm.id"
+          v-if="userForm.id && isSuper"
           title="系统级权限"
           :label="userForm.permissions.length ? `已选 ${userForm.permissions.length} 项` : '未配置'"
           is-link

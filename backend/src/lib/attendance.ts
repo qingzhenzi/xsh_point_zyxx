@@ -168,8 +168,8 @@ export async function clockAttendance(args: {
   orgId: string;
   /** 打卡对象成员 */
   orgMemberId: string;
-  /** 操作人成员（本人 = 同 orgMemberId；代打卡 = 授权成员 id） */
-  byMemberId: string;
+  /** 操作人成员（本人 = 同 orgMemberId；代打卡 = 授权成员 id；管理账号无成员绑定时为 null，仅代打卡场景） */
+  byMemberId: string | null;
   /** 操作人用户 id（事件留痕） */
   byUserId: string;
   /** 操作人姓名快照 */
@@ -577,9 +577,17 @@ export async function setAttendanceRecordActive(args: {
         const log = await archivePointLogTx(tx, record, args.reason);
         pointArchived = log?.point ?? null;
       } else if (record.pointLogId) {
-        const log = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true } });
+        const log = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true, note: true } });
         if (log && !log.active) {
-          await tx.pointLog.update({ where: { id: log.id }, data: { active: true, archiveReason: null, note: args.reason.slice(0, 200) } });
+          // 恢复原因包装后追加，不覆盖原备注（对齐流水恢复口径）
+          await tx.pointLog.update({
+            where: { id: log.id },
+            data: {
+              active: true,
+              archiveReason: null,
+              note: [log.note, `恢复：${args.reason}`].filter(Boolean).join("；").slice(0, 200),
+            },
+          });
           await recalcMemberBalance(tx, record);
           pointRestored = log.point;
         }
