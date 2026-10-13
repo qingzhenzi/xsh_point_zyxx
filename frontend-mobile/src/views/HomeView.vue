@@ -148,6 +148,7 @@ const basicItems = computed<GridItem[]>(() => [
   { icon: "clock-o", text: "上班打卡", to: "/attendance", show: ctx.attendEnabled },
   { icon: "edit", text: "提交申请", to: "/schedule", show: true },
   { icon: "volume-o", text: "组织公告", to: "/notices", show: true },
+  { icon: "bar-chart-o", text: "积分公示", to: ctx.orgId ? `/public/org/${ctx.orgId}` : "", show: !!ctx.orgId },
 ]);
 
 /** 管理区（按组织级 RBAC 权限渲染，后端仍会兑底校验） */

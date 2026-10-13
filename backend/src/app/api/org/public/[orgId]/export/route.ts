@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/lib/prisma";
 import { guardPublic } from "@/lib/ratelimit";
-import { publicAccessGuard } from "@/lib/publicToken";
+import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { ok, fail, handleError } from "@/lib/response";
 import { getSetting } from "@/lib/settings";
 import { uploadRoot } from "@/lib/storage";
@@ -216,13 +216,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     const blocked = await guardPublic(req);
     if (blocked) return blocked;
     const { orgId } = await params;
-    const gated = publicAccessGuard(req, orgId);
+    const memberPass = await isOrgAuthenticatedUser(orgId);
+    const gated = memberPass ? null : publicAccessGuard(req, orgId);
     if (gated) return gated;
     const org = await prisma.org.findUnique({
       where: { id: orgId },
       select: { name: true, active: true, publicStats: true },
     });
-    if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
+    if (!org || !org.active || (!org.publicStats && !memberPass)) return fail("该组织未公开分析页", 404);
 
     // 元信息查询：只 stat 缓存文件，不触发生成
     if (new URL(req.url).searchParams.get("meta")) {

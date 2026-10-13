@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { guardPublic } from "@/lib/ratelimit";
-import { publicAccessGuard } from "@/lib/publicToken";
+import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { ok, fail, handleError } from "@/lib/response";
 
 /**
@@ -13,10 +13,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     if (blocked) return blocked;
     const { orgId } = await params;
     // 公示页防刷：需持有 altcha 验证后签发的访问令牌
-    const gated = publicAccessGuard(req, orgId);
+    const memberPass = await isOrgAuthenticatedUser(orgId);
+    const gated = memberPass ? null : publicAccessGuard(req, orgId);
     if (gated) return gated;
     const org = await prisma.org.findUnique({ where: { id: orgId }, select: { id: true, active: true, publicStats: true } });
-    if (!org || !org.active || !org.publicStats) return fail("该组织未公开分析页", 404);
+    if (!org || !org.active || (!org.publicStats && !memberPass)) return fail("该组织未公开分析页", 404);
 
     const [groups, works, templates, slots] = await Promise.all([
       prisma.groupPreset.findMany({ where: { orgId, active: true }, select: { id: true, name: true }, orderBy: { createdAt: "asc" } }),

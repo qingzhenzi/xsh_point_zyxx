@@ -1,5 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { fail } from "@/lib/response";
+import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/auth";
 
 /**
  * 公示页访问令牌：访客完成一次 altcha 人机验证后签发短时 HMAC 令牌，
@@ -52,6 +54,20 @@ export function verifyPublicToken(orgId: string, token: string | null | undefine
   } catch {
     return false;
   }
+}
+
+/**
+ * 登录成员放行判定：当前请求携带有效会话且用户属于该组织（成员绑定或组织用户）。
+ * 用于「登录后即使组织未开放公示也可查看」：跳过 altcha 令牌门与 publicStats 开关。
+ */
+export async function isOrgAuthenticatedUser(orgId: string): Promise<boolean> {
+  const user = await getSessionUser();
+  if (!user) return false;
+  const [member, orgUser] = await Promise.all([
+    prisma.orgMember.findFirst({ where: { orgId, userId: user.id, active: true }, select: { id: true } }),
+    prisma.orgUser.findFirst({ where: { orgId, userId: user.id }, select: { id: true } }),
+  ]);
+  return !!(member || orgUser);
 }
 
 /**
