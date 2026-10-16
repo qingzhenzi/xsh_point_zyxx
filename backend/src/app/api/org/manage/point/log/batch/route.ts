@@ -5,6 +5,7 @@ import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { lockBalance } from "@/lib/pglock";
+import { notifyPointLogAdjusted } from "@/lib/notify";
 
 const batchSchema = z.object({
   /** 流水 id 列表（1~100 条） */
@@ -49,7 +50,7 @@ export async function POST(req: Request) {
           results.push({ id, ok: true, skipped: true }); // 幂等
           continue;
         }
-        await prisma.$transaction(async (tx) => {
+        const balanceAfter = await prisma.$transaction(async (tx) => {
           await lockBalance(tx, log.orgMemberId);
           await tx.pointLog.update({
             where: { id },
@@ -67,8 +68,19 @@ export async function POST(req: Request) {
             create: { orgId: log.orgId, orgMemberId: log.orgMemberId, point: balance },
             update: { point: balance },
           });
+          return balance;
         }, { timeout: 30_000, maxWait: 10_000 });
         results.push({ id, ok: true });
+        // 逐条通知被操作成员绑定账号（受 pointChange 订阅控制，队列异步失败不阻断）
+        notifyPointLogAdjusted({
+          orgId: log.orgId,
+          orgMemberId: log.orgMemberId,
+          point: log.point,
+          archived: !active,
+          archiveReason: active ? null : reason,
+          balanceAfter,
+          operatorName: auth.user.name,
+        }).catch(() => {});
       } catch (e) {
         results.push({ id, ok: false, error: e instanceof Error ? e.message : "操作失败" });
       }

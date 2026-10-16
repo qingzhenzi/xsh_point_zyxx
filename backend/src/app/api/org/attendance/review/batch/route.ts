@@ -102,6 +102,7 @@ export async function POST(req: Request) {
           content: content ?? null,
           issuedPoint: r.issuedPoint,
           archivedPoint: r.archivedPoint,
+          balanceAfter: r.balanceAfter,
           operatorName: auth.user.name,
         }).catch(() => {});
       } catch (e) {

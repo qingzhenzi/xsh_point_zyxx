@@ -7,7 +7,7 @@ import { ensurePref } from "@/lib/notify";
 /**
  * 当前用户的通知订阅：
  * GET /api/user/notify-prefs → 订阅配置
- * PUT /api/user/notify-prefs → 更新 { pointChange?, schedule?, reviewPending?, reviewResult?, notice?, quietStart?, quietEnd? }
+ * PUT /api/user/notify-prefs → 更新 { pointChange?, schedule?, reviewPending?, reviewResult?, notice?, clockProxy?, quietStart?, quietEnd? }
  *   开关 "1"/"0"；免打扰 "HH:MM"（空串/null 清除）
  */
 export async function GET() {
@@ -33,6 +33,7 @@ const putSchema = z.object({
   reviewPending: sw,
   reviewResult: sw,
   notice: sw,
+  clockProxy: sw,
   quietStart: hm,
   quietEnd: hm,
 });
@@ -55,7 +56,7 @@ export async function PUT(req: Request) {
 
     await ensurePref(auth.user.id);
     const data: Record<string, string | null> = {};
-    for (const k of ["pointChange", "schedule", "reviewPending", "reviewResult", "notice"] as const) {
+    for (const k of ["pointChange", "schedule", "reviewPending", "reviewResult", "notice", "clockProxy"] as const) {
       if (d[k] !== undefined) data[k] = d[k];
     }
     if (d.quietStart !== undefined) data.quietStart = d.quietStart ? d.quietStart : null;

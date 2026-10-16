@@ -5,6 +5,7 @@ import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { lockBalance } from "@/lib/pglock";
+import { notifyPointLogAdjusted } from "@/lib/notify";
 
 /** 单条积分流水详情（含成员/模板/时段/附件） */
 export async function GET(
@@ -118,6 +119,17 @@ export async function PATCH(
       targetId: result.log.id,
       detail: briefDetail({ point: result.log.point, memberName: result.log.orgMember?.name, archiveReason, restoreReason, balanceAfter: result.balance }),
     });
+
+    // 通知被操作成员绑定账号（归档/恢复 → 余额变动；受 pointChange 订阅控制，队列异步失败不阻断）
+    notifyPointLogAdjusted({
+      orgId: result.log.orgId,
+      orgMemberId: log.orgMemberId,
+      point: log.point,
+      archived: !active,
+      archiveReason: active ? null : archiveReason ?? null,
+      balanceAfter: result.balance,
+      operatorName: auth.user.name,
+    }).catch(() => {});
 
     return ok(result);
   } catch (e) {

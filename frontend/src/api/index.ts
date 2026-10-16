@@ -735,7 +735,7 @@ export const userApi = {
   remove: (id: string) => request<null>({ method: "DELETE", url: `/user/manage/${id}` }),
   /** 我的通知订阅 */
   getNotifyPrefs: () => request<NotifyPref>({ method: "GET", url: "/user/notify-prefs" }),
-  updateNotifyPrefs: (data: Partial<{ pointChange: "0" | "1"; schedule: "0" | "1"; reviewPending: "0" | "1"; reviewResult: "0" | "1"; notice: "0" | "1"; quietStart: string | null; quietEnd: string | null }>) =>
+  updateNotifyPrefs: (data: Partial<{ pointChange: "0" | "1"; schedule: "0" | "1"; reviewPending: "0" | "1"; reviewResult: "0" | "1"; notice: "0" | "1"; clockProxy: "0" | "1"; quietStart: string | null; quietEnd: string | null }>) =>
     request<NotifyPref>({ method: "PUT", url: "/user/notify-prefs", data }),
 };
 
@@ -1714,6 +1714,8 @@ export interface NotifyPref {
   reviewPending: string;
   reviewResult: string;
   notice: string;
+  /** 被代打提醒 "1"/"0" */
+  clockProxy: string;
   quietStart: string | null;
   quietEnd: string | null;
   updatedAt: string;

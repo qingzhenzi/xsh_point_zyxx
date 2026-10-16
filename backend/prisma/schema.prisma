@@ -164,6 +164,8 @@ model NotifyPref {
   reviewResult  String   @default("1")
   /// 系统/组织公告
   notice        String   @default("1")
+  /// 被代打提醒：他人为我打卡时邮件提醒
+  clockProxy    String   @default("1")
   /// 免打扰时段 "HH:MM"（期间的邮件推迟到时段结束发送；空 = 不启用）
   quietStart    String?  @map("quiet_start")
   quietEnd      String?  @map("quiet_end")

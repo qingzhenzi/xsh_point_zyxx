@@ -76,6 +76,7 @@ export async function POST(req: Request) {
         content: content ?? null,
         issuedPoint: result.issuedPoint,
         archivedPoint: result.archivedPoint,
+        balanceAfter: result.balanceAfter,
         operatorName: auth.user.name,
       }).catch(() => {});
     }

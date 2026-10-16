@@ -6,7 +6,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY, localDateAndMinute } from "@/lib/attendance";
 import { attendanceCodeExempt, verifyAttendanceCode, consumeAttendanceCode, canProxyAttendance } from "@/lib/attendance-verify";
 import { canWriteOrg } from "@/lib/org";
-import { notifyAttendanceClock } from "@/lib/notify";
+import { notifyAttendanceClock, notifyProxyClock } from "@/lib/notify";
 
 const batchSchema = z.object({
   orgId: z.string().min(1),
@@ -67,9 +67,9 @@ export async function POST(req: Request) {
     // 目标成员必须全部属于本组织且启用中
     const members = await prisma.orgMember.findMany({
       where: { orgId, id: { in: memberIds }, active: true },
-      select: { id: true, name: true },
+      select: { id: true, name: true, userId: true },
     });
-    const memberMap = new Map(members.map((m) => [m.id, m.name]));
+    const memberMap = new Map(members.map((m) => [m.id, m]));
     const invalidIds = memberIds.filter((id) => !memberMap.has(id));
 
     const { tz } = await getAttendanceContext(orgId);
@@ -81,8 +81,9 @@ export async function POST(req: Request) {
     const results: { memberId: string; name: string; ok: boolean; status?: string; error?: string; round?: number }[] = [];
     let eventId0: string | null = null;
     for (const id of [...new Set(memberIds)]) {
-      const name = memberMap.get(id);
-      if (!name) {
+      const m = memberMap.get(id);
+      const name = m?.name;
+      if (!m || !name) {
         results.push({ memberId: id, name: name ?? "未知成员", ok: false, error: "成员不存在或已归档" });
         continue;
       }
@@ -102,13 +103,22 @@ export async function POST(req: Request) {
         });
         eventId0 = eventId;
         results.push({ memberId: id, name, ok: true, status: record.status, round });
-        // 逐人通知审核人（队列异步，失败不阻断批量）
+        // 逐人通知审核人 + 被代打提醒目标成员（队列异步，失败不阻断批量）
         notifyAttendanceClock(orgId, {
           memberName: name,
           action,
           date: record.date,
           slotName,
           proxy: true,
+          operatorName: auth.user.name,
+          retro: record.date < todayStr,
+        }).catch(() => {});
+        notifyProxyClock(m.userId, {
+          orgId,
+          memberName: name,
+          action,
+          date: record.date,
+          slotName,
           operatorName: auth.user.name,
           retro: record.date < todayStr,
         }).catch(() => {});

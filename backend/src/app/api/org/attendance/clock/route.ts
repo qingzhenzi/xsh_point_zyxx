@@ -6,7 +6,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { canWriteOrg } from "@/lib/org";
 import { clockAttendance, getAttendanceContext, FIXED_SLOT_KEY, localDateAndMinute } from "@/lib/attendance";
 import { attendanceCodeExempt, verifyAttendanceCode, consumeAttendanceCode, canProxyAttendance } from "@/lib/attendance-verify";
-import { notifyAttendanceClock } from "@/lib/notify";
+import { notifyAttendanceClock, notifyProxyClock } from "@/lib/notify";
 import { saveUpload, getMaxAttachmentSize, getMaxAttachmentsPerLog, assertOrgQuota, deleteStoredFile } from "@/lib/storage";
 
 const clockSchema = z.object({
@@ -175,7 +175,7 @@ export async function POST(req: Request) {
     }
 
     const target = isProxy
-      ? await prisma.orgMember.findUnique({ where: { id: finalTargetId }, select: { name: true } })
+      ? await prisma.orgMember.findUnique({ where: { id: finalTargetId }, select: { name: true, userId: true } })
       : null;
     const memberName = target?.name ?? self?.name ?? auth.user.name;
 
@@ -213,6 +213,19 @@ export async function POST(req: Request) {
       operatorName: auth.user.name,
       retro: record.date < todayStr,
     }).catch(() => {});
+
+    // 被代打提醒 → 目标成员绑定账号（仅代打时触发；受 clockProxy 订阅控制，失败不阻断）
+    if (isProxy) {
+      notifyProxyClock(target?.userId, {
+        orgId,
+        memberName,
+        action,
+        date: record.date,
+        slotName,
+        operatorName: auth.user.name,
+        retro: record.date < todayStr,
+      }).catch(() => {});
+    }
 
     return ok({ ...record, round, proxy: isProxy, targetName: target?.name ?? null });
   } catch (e) {

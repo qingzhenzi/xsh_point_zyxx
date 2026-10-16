@@ -110,6 +110,7 @@ const NOTIFY_LABELS = [
   { key: "reviewPending", label: "待审提醒", desc: "有新申请待审核时提醒" },
   { key: "reviewResult", label: "审核结果", desc: "申请通过或驳回时提醒" },
   { key: "notice", label: "组织公告", desc: "发布新公告时提醒" },
+  { key: "clockProxy", label: "被代打提醒", desc: "他人为你代打卡时提醒（本人打卡不提醒）" },
 ] as const;
 const showNotify = ref(false);
 const notifyLoaded = ref(false);
@@ -128,6 +129,7 @@ async function openNotify() {
       reviewPending: d.reviewPending,
       reviewResult: d.reviewResult,
       notice: d.notice,
+      clockProxy: d.clockProxy,
       quietStart: d.quietStart ?? "",
       quietEnd: d.quietEnd ?? "",
     };
@@ -152,6 +154,7 @@ async function saveNotify() {
       reviewPending: f.reviewPending === "1" ? "1" : "0",
       reviewResult: f.reviewResult === "1" ? "1" : "0",
       notice: f.notice === "1" ? "1" : "0",
+      clockProxy: f.clockProxy === "1" ? "1" : "0",
       quietStart: qs || null,
       quietEnd: qe || null,
     });

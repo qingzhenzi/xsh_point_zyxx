@@ -5,7 +5,8 @@
  *   requireNote 控制打卡是否必须填写原因；retroDays 限制补登范围。
  * - 记录：AttendanceRecord 固定班次每成员每日一条（slotKey="-"），时段模式每成员每日每时段一条（slotKey=时段 id）。
  * - 审核：打卡后由持考勤审核权限者标记 done（完成）或 questioned（未完成）。下班打卡「完成」必发分；「未完成」选了模板即发分（可配扣分模板）；上班审核仅标记状态不发分。
- * - 事件流：打卡/补登/审核全动作写 AttendanceEvent（支持附件），审核发分走 issueTemplatePoints（流水+余额+通知）。
+ * - 事件流：打卡/补登/审核全动作写 AttendanceEvent（支持附件），审核发分走 issueTemplatePoints（流水+余额）。
+ * - 邮件：审核结果统一由 notifyAttendanceReview 发送（含发分/归档/余额说明），发分不再重复发积分变动邮件。
  * - 代打卡：持 member.attendance.proxy 权限的成员可为本组织任意启用中成员打卡（写入操作人留痕）。
  * - 状态：打卡状态恒为 normal（迟到/早退系统判定已停用，完全依靠审核标注；历史 late/early 值保留不再展示）。
  * - 日期归属：按系统设置 task_timezone 的「本地日期」归档（与定时任务一致，服务器多为 UTC）。
@@ -15,6 +16,7 @@ import { BizError } from "./response";
 import { getTaskTimezone } from "./settings";
 import { zonedParts } from "./tz";
 import { issueTemplatePoints } from "./schedule";
+import { notifyPointLogAdjusted } from "./notify";
 import type { Prisma } from "@prisma/client";
 
 /** 审核状态文案 */
@@ -355,7 +357,7 @@ export async function reviewAttendance(args: {
   content?: string | null;
   /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录） */
   target?: "in" | "out" | null;
-}): Promise<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string; archivedPoint: number | null }> {
+}): Promise<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string; archivedPoint: number | null; balanceAfter: number | null }> {
   const record = await prisma.attendanceRecord.findUnique({
     where: { id: args.recordId },
     include: { orgMember: { select: { id: true, name: true, active: true } } },
@@ -412,7 +414,8 @@ export async function reviewAttendance(args: {
         logDate: new Date(`${record.date}T00:00:00`),
         timeSlotId: record.timeSlotId,
         operator: { id: args.operatorUserId, name: args.operatorName },
-        notify: true,
+        // 发分不再单独入队积分变动邮件：审核结果邮件（notifyAttendanceReview）已含发分/归档/余额，避免一事两封
+        notify: false,
       });
       issuedPoint = issued.point;
       pointLogId = issued.logId;
@@ -463,7 +466,12 @@ export async function reviewAttendance(args: {
     });
     return { issuedPoint, pointLogId, eventId: event.id, reviewStatus: updated.reviewStatus, archivedOld };
   }, { timeout: 15000 });
-  return { recordId: record.id, reviewStatus: result.reviewStatus, issuedPoint: result.issuedPoint, eventId: result.eventId, archivedPoint: result.archivedOld };
+  // 审核后最新余额（供结果邮件展示；事务外读取，仅展示用途）
+  const balanceAfter =
+    result.issuedPoint != null || result.archivedOld != null
+      ? (await prisma.point.findUnique({ where: { orgMemberId: record.orgMemberId }, select: { point: true } }))?.point ?? null
+      : null;
+  return { recordId: record.id, reviewStatus: result.reviewStatus, issuedPoint: result.issuedPoint, eventId: result.eventId, archivedPoint: result.archivedOld, balanceAfter };
 }
 
 /**
@@ -550,7 +558,7 @@ export async function listAttendanceRecords(args: {
  * 归档/恢复考勤记录（org.attendance.review；已归档记录的复审会被拒绝）：
  * - 归档：记录隐藏 + 同步归档其关联积分流水（余额重算）+ 事件留痕
  * - 恢复：记录回显 + 同步恢复其关联积分流水（备注=恢复原因，同流水恢复语义）
- * 已是目标状态时幂等返回 skipped
+ * 已是目标状态时幂等返回 skipped；伴随积分流水变动时通知成员绑定账号（notifyPointLogAdjusted）
  */
 export async function setAttendanceRecordActive(args: {
   orgId: string;
@@ -569,7 +577,7 @@ export async function setAttendanceRecordActive(args: {
   if (record.active === args.active) {
     return { recordId: args.recordId, skipped: true, pointArchived: null, pointRestored: null };
   }
-  return prisma.$transaction(
+  const res = await prisma.$transaction(
     async (tx) => {
       let pointArchived: number | null = null;
       let pointRestored: number | null = null;
@@ -612,4 +620,19 @@ export async function setAttendanceRecordActive(args: {
     },
     { timeout: 15000 }
   );
+
+  // 归档/恢复伴随积分流水变动 → 通知成员绑定账号（受 pointChange 订阅控制；失败不阻断）
+  if (res.pointArchived != null || res.pointRestored != null) {
+    const balance = await prisma.point.findUnique({ where: { orgMemberId: record.orgMemberId }, select: { point: true } });
+    notifyPointLogAdjusted({
+      orgId: args.orgId,
+      orgMemberId: record.orgMemberId,
+      point: res.pointArchived ?? res.pointRestored ?? 0,
+      archived: !args.active,
+      archiveReason: args.active ? null : args.reason,
+      balanceAfter: balance?.point ?? 0,
+      operatorName: args.operatorName,
+    }).catch(() => {});
+  }
+  return res;
 }

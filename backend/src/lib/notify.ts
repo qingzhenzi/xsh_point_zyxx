@@ -60,6 +60,8 @@ export interface NotifyInput {
   kind: NotifyKind;
   /** 值对象：kind=review 时用 subtype 区分 pending/result */
   subtype?: "pending" | "result";
+  /** 覆盖订阅字段（缺省按 kind/subtype 推导；如被代打提醒用 clockProxy） */
+  prefField?: "pointChange" | "schedule" | "reviewPending" | "reviewResult" | "notice" | "clockProxy";
   userIds: string[];
   subject: string;
   text: string;
@@ -90,7 +92,7 @@ export async function enqueueNotify(input: NotifyInput): Promise<{ queued: numbe
       continue;
     }
     const pref = await ensurePref(uid);
-    const field = input.kind === "review" ? (input.subtype === "result" ? "reviewResult" : "reviewPending") : KIND_FIELD[input.kind];
+    const field = input.prefField ?? (input.kind === "review" ? (input.subtype === "result" ? "reviewResult" : "reviewPending") : KIND_FIELD[input.kind]);
     if (pref[field as keyof typeof pref] === "0") {
       skipped++;
       continue;
@@ -404,7 +406,7 @@ export async function notifyAttendanceClock(
   return enqueueNotify({ kind: "review", subtype: "pending", userIds, subject, text, html: mailHtml(subject, text), orgId });
 }
 
-/** 考勤审核结果通知 → 打卡人绑定账号（含发分/归档变动说明） */
+/** 考勤审核结果通知 → 打卡人绑定账号（含发分/归档变动与最新余额说明；发分不再单独发积分变动邮件，以本封为准） */
 export async function notifyAttendanceReview(
   userId: string | null | undefined,
   evt: {
@@ -415,6 +417,7 @@ export async function notifyAttendanceReview(
     content: string | null;
     issuedPoint: number | null;
     archivedPoint: number | null;
+    balanceAfter?: number | null;
     operatorName: string;
   }
 ) {
@@ -425,10 +428,34 @@ export async function notifyAttendanceReview(
     `${evt.memberName} 您好：`,
     `您 ${evt.date}${evt.slotName ? `（${evt.slotName}）` : ""} 的考勤记录已被审核为「${act}」。`,
     evt.issuedPoint != null ? `本次发放积分：${evt.issuedPoint > 0 ? "+" : ""}${evt.issuedPoint} 分。` : "本次未发放积分。",
-    evt.archivedPoint != null ? `上次发放的 ${evt.archivedPoint} 分流水已归档（复审调整），余额已同步。` : "",
+    evt.archivedPoint != null ? `上次发放的 ${evt.archivedPoint} 分流水已归档（复审调整）。` : "",
+    evt.balanceAfter != null ? `当前余额：${evt.balanceAfter} 分。` : "",
     evt.content ? `审核意见：${evt.content}` : "",
     `审核人：${evt.operatorName}`,
   ];
   const text = lines.filter(Boolean).join("\n");
   return enqueueNotify({ kind: "review", subtype: "result", userIds: [userId], subject, text, html: mailHtml(subject, text) });
+}
+
+/** 被代打提醒 → 被打卡成员绑定账号（kind=review，受 clockProxy 订阅控制；本人打卡不触发） */
+export async function notifyProxyClock(
+  userId: string | null | undefined,
+  evt: {
+    orgId?: string | null;
+    memberName: string;
+    action: "in" | "out";
+    date: string;
+    slotName: string | null;
+    operatorName: string;
+    retro: boolean;
+  }
+) {
+  if (!userId) return { queued: 0, skipped: 0 };
+  const act = evt.action === "in" ? "上班" : "下班";
+  const subject = `【考勤打卡】${evt.operatorName} 为你代打了 ${evt.date} ${act}打卡`;
+  const text = `${evt.memberName} 您好：
+${evt.operatorName} 已为你${evt.retro ? "补登" : ""} ${evt.date}${evt.slotName ? `（${evt.slotName}）` : ""} 的${act}打卡。
+该记录将进入考勤审核，如非本人出勤或信息有误，请尽快联系代打人或组织管理员。
+操作人：${evt.operatorName}`;
+  return enqueueNotify({ kind: "review", prefField: "clockProxy", userIds: [userId], subject, text, html: mailHtml(subject, text), orgId: evt.orgId ?? null });
 }

@@ -17,6 +17,7 @@ const form = reactive({
   reviewPending: "1",
   reviewResult: "1",
   notice: "1",
+  clockProxy: "1",
   quietStart: "",
   quietEnd: "",
 });
@@ -112,6 +113,7 @@ async function load() {
     form.reviewPending = d.reviewPending;
     form.reviewResult = d.reviewResult;
     form.notice = d.notice;
+    form.clockProxy = d.clockProxy;
     form.quietStart = d.quietStart ?? "";
     form.quietEnd = d.quietEnd ?? "";
   } catch (e) {
@@ -141,6 +143,7 @@ async function save() {
       reviewPending: sw(form.reviewPending) ? "1" : "0",
       reviewResult: sw(form.reviewResult) ? "1" : "0",
       notice: sw(form.notice) ? "1" : "0",
+      clockProxy: sw(form.clockProxy) ? "1" : "0",
       quietStart: s || null,
       quietEnd: e || null,
     });
@@ -253,6 +256,13 @@ onMounted(load);
             <div class="sub-desc">发布公告时通知</div>
           </div>
           <el-switch v-model="form.notice" active-value="1" inactive-value="0" />
+        </div>
+        <div class="sub-item">
+          <div>
+            <div class="sub-name">被代打提醒</div>
+            <div class="sub-desc">他人为您代打卡时通知（本人打卡不通知）</div>
+          </div>
+          <el-switch v-model="form.clockProxy" active-value="1" inactive-value="0" />
         </div>
       </div>
 
