@@ -240,6 +240,7 @@ model Org {
   points              Point[]
   pointLogs           PointLog[]
   pointLogAttachments PointLogAttachment[]
+  pointLogEvents      PointLogEvent[]
   pointRequests       PointRequest[]
   schedules           Schedule[]
   scheduledTasks      ScheduledTask[]
@@ -437,10 +438,39 @@ model PointLog {
   /// 考勤审核发放的流水
   attendanceRecords AttendanceRecord[]
   attendanceEvents  AttendanceEvent[]
+  /// 变动事件流（归档/恢复留痕）
+  events PointLogEvent[]
 
   @@index([orgId, active, createdAt])
   @@index([orgMemberId, active, createdAt])
   @@map("point_log")
+}
+
+/**
+ * 积分流水变动事件（归档/恢复留痕，对齐考勤事件流）：
+ * - 归档：type=archive，content=归档原因
+ * - 恢复：type=restore，content=恢复原因（与备注追加的「恢复：原因」同源，结构化可查）
+ */
+model PointLogEvent {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  logId     String   @map("log_id")
+  /// archive 归档 / restore 恢复
+  type      String
+  /// 原因（归档原因 / 恢复原因）
+  content   String?
+  /// 操作人（用户账号 + 成员档案 + 姓名快照）
+  operatorUserId   String? @map("operator_user_id")
+  operatorMemberId String? @map("operator_member_id")
+  operatorName     String? @map("operator_name")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  log PointLog @relation(fields: [logId], references: [id], onDelete: Cascade)
+  org Org      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([logId])
+  @@index([orgId, createdAt])
+  @@map("point_log_event")
 }
 
 /**

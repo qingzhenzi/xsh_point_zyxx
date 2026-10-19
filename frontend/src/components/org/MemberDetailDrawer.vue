@@ -250,11 +250,18 @@ async function toggleLogArchive(row: PointLog) {
     }
   } else {
     try {
-      await ElMessageBox.confirm("确定恢复该笔流水吗？恢复后分值将重新计入余额。", "恢复流水", {
-        type: "warning",
-        confirmButtonText: "确定恢复",
-        cancelButtonText: "取消",
-      });
+      const { value } = await ElMessageBox.prompt(
+        `恢复后该笔分值将重新计入余额。恢复原因将作为该得分的最新备注：`,
+        "恢复流水",
+        {
+          type: "warning",
+          confirmButtonText: "确定恢复",
+          cancelButtonText: "取消",
+          inputPlaceholder: "必填，1~100 字，如「录入有误已更正」",
+          inputValidator: (v: string) => (v?.trim() ? true : "恢复原因不能为空"),
+        }
+      );
+      archiveReason = value?.trim();
     } catch {
       return; // 用户取消
     }
@@ -481,6 +488,24 @@ watch(logRange, () => {
               <span :class="logDetail.archiveReason ? 'archive-reason-text' : 'td-muted'">{{ logDetail.archiveReason || "（未填写）" }}</span>
             </el-descriptions-item>
           </el-descriptions>
+
+          <!-- 变动记录（归档/恢复留痕） -->
+          <template v-if="logDetail.events?.length">
+            <div class="detail-att-title">变动记录</div>
+            <el-timeline style="padding-left: 2px">
+              <el-timeline-item
+                v-for="ev in logDetail.events"
+                :key="ev.id"
+                :type="ev.type === 'restore' ? 'success' : 'danger'"
+                :timestamp="`${fmtTime(ev.createdAt)} · ${ev.operatorName ?? '系统'}`"
+              >
+                <el-tag :type="ev.type === 'restore' ? 'success' : 'danger'" size="small" effect="light">
+                  {{ ev.type === "restore" ? "恢复" : "归档" }}
+                </el-tag>
+                <span :class="ev.content ? '' : 'td-muted'" style="margin-left: 6px">{{ ev.content || "（未填写原因）" }}</span>
+              </el-timeline-item>
+            </el-timeline>
+          </template>
 
           <template v-if="logDetail.snapshot">
             <div class="detail-att-title">产生时状态</div>

@@ -37,6 +37,14 @@ export async function POST(req: Request) {
       const wr = await canWriteOrg(auth.user, orgId, "org.point.log");
       if (!wr.ok) return fail(wr.error, wr.status);
     }
+    // 操作人成员档案（事件留痕展示用，按组织缓存；可空：未绑定成员）
+    const operatorMemberByOrg = new Map<string, string | null>();
+    for (const { orgId } of orgIds) {
+      operatorMemberByOrg.set(
+        orgId,
+        (await prisma.orgMember.findFirst({ where: { orgId, userId: auth.user.id }, select: { id: true } }))?.id ?? null
+      );
+    }
 
     const results: { id: string; ok: boolean; skipped?: boolean; error?: string }[] = [];
     for (const id of uniqueIds) {
@@ -57,6 +65,19 @@ export async function POST(req: Request) {
             data: active
               ? { active: true, archiveReason: null, note: [log.note, `恢复：${reason}`].filter(Boolean).join("；").slice(0, 200) }
               : { active: false, archiveReason: reason },
+          });
+          // 变动留痕：归档/恢复事件（对齐考勤事件流，恢复原因同时已在备注中）
+          await tx.pointLogEvent.create({
+            data: {
+              orgId: log.orgId,
+              logId: id,
+              type: active ? "restore" : "archive",
+              content: reason,
+              operatorUserId: auth.user.id,
+              operatorMemberId: operatorMemberByOrg.get(log.orgId) ?? null,
+              operatorName: auth.user.name,
+            },
+            select: { id: true },
           });
           const sum = await tx.pointLog.aggregate({
             _sum: { point: true },

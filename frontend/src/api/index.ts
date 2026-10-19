@@ -367,6 +367,16 @@ export interface PointLogSnapshot {
   operator?: { id: string | null; name: string | null };
 }
 
+export interface PointLogEvent {
+  id: string;
+  /** archive 归档 / restore 恢复 */
+  type: "archive" | "restore";
+  /** 原因（归档原因 / 恢复原因） */
+  content: string | null;
+  operatorName: string | null;
+  createdAt: string;
+}
+
 export interface PointLog {
   id: string;
   orgId: string;
@@ -386,6 +396,8 @@ export interface PointLog {
   pointTemplate?: { id: string; name: string; point: number } | null;
   timeSlot?: { id: string; name: string; startTime: string | null; endTime: string | null } | null;
   attachments?: PointLogAttachment[];
+  /** 变动事件流（归档/恢复留痕；仅详情接口返回，时间倒序） */
+  events?: PointLogEvent[];
 }
 
 /** 积分流水附件元数据 */

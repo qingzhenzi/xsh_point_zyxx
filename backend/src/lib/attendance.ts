@@ -402,7 +402,11 @@ export async function reviewAttendance(args: {
     let pointLogId: string | null = null;
 
     // 复审：归档上次发分流水（原因=复审：新意见），余额随后由发分/重算覆盖
-    const archivedOld = await archivePreviousPointLog(tx, record, args.content?.trim() || null, args.targetType);
+    const archivedOld = await archivePreviousPointLog(tx, record, args.content?.trim() || null, args.targetType, {
+      userId: args.operatorUserId,
+      memberId: args.operatorMemberId,
+      name: args.operatorName,
+    });
 
     if (args.pointTemplateId) {
       const issued = await issueTemplatePoints(tx, {
@@ -482,11 +486,16 @@ function archivePreviousPointLog(
   tx: Prisma.TransactionClient,
   record: { id: string; orgId: string; orgMemberId: string; pointLogId: string | null },
   content: string | null,
-  targetType: "done" | "questioned"
+  targetType: "done" | "questioned",
+  operator: { userId: string | null; memberId: string | null; name: string | null }
 ): Promise<number | null> {
   if (!record.pointLogId) return Promise.resolve(null);
   const reason = `复审：${content || (targetType === "done" ? "重新审核，调整发放积分" : "标记未完成，撤回发放积分")}`;
-  return archivePointLogTx(tx, record, reason).then((log) => (log ? log.point : null));
+  return archivePointLogTx(tx, record, reason, {
+    userId: operator.userId,
+    memberId: operator.memberId,
+    name: operator.name,
+  }).then((log) => (log ? log.point : null));
 }
 
 /** 重算成员积分余额（活跃流水合计） */
@@ -500,16 +509,30 @@ async function recalcMemberBalance(tx: Prisma.TransactionClient, record: { orgId
   });
 }
 
-/** 事务内归档记录关联的活跃积分流水（reason ≤100 字）；返回被归档流水或 null */
+/** 事务内归档记录关联的活跃积分流水（reason ≤100 字）；返回被归档流水或 null。变动写入 PointLogEvent 留痕 */
 async function archivePointLogTx(
   tx: Prisma.TransactionClient,
   record: { orgId: string; orgMemberId: string; pointLogId: string | null },
-  reason: string
+  reason: string,
+  operator?: { userId: string | null; memberId: string | null; name: string | null }
 ): Promise<{ id: string; point: number } | null> {
   if (!record.pointLogId) return null;
   const oldLog = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true } });
   if (!oldLog?.active) return null;
   await tx.pointLog.update({ where: { id: oldLog.id }, data: { active: false, archiveReason: reason.slice(0, 100) } });
+  // 变动留痕：归档事件（对齐流水归档口径）
+  await tx.pointLogEvent.create({
+    data: {
+      orgId: record.orgId,
+      logId: oldLog.id,
+      type: "archive",
+      content: reason.slice(0, 100),
+      operatorUserId: operator?.userId ?? null,
+      operatorMemberId: operator?.memberId ?? null,
+      operatorName: operator?.name ?? null,
+    },
+    select: { id: true },
+  });
   await recalcMemberBalance(tx, record);
   return { id: oldLog.id, point: oldLog.point };
 }
@@ -582,7 +605,11 @@ export async function setAttendanceRecordActive(args: {
       let pointArchived: number | null = null;
       let pointRestored: number | null = null;
       if (!args.active) {
-        const log = await archivePointLogTx(tx, record, args.reason);
+        const log = await archivePointLogTx(tx, record, args.reason, {
+          userId: args.operatorUserId,
+          memberId: args.operatorMemberId,
+          name: args.operatorName,
+        });
         pointArchived = log?.point ?? null;
       } else if (record.pointLogId) {
         const log = await tx.pointLog.findUnique({ where: { id: record.pointLogId }, select: { id: true, active: true, point: true, note: true } });
@@ -595,6 +622,19 @@ export async function setAttendanceRecordActive(args: {
               archiveReason: null,
               note: [log.note, `恢复：${args.reason}`].filter(Boolean).join("；").slice(0, 200),
             },
+          });
+          // 变动留痕：恢复事件
+          await tx.pointLogEvent.create({
+            data: {
+              orgId: record.orgId,
+              logId: log.id,
+              type: "restore",
+              content: args.reason,
+              operatorUserId: args.operatorUserId,
+              operatorMemberId: args.operatorMemberId,
+              operatorName: args.operatorName,
+            },
+            select: { id: true },
           });
           await recalcMemberBalance(tx, record);
           pointRestored = log.point;

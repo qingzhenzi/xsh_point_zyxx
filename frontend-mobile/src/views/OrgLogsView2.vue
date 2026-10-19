@@ -546,6 +546,8 @@ onMounted(async () => {
       :title="archMode === 'restore' ? '恢复流水' : '归档流水'"
       :message="archTarget ? archMsg(archTarget) : ''"
       :placeholder="archMode === 'restore' ? '填写恢复原因（作为该得分的最新备注）' : '填写归档原因'"
+      :confirm-text="archMode === 'restore' ? '确认恢复' : '确认归档'"
+      :confirm-type="archMode === 'restore' ? 'primary' : 'danger'"
       @confirm="confirmArchive"
     />
 
@@ -567,6 +569,17 @@ onMounted(async () => {
           <van-cell v-if="detail.snapshot?.operator" title="操作人" :value="detail.snapshot.operator.name ?? '系统'" />
           <van-cell v-if="!detail.active" title="归档原因" :value="detail.archiveReason || '—'" />
         </van-cell-group>
+        <template v-if="detail.events?.length">
+          <div class="form-sec">变动记录</div>
+          <van-cell-group inset>
+            <van-cell v-for="ev in detail.events" :key="ev.id">
+              <template #title>
+                <span class="ev-tag" :class="{ off: ev.type === 'archive' }">{{ ev.type === "restore" ? "恢复" : "归档" }}</span>{{ ev.content || "—" }}
+              </template>
+              <template #label>{{ ev.operatorName ?? "系统" }} · {{ new Date(ev.createdAt).toLocaleString() }}</template>
+            </van-cell>
+          </van-cell-group>
+        </template>
         <template v-if="detail.attachments?.length">
           <div class="form-sec">附件（{{ detail.attachments.length }}）</div>
           <van-cell-group inset>
@@ -655,6 +668,8 @@ onMounted(async () => {
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
+.ev-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px; color: #07c160; background: #f0f9eb; }
+.ev-tag.off { color: #ee0a24; background: #fef0f0; }
 .pick-list { max-height: 40vh; overflow-y: auto; padding-bottom: 12px; }
 .pick-item { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; font-size: 14px; color: #323233; }
 .pick-item:active { background: #f2f3f5; }

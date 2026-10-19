@@ -165,11 +165,18 @@ async function toggleArchive(row: PointLog) {
     }
   } else {
     try {
-      await ElMessageBox.confirm("确定恢复该笔流水吗？恢复后分值将重新计入余额。", "恢复流水", {
-        type: "warning",
-        confirmButtonText: "确定恢复",
-        cancelButtonText: "取消",
-      });
+      const { value } = await ElMessageBox.prompt(
+        `恢复后该笔分值将重新计入余额。恢复原因将作为该得分的最新备注：`,
+        "恢复流水",
+        {
+          type: "warning",
+          confirmButtonText: "确定恢复",
+          cancelButtonText: "取消",
+          inputPlaceholder: "必填，1~100 字，如「录入有误已更正」",
+          inputValidator: (v: string) => (v?.trim() ? true : "恢复原因不能为空"),
+        }
+      );
+      archiveReason = value?.trim();
     } catch {
       return; // 用户取消
     }
@@ -210,11 +217,18 @@ async function batchToggleArchive(toArchive: boolean) {
     }
   } else {
     try {
-      await ElMessageBox.confirm(
-        `确定恢复所选 ${rows.length} 条流水吗？恢复后分值将重新计入余额。`,
+      const { value } = await ElMessageBox.prompt(
+        `将恢复所选 ${rows.length} 条流水，恢复原因将作为各得分的最新备注。请填写统一的恢复原因：`,
         "批量恢复",
-        { type: "warning", confirmButtonText: "确定恢复", cancelButtonText: "取消" }
+        {
+          type: "warning",
+          confirmButtonText: "确定恢复",
+          cancelButtonText: "取消",
+          inputPlaceholder: "必填，1~100 字",
+          inputValidator: (v: string) => (v?.trim() ? true : "恢复原因不能为空"),
+        }
       );
+      archiveReason = value?.trim();
     } catch {
       return; // 用户取消
     }
@@ -421,6 +435,24 @@ defineExpose({ reload: load });
               <span :class="detail.archiveReason ? 'archive-reason-text' : 'td-muted'">{{ detail.archiveReason || "（未填写）" }}</span>
             </el-descriptions-item>
           </el-descriptions>
+
+          <!-- 变动记录（归档/恢复留痕） -->
+          <template v-if="detail.events?.length">
+            <div class="detail-att-title">变动记录</div>
+            <el-timeline style="padding-left: 2px">
+              <el-timeline-item
+                v-for="ev in detail.events"
+                :key="ev.id"
+                :type="ev.type === 'restore' ? 'success' : 'danger'"
+                :timestamp="`${fmtTime(ev.createdAt)} · ${ev.operatorName ?? '系统'}`"
+              >
+                <el-tag :type="ev.type === 'restore' ? 'success' : 'danger'" size="small" effect="light">
+                  {{ ev.type === "restore" ? "恢复" : "归档" }}
+                </el-tag>
+                <span :class="ev.content ? '' : 'td-muted'" style="margin-left: 6px">{{ ev.content || "（未填写原因）" }}</span>
+              </el-timeline-item>
+            </el-timeline>
+          </template>
 
           <!-- 产生时状态快照（旧流水无快照则提示） -->
           <template v-if="detail.snapshot">

@@ -24,6 +24,10 @@ export async function GET(
         pointTemplate: { select: { id: true, name: true, point: true } },
         timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
         attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true, createdAt: true } },
+        events: {
+          orderBy: { createdAt: "desc" as const },
+          select: { id: true, type: true, content: true, operatorName: true, createdAt: true },
+        },
       },
     });
     if (!log) return fail("流水不存在", 404);
@@ -67,6 +71,10 @@ export async function PATCH(
     if (!log) return fail("流水不存在", 404);
     const wr = await canWriteOrg(auth.user, log.orgId, "org.point.log");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织流水
+    // 操作人成员档案（事件留痕展示用；可空：未绑定成员）
+    const operatorMemberId = (
+      await prisma.orgMember.findFirst({ where: { orgId: log.orgId, userId: auth.user.id }, select: { id: true } })
+    )?.id ?? null;
 
     const { active, archiveReason, restoreReason } = parsed.data;
     if (!active && !archiveReason) return fail("归档必须填写原因", 400);
@@ -95,6 +103,19 @@ export async function PATCH(
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } },
         },
+      });
+      // 变动留痕：归档/恢复事件（对齐考勤事件流，恢复原因同时已在备注中）
+      await tx.pointLogEvent.create({
+        data: {
+          orgId: log.orgId,
+          logId: id,
+          type: active ? "restore" : "archive",
+          content: active ? restoreReason! : archiveReason!,
+          operatorUserId: auth.user.id,
+          operatorMemberId,
+          operatorName: auth.user.name,
+        },
+        select: { id: true },
       });
       // 重算余额 = SUM(active 流水)（自动修复历史不一致）
       const sum = await tx.pointLog.aggregate({

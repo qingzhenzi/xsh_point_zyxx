@@ -197,10 +197,11 @@ async function savePerms() {
   }
 }
 
-/* ---------- 归档（成员/流水共用原因弹窗） ---------- */
+/* ---------- 归档/恢复（成员/流水共用原因弹窗；原因必填，恢复原因作为该得分的最新备注） ---------- */
 type ArchKind = "log" | "member";
 const showArch = ref(false);
 const archKind = ref<ArchKind>("log");
+const archMode = ref<"archive" | "restore">("archive");
 const archLog = ref<PointLog | null>(null);
 const archMsg = computed(() => {
   if (archKind.value === "member") {
@@ -209,8 +210,19 @@ const archMsg = computed(() => {
   const l = archLog.value;
   if (!l) return "";
   const name = l.orgMember?.name ?? member.value?.name ?? "";
-  return `归档「${name}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？归档后不计入余额。`;
+  return archMode.value === "restore"
+    ? `恢复「${name}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？恢复原因将作为该得分的最新备注。`
+    : `归档「${name}」的 ${l.point > 0 ? "+" : ""}${l.point} 分记录？归档后不计入余额。`;
 });
+const archDialogTitle = computed(() =>
+  archKind.value === "member" ? "归档成员" : archMode.value === "restore" ? "恢复流水" : "归档流水"
+);
+const archDialogPlaceholder = computed(() =>
+  archMode.value === "restore" ? "填写恢复原因（作为该得分的最新备注）" : "填写归档原因"
+);
+const archDialogConfirmText = computed(() =>
+  archKind.value === "log" && archMode.value === "restore" ? "确认恢复" : "确认归档"
+);
 
 async function toggleArchive() {
   if (!member.value) return;
@@ -316,41 +328,25 @@ async function loadLogs(reset = false) {
   }
 }
 
-/* ---------- 流水归档/恢复（归档必须填写原因） ---------- */
+/* ---------- 流水归档/恢复（原因必填：归档原因入 archiveReason，恢复原因作为该得分的最新备注） ---------- */
 function archiveLog(l: PointLog) {
-  if (!l.active) {
-    doRestoreLog(l);
-    return;
-  }
   archKind.value = "log";
+  archMode.value = l.active ? "archive" : "restore";
   archLog.value = l;
   showArch.value = true;
-}
-async function doRestoreLog(l: PointLog) {
-  try {
-    await showConfirmDialog({ title: "恢复流水", message: "恢复到默认列表并重新计入余额" });
-  } catch {
-    return;
-  }
-  try {
-    await orgApi.archivePointLog(l.id, true); // 恢复无需原因，后端自动清空
-    navigator.vibrate?.(15);
-    showToast({ type: "success", message: "已恢复" });
-    if (logDetail.value?.id === l.id) logDetail.value = { ...logDetail.value, active: true, archiveReason: null };
-    loadLogs(true);
-    load();
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : "操作失败");
-  }
 }
 async function confirmArchiveLog(reason: string) {
   const l = archLog.value;
   if (!l) return;
+  const restore = archMode.value === "restore";
   try {
-    await orgApi.archivePointLog(l.id, false, reason);
+    await orgApi.archivePointLog(l.id, restore, reason);
     navigator.vibrate?.(15);
-    showToast({ type: "success", message: "已归档" });
-    if (logDetail.value?.id === l.id) logDetail.value = { ...logDetail.value, active: false, archiveReason: reason };
+    showToast({ type: "success", message: restore ? "已恢复" : "已归档" });
+    if (logDetail.value?.id === l.id)
+      logDetail.value = restore
+        ? { ...logDetail.value, active: true, archiveReason: null, note: [logDetail.value.note, `恢复：${reason}`].filter(Boolean).join("；") }
+        : { ...logDetail.value, active: false, archiveReason: reason };
     loadLogs(true);
     load();
   } catch (e) {
@@ -575,6 +571,17 @@ onMounted(() => {
           <van-cell v-if="logDetail.snapshot?.operator" title="操作人" :value="logDetail.snapshot.operator.name ?? '系统'" />
           <van-cell v-if="!logDetail.active" title="归档原因" :value="logDetail.archiveReason || '—'" />
         </van-cell-group>
+        <template v-if="logDetail.events?.length">
+          <div class="form-sec">变动记录</div>
+          <van-cell-group inset>
+            <van-cell v-for="ev in logDetail.events" :key="ev.id">
+              <template #title>
+                <span class="ev-tag" :class="{ off: ev.type === 'archive' }">{{ ev.type === "restore" ? "恢复" : "归档" }}</span>{{ ev.content || "—" }}
+              </template>
+              <template #label>{{ ev.operatorName ?? "系统" }} · {{ new Date(ev.createdAt).toLocaleString() }}</template>
+            </van-cell>
+          </van-cell-group>
+        </template>
         <template v-if="logDetail.attachments?.length">
           <div class="form-sec">附件（{{ logDetail.attachments.length }}）</div>
           <van-cell-group inset>
@@ -602,8 +609,16 @@ onMounted(() => {
       @update:show="(v: boolean) => (showLogDate = v)"
     />
 
-    <!-- 归档原因（流水/成员共用；归档需填写原因） -->
-    <ArchiveReasonDialog v-model:show="showArch" :title="archKind === 'member' ? '归档成员' : '归档流水'" :message="archMsg" @confirm="confirmArchive" />
+    <!-- 归档/恢复原因（流水/成员共用；原因必填） -->
+    <ArchiveReasonDialog
+      v-model:show="showArch"
+      :title="archDialogTitle"
+      :message="archMsg"
+      :placeholder="archDialogPlaceholder"
+      :confirm-text="archDialogConfirmText"
+      :confirm-type="archKind === 'log' && archMode === 'restore' ? 'primary' : 'danger'"
+      @confirm="confirmArchive"
+    />
   </div>
 </template>
 
@@ -645,6 +660,8 @@ onMounted(() => {
 .perm-tip { margin-top: 4px; font-size: 12px; color: #ff976a; }
 .perm-popup-body { overflow-y: auto; padding: 8px 16px 16px; height: calc(100% - 100px); }
 .perm-warn { margin-bottom: 10px; padding: 8px 12px; border-radius: 8px; background: #fff7f0; color: #ff976a; font-size: 12px; }
+.ev-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px; color: #07c160; background: #f0f9eb; }
+.ev-tag.off { color: #ee0a24; background: #fef0f0; }
 .log-date-row { display: flex; align-items: center; gap: 8px; padding: 8px 16px; }
 .date-tag { display: inline-flex; align-items: center; gap: 4px; }
 .log-row { display: flex; align-items: center; gap: 10px; background: #fff; padding: 12px 16px; border-bottom: 1px solid #f7f8fa; cursor: pointer; }
