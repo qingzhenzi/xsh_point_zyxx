@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { attendanceApi, type AttendanceRecord, type AttendanceSlot, type AttendanceSetting } from "@/api";
+import { matchKeywords } from "@app/utils/search";
 import { showConfirmDialog, showToast } from "vant";
 import { dateLabel, type MemberLite } from "./shared";
 
@@ -30,7 +31,7 @@ const proxyMembers = ref<MemberLite[]>([]);
 const proxyQ = ref("");
 const proxyMembersFiltered = computed(() => {
   const q = proxyQ.value.trim();
-  return q ? proxyMembers.value.filter((m) => m.name.includes(q)) : proxyMembers.value;
+  return q ? proxyMembers.value.filter((m) => matchKeywords(q, [m.name])) : proxyMembers.value;
 });
 const proxyLoading = ref(false);
 function memberTodayStatus(memberId: string): AttendanceRecord | undefined {

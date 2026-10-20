@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canManageOrg } from "@/lib/org";
 import { ok, fail, handleError } from "@/lib/response";
+import { splitKeywords } from "@/lib/keywords";
 
 /**
  * 可邀请的系统用户候选列表（仅 owner / superadmin）。
@@ -26,7 +27,7 @@ export async function GET(req: Request) {
     const list = await prisma.user.findMany({
       where: {
         id: { notIn: excludeIds },
-        ...(q && { OR: [{ name: { contains: q } }, { email: { contains: q } }] }),
+        ...(q && { OR: splitKeywords(q).flatMap((kw) => [{ name: { contains: kw } }, { email: { contains: kw } }]) }),
       },
       select: { id: true, name: true, email: true, prems: true },
       orderBy: { createdAt: "asc" },

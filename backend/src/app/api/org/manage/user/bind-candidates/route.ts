@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError } from "@/lib/response";
+import { splitKeywords } from "@/lib/keywords";
 
 /**
  * 成员绑定系统账号的候选用户（member.manage 门，非 owner 也可用）。
@@ -31,7 +32,9 @@ export async function GET(req: Request) {
       where: {
         active: true,
         ...(boundIds.length ? { id: { notIn: boundIds } } : {}),
-        ...(q ? { OR: [{ email: { contains: q } }, { name: { contains: q } }] } : {}),
+        ...(q
+          ? { OR: splitKeywords(q).flatMap((kw) => [{ email: { contains: kw } }, { name: { contains: kw } }]) }
+          : {}),
       },
       select: { id: true, name: true, email: true },
       orderBy: { email: "asc" },

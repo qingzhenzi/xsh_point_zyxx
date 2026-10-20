@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { canReadOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
+import { splitKeywords } from "@/lib/keywords";
 
 /**
  * 日程场景轻量目标列表（成员/分组；仅需日程读权限）。
@@ -50,7 +51,8 @@ export async function GET(req: Request) {
       });
     }
 
-    const where = { orgId, active: true, ...(q ? { name: { contains: q } } : {}) };
+    const memberKws = splitKeywords(q);
+    const where = { orgId, active: true, ...(memberKws.length ? { OR: memberKws.map((kw) => ({ name: { contains: kw } })) } : {}) };
     const [total, list] = await Promise.all([
       prisma.orgMember.count({ where }),
       prisma.orgMember.findMany({

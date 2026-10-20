@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { attendanceApi, type AttendanceRecord } from "@/api";
+import { matchKeywords } from "@app/utils/search";
 import { showToast } from "vant";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
@@ -58,7 +59,7 @@ const showAllMemberPick = ref(false);
 const allMemberQ = ref("");
 const allMembersFiltered = computed(() => {
   const q = allMemberQ.value.trim();
-  return q ? allMemberList.value.filter((m) => m.name.includes(q)) : allMemberList.value;
+  return q ? allMemberList.value.filter((m) => matchKeywords(q, [m.name])) : allMemberList.value;
 });
 const allMemberLabel = computed(() =>
   allMemberIds.value.length === 0

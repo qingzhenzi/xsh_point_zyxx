@@ -9,6 +9,8 @@
  * - minPoint / maxPoint 积分余额范围（无积分记录视为 0）
  * 返回值同时给出 orderBy 排序（sort: createdAt | name | point, order: asc | desc）
  */
+import { splitKeywords } from "./keywords";
+
 export function buildOrgMemberWhere(sp: URLSearchParams) {
   const orgId = sp.get("orgId") || "";
   const q = sp.get("q")?.trim();
@@ -24,13 +26,17 @@ export function buildOrgMemberWhere(sp: URLSearchParams) {
   const and: Record<string, unknown>[] = [];
 
   if (q) {
-    and.push({
-      OR: [
-        { name: { contains: q } },
-        { description: { contains: q } },
-        { user: { email: { contains: q } } },
-      ],
-    });
+    // 多关键字（空格分隔）OR 模糊：任一关键字命中姓名/描述/绑定邮箱即命中
+    const kws = splitKeywords(q);
+    if (kws.length) {
+      and.push({
+        OR: kws.flatMap((kw) => [
+          { name: { contains: kw } },
+          { description: { contains: kw } },
+          { user: { email: { contains: kw } } },
+        ]),
+      });
+    }
   }
   if (active === "false") and.push({ active: false });
   else if (active !== "all") and.push({ active: true }); // 默认仅未归档

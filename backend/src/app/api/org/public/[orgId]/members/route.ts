@@ -3,6 +3,7 @@ import { guardPublic } from "@/lib/ratelimit";
 import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
+import { splitKeywords } from "@/lib/keywords";
 
 /**
  * 公示页成员积分榜（免登录，分页）：
@@ -52,7 +53,8 @@ export async function GET(
 
     // 高级筛选：姓名 / 分组 / 工作 / 模板 / 时段（后两者 = 范围内有相关 active 流水）；归档成员不进公示榜
     const memberWhere: Record<string, unknown> = { orgId, active: true };
-    if (q) memberWhere.name = { contains: q };
+    const nameKws = splitKeywords(q);
+    if (nameKws.length) memberWhere.OR = nameKws.map((kw) => ({ name: { contains: kw } }));
     if (groupId || workId) {
       memberWhere.groupMembers = { some: { ...(groupId && { groupId }), ...(workId && { workTemplateId: workId }) } };
     }
