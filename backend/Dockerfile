@@ -1,5 +1,6 @@
 # ===== 构建阶段 =====
-FROM node:24-alpine AS builder
+# Node 24.22.1 = 2026-10-21 安全版，修复 Brotli 解码器 RCE（CVE-2026-111497）
+FROM node:24.22.1-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -14,7 +15,7 @@ RUN sed -i 's/provider = "sqlite"/provider = "postgresql"/' prisma/schema.prisma
   && npm run build
 
 # ===== 运行阶段 =====
-FROM node:24-alpine
+FROM node:24.22.1-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 

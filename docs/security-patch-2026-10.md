@@ -60,7 +60,12 @@ npm audit
 
 此外已用 `next start` 启动生产构建，确认 `instrumentation` 启动自检与 API 路由正常（本地无可用 PostgreSQL，数据库相关接口按预期返回 500）。
 
-## 运行时
+## 运行时：Node.js 24.22.1（CVE-2026-111497）
 
-- 镜像仍使用 `node:24-alpine`（Node 24 LTS，浮动 tag 可自动获取安全补丁）；本机 Node 24.20.0 已通过全部构建。
-- `package-lock.json` 已重新生成，`npm ci --dry-run` 校验通过，Docker/CI 构建流程无需调整。
+2026-10-21 的 Node.js 安全发布修复了 10 个漏洞，其中 high：Brotli 解码器越界写可导致远程代码执行（CVE-2026-111497，公开 PoC 称 "Node2Shell"）。受影响：22.x < 22.23.4、24.x < 24.22.1、26.x < 26.12.1。
+
+- Docker 基础镜像由 `node:24-alpine` 固定为 `node:24.22.1-alpine`（backend 构建/运行两个阶段、frontend 与 frontend-mobile 构建阶段）。
+- `backend/package.json` 增加 `engines.node >= 24.22.1`；仓库根新增 `.nvmrc`（24.22.1），本地开发版本与镜像对齐。
+- 本机 Node 已从 24.20.0 升级到 24.22.1，并重新执行构建验证。
+- 触发条件说明：该漏洞需要应用对攻击者可控的 Brotli 数据解压（`node:zlib` 或 `fetch()` 自动解压响应）。本项目后端未调用 `fetch()` 请求外部地址，也未对请求体做 Brotli 解压，暂无直接触发路径；升级属于纵深防御，后续 24.x 安全版本需同步更新 Dockerfile 与 `.nvmrc`。
+- `package-lock.json` 已同步，`npm ci --dry-run` 校验通过，Docker/CI 构建流程无需调整。

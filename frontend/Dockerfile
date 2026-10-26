@@ -1,6 +1,6 @@
 # 构建上下文 = 仓库根目录（compose 里 build.context: .）
 # ===== 桌面端（独立镜像，根路径部署） =====
-FROM node:24-alpine AS builder
+FROM node:24.22.1-alpine AS builder
 WORKDIR /app
 
 COPY frontend/package.json frontend/package-lock.json ./

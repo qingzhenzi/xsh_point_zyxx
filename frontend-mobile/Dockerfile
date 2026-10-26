@@ -1,7 +1,7 @@
 # 构建上下文 = 仓库根目录（compose 里 build.context: .）
 # 注意：移动端 vite 别名 "@" → ../frontend/src（与桌面端共享核心源码），
 # 所以必须把两个目录按真实相对布局摆放，前端源码也要拷进来。
-FROM node:24-alpine AS builder
+FROM node:24.22.1-alpine AS builder
 WORKDIR /src
 COPY frontend/ ./frontend/
 
