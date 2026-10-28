@@ -18,6 +18,7 @@ import {
   type AgentModelSettings,
 } from "@app/agent/settings";
 import { testExternalConnection } from "@app/agent/external";
+import { browserSpeechSupported } from "@app/agent/speech";
 
 const onBack = useSafeBack("/profile");
 const auth = useAuthStore();
@@ -32,6 +33,7 @@ const showKey = ref(false);
 const downloadPercent = ref<number | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const deviceAgent = new BuiltinAgent();
+const speechSupported = browserSpeechSupported();
 
 const MODES: { value: AgentModelMode; title: string; desc: string }[] = [
   { value: "auto", title: "自动（推荐）", desc: "优先端侧 AI，没有则用外部接口，最后回落本地规则" },
@@ -228,6 +230,24 @@ function onModeChange(mode: AgentModelMode) {
         </van-cell-group>
       </van-radio-group>
       <p class="hint">当前生效：<b>{{ effectiveHint }}</b> · {{ modeDesc }}</p>
+
+      <!-- 语音输入 -->
+      <div class="sec-title">语音输入</div>
+      <van-cell-group inset>
+        <van-cell
+          title="浏览器语音识别"
+          :value="speechSupported ? '可用' : '当前浏览器不支持'"
+          label="输入框旁麦克风只把识别文字填入，不自动发送；Chrome/Edge 可能由浏览器厂商云端识别。"
+        />
+        <van-cell
+          title="阿里云 ASR"
+          value="预留"
+          label="需要后端短期 token + AccessKey/AppKey；当前未启用，避免误把音频发往云端。"
+        />
+      </van-cell-group>
+      <p class="hint">
+        语音转换结果会先进入输入框，你核对/编辑后自行发送；写操作仍要经过确认卡。
+      </p>
 
       <!-- 端侧模型 -->
       <div class="sec-title">端侧模型（本机）</div>

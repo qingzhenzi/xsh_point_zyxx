@@ -110,7 +110,28 @@ npm run build         # public/ocr 会原样复制到 dist/ocr
 不执行也能用：助手会提示「本机 OCR 未部署」，文本与端侧模型能力不受影响。资源路径由
 `frontend-mobile/src/agent/ocr.ts` 统一处理（支持部署在 `/m/` 子路径）。
 
-## 5. 安全与人工确认
+## 5. 语音输入（浏览器原生，阿里云预留）
+
+输入框左侧有麦克风按钮（仅浏览器支持时显示）：
+
+- 使用浏览器 **Web Speech API**（`SpeechRecognition` / `webkitSpeechRecognition`），语言 `zh-CN`；
+- 点击开始、再次点击结束；识别中的临时文字实时填入输入框，确定后保留；
+- **只填输入框，不自动发送**；你核对/编辑后自己点发送，后续仍走确认卡；
+- 会保留输入框里原有文字，语音追加在后面；
+- 麦克风权限拒绝、没有声音、网络异常都有明确提示；
+- Chrome/Edge 的 Web Speech API 通常由浏览器厂商云端识别，**音频可能离开设备**，不是纯本机；Safari 走 Apple；Firefox 不支持；
+- 设置页「语音输入」会显示当前浏览器是否可用，并明确提示这一点。
+
+### 阿里云 ASR（预留）
+
+已抽象 `SpeechProvider`，`aliyun.ts` 预留但暂不可用，避免误以为音频已发往阿里云。真正接入需要：
+
+1. 后端新增登录态 token 接口，用 `ALIYUN_ACCESS_KEY_ID/SECRET` + `APPKEY` 换短期 token；
+2. 前端 `getUserMedia` → AudioWorklet → 16kHz 单声道 PCM → WebSocket 实时流；
+3. 设置页增加 Provider 切换和“音频上传云端”隐私提示；
+4. AccessKey 只放后端环境变量，前端只拿短期 token。
+
+## 6. 安全与人工确认
 
 - 模型输出不是命令：只作为 `RawModelPlan`，由 `planner.ts` 重新校验权限、成员、日程归属、分值范围和路由白名单；
 - 模型不能直接调用 `executor`；`executor` 只接受 UI 确认后的 `AgentPlan`；
@@ -131,7 +152,7 @@ npm run build         # public/ocr 会原样复制到 dist/ocr
 - 对话、确认卡状态、执行结果都持久化在本机 IndexedDB，重新打开/刷新后仍可见；
 - 确认卡状态为 `done/failed/cancelled` 后仍保留在对话里，方便回看。
 
-## 6. 代码结构
+## 7. 代码结构
 
 ```
 frontend-mobile/src/
@@ -152,7 +173,7 @@ frontend-mobile/src/
 └── views/AgentView.vue  全屏深链（复用 AgentChat）
 ```
 
-## 7. 测试
+## 8. 测试
 
 ```bash
 cd frontend-mobile
@@ -166,9 +187,9 @@ OCR_IMAGE=/tmp/agent-ocr-test.png node scripts/e2e-agent.mjs
 node scripts/e2e-external-model.mjs   # 启动本地 mock 外部接口，验证设置页 + 外部模式 + 确认卡
 ```
 
-当前结果：单元测试 36/36、E2E 30/30、外部模型 E2E 7/7 通过。E2E 覆盖：悬浮球/浮层、待确认数字、确认前不写、确认后写、批量二次确认、查询、图片 OCR、全屏深链、模型设置页。
+当前结果：单元测试 40/40、E2E 30/30、外部模型 E2E 7/7 通过。E2E 覆盖：悬浮球/浮层、待确认数字、确认前不写、确认后写、批量二次确认、查询、图片 OCR、全屏深链、模型设置页。
 
-## 8. 已知限制
+## 9. 已知限制
 
 - 本地规则只覆盖常见中文句式；复杂表达需要端侧模型；
 - OCR 对手写、低分辨率、复杂表格识别有限，因此确认卡会明确提示「识别可能存在误差」；
@@ -176,11 +197,13 @@ node scripts/e2e-external-model.mjs   # 启动本地 mock 外部接口，验证�
 - 不支持“给所有人加分”这类大范围操作（避免误操作）；需要时用「快速发分」逐批确认；
 - 助手只处理当前组织；切换组织后上下文会重新加载；
 - 外部接口依赖 CORS 与网络；API Key 存在本机，公共设备请用完后清除；
-- 外部接口质量取决于所配模型，仍然只生成草案，写操作必须人工确认。
+- 外部接口质量取决于所配模型，仍然只生成草案，写操作必须人工确认；
+- 浏览器语音识别不是纯本机（Chrome/Edge 可能走厂商云端），且中文效果/支持度取决于浏览器；阿里云 ASR 目前仅预留接口。
 
-## 9. 顺带修复的移动端交互问题
+## 10. 顺带修复的移动端交互问题
 
 - AI 从全屏页升级为**可拖拽悬浮球 + 浮层聊天**，不离开当前页面；待确认数显示在球上；
+- 输入框新增麦克风按钮，浏览器语音转文字后只填入、不自动发送；阿里云 ASR 预留 Provider；
 - 修复确认卡状态在重开浮层后回到「待确认」的 IndexedDB Proxy 克隆问题；
 - 详情页/全屏表单隐藏底部 TabBar，避免与底部操作栏重叠、误触切页；
 - 修复 `App.vue` 按 `route.path` 给布局加 key 导致 TabLayout 每次切 Tab 重建的问题（keep-alive、滚动位置、全局监听此前实际全部失效）；

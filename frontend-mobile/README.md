@@ -32,6 +32,7 @@ BACKEND=https://sc-edu.example.com npm run dev
 - 默认：Chrome/Edge 内置 Prompt API（Gemini Nano）优先，失败自动回落本地规则；
 - 图片：端侧视觉模型优先；否则本机 OCR（TextDetector / tesseract.js，同源静态资源）；
 - 可选：在「我的 → AI 模型设置」配置 OpenAI 兼容外部接口（DeepSeek / Ollama / vLLM 等）；
+- 输入框支持浏览器语音转文字（Web Speech API），识别结果只填入输入框，不自动发送；阿里云 ASR Provider 已预留；
 - 支持批量积分（多人同分值/不同分值）；所有写操作先显示确认卡，批量 >1 人再弹一次具体确认，确认后才调用现有业务 API；待确认数显示在悬浮球和「我的」页；
 - 对话/图片/确认卡状态存本机 IndexedDB，按用户隔离，退出登录清理。
 

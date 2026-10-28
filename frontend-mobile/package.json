@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "tsx --test src/agent/normalize.test.ts src/agent/heuristic.test.ts src/agent/modelPlan.test.ts src/agent/settings.test.ts",
+    "test": "tsx --test src/agent/normalize.test.ts src/agent/heuristic.test.ts src/agent/modelPlan.test.ts src/agent/settings.test.ts src/agent/speech/transcript.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "ocr:setup": "node scripts/fetch-ocr-assets.mjs"
   },

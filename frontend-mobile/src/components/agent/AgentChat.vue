@@ -18,6 +18,7 @@ import type {
   AgentPlan,
 } from "@app/agent/types";
 import { formatSignedPoint, shortId } from "@app/agent/normalize";
+import { browserSpeechSupported, composeSpeechText, createSpeechProvider, type SpeechProvider } from "@app/agent/speech";
 const props = withDefaults(defineProps<{ variant?: "page" | "panel" }>(), { variant: "page" });
 const emit = defineEmits<{ (e: "close"): void; (e: "expand"): void }>();
 
@@ -51,6 +52,12 @@ const listEl = ref<HTMLElement | null>(null);
 const textareaEl = ref<HTMLTextAreaElement | null>(null);
 const cameraInput = ref<HTMLInputElement | null>(null);
 const galleryInput = ref<HTMLInputElement | null>(null);
+const speechSupported = ref(false);
+const speechRecording = ref(false);
+const speechError = ref(false);
+const speechHint = ref("");
+let speech: SpeechProvider | null = null;
+let speechBase = "";
 
 let disposed = false;
 
@@ -59,7 +66,7 @@ function persist(msg: AgentMessage) {
 }
 
 const empty = computed(() => !historyLoading.value && messages.value.length === 0);
-const canSend = computed(() => !sending.value && (!!input.value.trim() || files.value.length > 0));
+const canSend = computed(() => !sending.value && !speechRecording.value && (!!input.value.trim() || files.value.length > 0));
 const modelLabel = computed(() => {
   if (capsLoading.value) return "检测模型能力…";
   const c = capabilities.value;
@@ -126,6 +133,8 @@ const stageText = computed(() => {
 /* ---------- 历史 ---------- */
 onMounted(async () => {
   if (isPanel.value) panelGuard.value = true;
+  speechSupported.value = browserSpeechSupported();
+  if (speechSupported.value) speech = createSpeechProvider("browser");
   document.body.classList.add("agent-open");
   window.visualViewport?.addEventListener("resize", onViewportChange);
   window.addEventListener("resize", onViewportChange);
@@ -139,6 +148,7 @@ onBeforeUnmount(() => {
   disposed = true;
   window.visualViewport?.removeEventListener("resize", onViewportChange);
   window.removeEventListener("resize", onViewportChange);
+  speech?.abort();
   document.body.classList.remove("agent-open");
   for (const m of messages.value) revokeImageUrls(m.images);
   service.dispose();
@@ -186,6 +196,59 @@ watch(
     void scrollBottom();
   }
 );
+
+/* ---------- 语音输入 ---------- */
+function toggleSpeech() {
+  if (!speechSupported.value) {
+    showToast("当前浏览器不支持语音输入，请使用 Chrome/Edge/Safari");
+    return;
+  }
+  if (speechRecording.value) {
+    speech?.stop();
+    speechHint.value = "正在结束识别…";
+    return;
+  }
+
+  const provider = speech ?? createSpeechProvider("browser");
+  speech = provider;
+  speechBase = input.value;
+  speechHint.value = "";
+  speechError.value = false;
+  try {
+    provider.start({
+      onStart: () => {
+        speechRecording.value = true;
+        speechHint.value = "正在听… 说完再点一次麦克风；浏览器语音可能联网";
+      },
+      onUpdate: ({ finalText, interimText }) => {
+        input.value = composeSpeechText(speechBase, finalText, interimText);
+        resizeTextarea();
+        void scrollBottom();
+      },
+      onError: (message) => {
+        speechRecording.value = false;
+        speechError.value = true;
+        speechHint.value = message;
+        if (message) showToast(message);
+      },
+      onEnd: () => {
+        speechRecording.value = false;
+        if (input.value.trim() && input.value !== speechBase) {
+          speechHint.value = "已填入文字，请核对后手动发送";
+        } else if (!speechHint.value) {
+          speechHint.value = "";
+        }
+        resizeTextarea();
+      },
+    });
+  } catch (e) {
+    speechRecording.value = false;
+    speechError.value = true;
+    const msg = e instanceof Error ? e.message : "语音识别启动失败";
+    speechHint.value = msg;
+    showToast(msg);
+  }
+}
 
 /* ---------- 图片选择 ---------- */
 const attachSheet = ref(false);
@@ -282,6 +345,10 @@ async function send(raw?: string) {
     return;
   }
 
+  speech?.abort();
+  speechRecording.value = false;
+  speechError.value = false;
+  speechHint.value = "";
   const images = files.value;
   const userMsg: AgentMessage = {
     id: shortId("msg"),
@@ -686,9 +753,28 @@ function engineLabel(m: AgentMessage) {
         <span class="file-count">{{ files.length }}/3</span>
       </div>
 
+      <div v-if="speechRecording || speechHint" class="speech-status" :class="{ live: speechRecording, bad: speechError }" role="status">
+        <span v-if="speechRecording" class="speech-dot" />
+        {{ speechHint }}
+      </div>
+
       <div class="composer-row">
         <button type="button" class="attach-btn" aria-label="添加图片" :disabled="sending" @click="openAttach">
           <van-icon name="photograph" size="21" />
+        </button>
+        <button
+          v-if="speechSupported"
+          type="button"
+          class="mic-btn"
+          :class="{ recording: speechRecording }"
+          :aria-label="speechRecording ? '结束语音输入' : '语音输入'"
+          :disabled="sending"
+          @click="toggleSpeech"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" />
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
         </button>
         <textarea
           ref="textareaEl"
@@ -707,7 +793,7 @@ function engineLabel(m: AgentMessage) {
         </button>
       </div>
       <div class="composer-foot">
-        <span>仅本机处理</span>
+        <span>{{ speechSupported ? "语音仅填入输入框" : "仅本机处理" }}</span>
         <span>AI 生成草案 · 你确认后执行</span>
       </div>
       <input ref="cameraInput" type="file" accept="image/*" capture="environment" hidden @change="onFilesPicked" />
@@ -1226,6 +1312,66 @@ function engineLabel(m: AgentMessage) {
   color: #e37318;
   font-size: 12px;
   line-height: 1.4;
+}
+
+.mic-btn {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f2f4f7;
+  color: #646566;
+  touch-action: manipulation;
+}
+.mic-btn.recording {
+  background: #fff1f0;
+  color: #ee0a24;
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+.mic-btn:disabled {
+  opacity: 0.4;
+}
+@keyframes mic-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(238, 10, 36, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(238, 10, 36, 0);
+  }
+}
+.speech-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: #f2f7ff;
+  color: #1989fa;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.speech-status.bad {
+  background: #fff2f0;
+  color: #ee0a24;
+}
+.speech-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #ee0a24;
+  animation: speech-blink 1s ease-in-out infinite;
+}
+@keyframes speech-blink {
+  50% {
+    opacity: 0.25;
+  }
 }
 
 /* ---------- 悬浮窗模式 ---------- */
