@@ -18,22 +18,12 @@ import type {
 } from "@app/agent/types";
 import { formatSignedPoint, shortId } from "@app/agent/normalize";
 import { browserSpeechSupported, composeSpeechText, createSpeechProvider, type SpeechProvider } from "@app/agent/speech";
-const props = withDefaults(defineProps<{ variant?: "page" | "panel" }>(), { variant: "page" });
-const emit = defineEmits<{ (e: "close"): void; (e: "expand"): void }>();
 
 const onBack = useSafeBack("/home");
 
 const router = useRouter();
 const auth = useAuthStore();
 const ctx = useOrgCtx();
-const isPanel = computed(() => props.variant === "panel");
-
-// 浮层打开时吃掉一次浏览器返回：先关浮层，而不是直接把页面退掉
-const panelGuard = ref(false);
-usePopupBack(panelGuard);
-watch(panelGuard, (v) => {
-  if (!v && isPanel.value) emit("close");
-});
 const service = new LocalAgentService(ctx, auth);
 
 const messages = ref<AgentMessage[]>([]);
@@ -128,7 +118,6 @@ const stageText = computed(() => {
 
 /* ---------- 历史 ---------- */
 onMounted(async () => {
-  if (isPanel.value) panelGuard.value = true;
   speechSupported.value = browserSpeechSupported();
   if (speechSupported.value) speech = createSpeechProvider("browser");
   document.body.classList.add("agent-open");
@@ -545,13 +534,9 @@ async function enableModel() {
   }
 }
 
-/* ---------- 设置/展开 ---------- */
+/* ---------- 设置 ---------- */
 function goSettings() {
   router.push("/model-settings");
-}
-
-function goExpand() {
-  emit("expand");
 }
 
 /* ---------- 清空 ---------- */
@@ -606,14 +591,11 @@ function engineLabel(m: AgentMessage) {
 </script>
 
 <template>
-  <div class="agent-page" :class="{ 'is-panel': isPanel }">
-    <!-- 顶栏：page 模式贴屏幕顶（含 safe-area），panel 模式是浮层头 -->
+  <div class="agent-page">
+    <!-- 顶栏：贴屏幕顶并处理 safe-area -->
     <header class="agent-header">
-      <button v-if="!isPanel" type="button" class="icon-btn" aria-label="返回" @click="onBack">
+      <button type="button" class="icon-btn" aria-label="返回" @click="onBack">
         <van-icon name="arrow-left" size="20" />
-      </button>
-      <button v-else type="button" class="icon-btn" aria-label="关闭助手" @click="emit('close')">
-        <van-icon name="cross" size="20" />
       </button>
       <div class="head-main">
         <div class="head-title">本机助手</div>
@@ -627,10 +609,7 @@ function engineLabel(m: AgentMessage) {
       <button type="button" class="icon-btn" aria-label="AI 模型设置" @click="goSettings">
         <van-icon name="setting-o" size="19" />
       </button>
-      <button v-if="isPanel" type="button" class="icon-btn" aria-label="全屏打开" @click="goExpand">
-        <van-icon name="expand-o" size="19" />
-      </button>
-      <button v-else type="button" class="icon-btn" aria-label="清空对话" @click="clearAll">
+      <button type="button" class="icon-btn" aria-label="清空对话" @click="clearAll">
         <van-icon name="delete-o" size="19" />
       </button>
     </header>
@@ -1363,43 +1342,6 @@ function engineLabel(m: AgentMessage) {
   }
 }
 
-/* ---------- 悬浮窗模式 ---------- */
-.agent-page.is-panel {
-  position: relative;
-  top: auto;
-  left: auto;
-  right: auto;
-  height: 100%;
-  min-height: 0;
-  border-radius: 18px;
-  overflow: hidden;
-  box-shadow: 0 18px 60px rgba(15, 23, 42, 0.28);
-}
-.agent-page.is-panel .agent-header {
-  padding-top: 8px;
-  border-radius: 18px 18px 0 0;
-}
-.agent-page.is-panel .agent-list {
-  padding-bottom: 8px;
-}
-.agent-page.is-panel .agent-composer {
-  padding-bottom: 8px;
-}
-.agent-page.is-panel .empty-wrap {
-  padding-top: 8px;
-}
-.agent-page.is-panel .empty-icon {
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
-  margin-bottom: 8px;
-}
-.agent-page.is-panel .empty-wrap h1 {
-  font-size: 18px;
-}
-.agent-page.is-panel .cap-card {
-  margin-top: 12px;
-}
 .cap-actions {
   display: flex;
   gap: 6px;
