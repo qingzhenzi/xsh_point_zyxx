@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { showConfirmDialog, showToast } from "vant";
 import { useSafeBack } from "@app/composables/navigation";
 import { useAuthStore } from "@/stores/auth";
-import { useAgentUi } from "@app/stores/agentUi";
 import { BuiltinAgent, detectBuiltinCapabilities, type BuiltinCapabilities } from "@app/agent/builtin";
 import { clearMessages } from "@app/agent/history";
 import {
@@ -22,7 +21,6 @@ import { browserSpeechSupported } from "@app/agent/speech";
 
 const onBack = useSafeBack("/profile");
 const auth = useAuthStore();
-const agentUi = useAgentUi();
 
 const form = reactive<AgentModelSettings>(loadModelSettings());
 const builtin = ref<BuiltinCapabilities | null>(null);
@@ -149,7 +147,6 @@ async function save() {
       mode: form.mode,
       external: { ...form.external },
     });
-    agentUi.close();
     showToast({ type: "success", message: "设置已保存，下次对话生效" });
   } catch {
     showToast("保存失败，请检查浏览器存储权限");
@@ -187,7 +184,6 @@ async function clearChats() {
     return;
   }
   await clearMessages(auth.user?.id ?? "anon");
-  agentUi.setPending(0);
   showToast("已清空本机对话");
 }
 

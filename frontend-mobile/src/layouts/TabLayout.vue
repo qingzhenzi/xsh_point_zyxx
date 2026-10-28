@@ -4,7 +4,6 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import SyncBadge from "@app/components/SyncBadge.vue";
 import Watermark from "@app/components/Watermark.vue";
-import AgentDock from "@app/components/agent/AgentDock.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -78,8 +77,6 @@ onBeforeUnmount(() => {
     <SyncBadge v-if="!route.meta.fullscreen" :bottom="showTabbar ? 'tabbar' : 'page'" />
     <!-- 全局水印（用户 · 组织 · 日期，覆盖页面与弹层） -->
     <Watermark />
-    <!-- 本机助手：全局可拖拽悬浮球 + 浮层聊天；模型设置/全屏助手页隐藏 -->
-    <AgentDock v-if="!route.meta.fullscreen && !route.meta.hideDock" />
     <van-tabbar v-if="showTabbar" route safe-area-inset-bottom>
       <van-tabbar-item replace to="/home" icon="wap-home-o">首页</van-tabbar-item>
       <van-tabbar-item replace to="/schedule" icon="calendar-o">日程</van-tabbar-item>

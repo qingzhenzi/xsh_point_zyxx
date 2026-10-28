@@ -27,8 +27,10 @@ const router = createRouter({
         { path: "notices", name: "notices", component: () => import("@app/views/NoticesView.vue") },
         { path: "points", name: "points", component: () => import("@app/views/PointsView.vue"), meta: { tabbar: true } },
         { path: "profile", name: "profile", component: () => import("@app/views/ProfileView.vue"), meta: { tabbar: true } },
-        { path: "assistant", name: "assistant", component: () => import("@app/views/AgentView.vue"), meta: { fullscreen: true } },
-        { path: "model-settings", name: "modelSettings", component: () => import("@app/views/ModelSettingsView.vue"), meta: { hideDock: true } },
+        // AI 功能只在显式访问 /ai 时出现；默认页面不渲染任何 AI UI
+        { path: "ai", name: "ai", component: () => import("@app/views/AgentView.vue"), meta: { fullscreen: true } },
+        { path: "assistant", redirect: "/ai" },
+        { path: "model-settings", name: "modelSettings", component: () => import("@app/views/ModelSettingsView.vue"),  },
         { path: "settings", name: "settings", component: () => import("@app/views/SettingsView.vue") },
         // ---- 管理端补全 ----
         { path: "config", name: "config", component: () => import("@app/views/ConfigView.vue") },

@@ -157,30 +157,6 @@ export async function saveMessages(messages: AgentMessage[], owner: string): Pro
   }
 }
 
-/** 轻量统计待确认方案数（不创建图片 object URL，不加载图片数据） */
-export async function countPendingActions(owner: string): Promise<number> {
-  const db = await openDb();
-  if (!db) return 0;
-  try {
-    const tx = db.transaction(STORE, "readonly");
-    const store = tx.objectStore(STORE);
-    const rows = await new Promise<StoredMessage[]>((resolve, reject) => {
-      const req = store.getAll();
-      req.onsuccess = () => resolve((req.result ?? []) as StoredMessage[]);
-      req.onerror = () => reject(req.error);
-    });
-    await txDone(tx);
-    return rows.filter(
-      (m) =>
-        m.owner === owner &&
-        m.planStatus === "pending" &&
-        (m.plan?.kind === "point.adjust" || m.plan?.kind === "schedule.submit")
-    ).length;
-  } catch {
-    return 0;
-  }
-}
-
 export async function clearMessages(owner?: string): Promise<void> {
   const db = await openDb();
   if (!db) return;

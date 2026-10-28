@@ -4,7 +4,6 @@ import { useRouter } from "vue-router";
 import { showToast } from "vant";
 import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
-import { useAgentUi } from "@app/stores/agentUi";
 import { myApi } from "@app/api/my";
 import { alertApi, orgApi, type Alert } from "@/api";
 import AlertPopup from "@app/components/AlertPopup.vue";
@@ -17,7 +16,6 @@ defineOptions({ name: "HomeView" });
 const router = useRouter();
 const auth = useAuthStore();
 const ctx = useOrgCtx();
-const agentUi = useAgentUi();
 
 const summary = ref<Awaited<ReturnType<typeof myApi.summary>> | null>(null);
 const loading = ref(false);
@@ -141,13 +139,10 @@ interface GridItem {
   icon: string;
   text: string;
   to?: string;
-  /** 自定义动作（如打开 AI 浮层）；优先于 to */
-  action?: () => void;
   show: boolean;
 }
 /** 基础区（所有成员可见） */
 const basicItems = computed<GridItem[]>(() => [
-  { icon: "chat-o", text: "本机助手", action: () => agentUi.open(), show: true },
   { icon: "calendar-o", text: "我的日程", to: "/schedule", show: true },
   { icon: "gold-coin-o", text: "我的积分", to: "/points", show: true },
   { icon: "clock-o", text: "上班打卡", to: "/attendance", show: ctx.attendEnabled },
@@ -176,11 +171,6 @@ const manageItems = computed<GridItem[]>(() => [
 ].filter((i) => i.show));
 
 function onTap(item: GridItem) {
-  if (item.action) {
-    navigator.vibrate?.(8);
-    item.action();
-    return;
-  }
   if (item.to) router.push(item.to);
 }
 

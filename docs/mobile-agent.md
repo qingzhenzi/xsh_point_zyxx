@@ -31,7 +31,8 @@
 ```
 ┌──────────────────────────── 浏览器（手机） ────────────────────────────┐
 │                                                                        │
-│  AgentDock（可拖拽悬浮球）/ AgentChat（浮层） / AgentView（全屏深链）    │
+│  /ai 路由（默认页面不渲染任何 AI UI）                                    │
+│      └─ AgentView / AgentChat（全屏聊天、确认卡）                         │
 │      │                                                                  │
 │      ▼                                                                  │
 │  LocalAgentService（编排）                                               │
@@ -82,7 +83,7 @@ UI 顶部会明确显示当前模式：
 
 ### 模型设置（/model-settings）
 
-入口：悬浮窗右上角齿轮 / 「我的」→「AI 模型设置」。
+入口：访问 `/ai` 后点右上角齿轮。默认页面（首页/日程/积分/我的）不显示 AI 入口或悬浮球。
 
 - 运行模式：自动 / 仅端侧 / 仅外部 / 仅本地规则；
 - 外部接口：Base URL、API Key、模型名、温度、是否支持图片；
@@ -147,9 +148,8 @@ npm run build         # public/ocr 会原样复制到 dist/ocr
 
 - 写操作永远先生成「待确认」卡片，展示成员、分值、合计、备注、模板/时段；
 - 只有点「确认执行」才进入 `executor`；确认前不会写入；
-- 浮层顶部有「有 N 个操作待你确认」横幅；关闭浮层后悬浮球显示红色待确认数字；
-- 「我的」页也显示待确认数；
-- 对话、确认卡状态、执行结果都持久化在本机 IndexedDB，重新打开/刷新后仍可见；
+- `/ai` 页面顶部有「有 N 个操作待你确认」横幅；
+- 对话、确认卡状态、执行结果都持久化在本机 IndexedDB，刷新 `/ai` 后仍可见；
 - 确认卡状态为 `done/failed/cancelled` 后仍保留在对话里，方便回看。
 
 ## 7. 代码结构
@@ -163,14 +163,18 @@ frontend-mobile/src/
 │   ├── planner.ts       生成/校验方案、澄清候选、权限判断
 │   ├── modelPlan.ts     模型 JSON → 方案（信任边界）
 │   ├── builtin.ts       Prompt API 适配（新旧两版）
+│   ├── external.ts      OpenAI 兼容外部接口（可选）
+│   ├── settings.ts      模型模式/外部配置
+│   ├── prompt.ts        共用 system prompt / JSON Schema / 解析
+│   ├── speech/          浏览器语音转文字（阿里云 Provider 预留）
 │   ├── ocr.ts           TextDetector / tesseract 懒加载
 │   ├── context.ts       本机上下文（只读权限内数据）
 │   ├── executor.ts      确认后执行
 │   ├── history.ts       IndexedDB，按用户隔离
 │   └── service.ts       引擎选择与编排
-├── components/agent/    AgentDock / AgentChat / AgentPlanCard
+├── components/agent/    AgentChat / AgentPlanCard
 ├── views/ModelSettingsView.vue  模型设置页
-└── views/AgentView.vue  全屏深链（复用 AgentChat）
+└── views/AgentView.vue  /ai 全屏页（复用 AgentChat）
 ```
 
 ## 8. 测试
@@ -187,7 +191,7 @@ OCR_IMAGE=/tmp/agent-ocr-test.png node scripts/e2e-agent.mjs
 node scripts/e2e-external-model.mjs   # 启动本地 mock 外部接口，验证设置页 + 外部模式 + 确认卡
 ```
 
-当前结果：单元测试 40/40、E2E 30/30、外部模型 E2E 7/7 通过。E2E 覆盖：悬浮球/浮层、待确认数字、确认前不写、确认后写、批量二次确认、查询、图片 OCR、全屏深链、模型设置页。
+当前结果：单元测试 40/40、E2E 29/29、外部模型 E2E 7/7 通过。E2E 覆盖：默认页无 AI UI、`/ai` 激活、确认前不写、确认后写、批量二次确认、刷新后状态保留、查询、图片 OCR、`/assistant` 兼容重定向、模型设置页。
 
 ## 9. 已知限制
 
@@ -202,9 +206,9 @@ node scripts/e2e-external-model.mjs   # 启动本地 mock 外部接口，验证�
 
 ## 10. 顺带修复的移动端交互问题
 
-- AI 从全屏页升级为**可拖拽悬浮球 + 浮层聊天**，不离开当前页面；待确认数显示在球上；
+- AI UI 默认不渲染，只有访问 `/ai` 才启用；`/assistant` 兼容重定向到 `/ai`；
 - 输入框新增麦克风按钮，浏览器语音转文字后只填入、不自动发送；阿里云 ASR 预留 Provider；
-- 修复确认卡状态在重开浮层后回到「待确认」的 IndexedDB Proxy 克隆问题；
+- 修复确认卡状态在刷新 `/ai` 后回到「待确认」的 IndexedDB Proxy 克隆问题；
 - 详情页/全屏表单隐藏底部 TabBar，避免与底部操作栏重叠、误触切页；
 - 修复 `App.vue` 按 `route.path` 给布局加 key 导致 TabLayout 每次切 Tab 重建的问题（keep-alive、滚动位置、全局监听此前实际全部失效）；
 - 主 Tab 记住各自滚动位置，详情页返回恢复；

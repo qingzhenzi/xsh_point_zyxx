@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
 import { useAuthStore } from "@/stores/auth";
-import { useAgentUi } from "@app/stores/agentUi";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { usePopupBack, useSafeBack } from "@app/composables/navigation";
 import AgentPlanCard from "@app/components/agent/AgentPlanCard.vue";
@@ -27,7 +26,6 @@ const onBack = useSafeBack("/home");
 const router = useRouter();
 const auth = useAuthStore();
 const ctx = useOrgCtx();
-const agentUi = useAgentUi();
 const isPanel = computed(() => props.variant === "panel");
 
 // 浮层打开时吃掉一次浏览器返回：先关浮层，而不是直接把页面退掉
@@ -113,8 +111,6 @@ const pendingCount = computed(
       (m) => m.plan && m.planStatus === "pending" && (m.plan.kind === "point.adjust" || m.plan.kind === "schedule.submit")
     ).length
 );
-watch(pendingCount, (n) => agentUi.setPending(n), { immediate: true });
-
 const stageText = computed(() => {
   switch (stage.value) {
     case "context":
@@ -444,14 +440,12 @@ async function confirmPlan(msg: AgentMessage) {
 
   msg.planStatus = "running";
   persist(msg);
-  agentUi.setPending(pendingCount.value);
   await scrollBottom();
   try {
     const result = await service.execute(msg.plan);
     msg.planStatus = result.ok ? "done" : "failed";
     msg.resultText = result.text;
-    agentUi.setPending(pendingCount.value);
-    if (result.ok) {
+      if (result.ok) {
       vibrate(25);
       showToast({ type: "success", message: "已执行" });
     } else {
@@ -461,8 +455,7 @@ async function confirmPlan(msg: AgentMessage) {
   } catch (e) {
     msg.planStatus = "failed";
     msg.resultText = e instanceof Error ? e.message : "执行失败";
-    agentUi.setPending(pendingCount.value);
-    showToast("执行失败");
+      showToast("执行失败");
   } finally {
     persist(msg);
     await scrollBottom();
@@ -491,7 +484,6 @@ function batchConfirmText(plan: Extract<AgentPlan, { kind: "point.adjust" }>): s
 function cancelPlan(msg: AgentMessage) {
   msg.planStatus = "cancelled";
   persist(msg);
-  agentUi.setPending(pendingCount.value);
 }
 
 function openPlan(msg: AgentMessage) {
@@ -504,7 +496,6 @@ function openPlan(msg: AgentMessage) {
 function pickOption(msg: AgentMessage, value: string) {
   msg.planStatus = "cancelled";
   persist(msg);
-  agentUi.setPending(pendingCount.value);
   void send(value);
 }
 
@@ -556,7 +547,6 @@ async function enableModel() {
 
 /* ---------- 设置/展开 ---------- */
 function goSettings() {
-  agentUi.close();
   router.push("/model-settings");
 }
 
@@ -579,7 +569,6 @@ async function clearAll() {
   for (const m of messages.value) revokeImageUrls(m.images);
   messages.value = [];
   await clearMessages(auth.user?.id ?? "anon");
-  agentUi.setPending(0);
   showToast("已清空");
 }
 

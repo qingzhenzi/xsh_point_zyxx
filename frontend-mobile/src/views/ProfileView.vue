@@ -7,7 +7,6 @@ import { ROLE_TEXT, useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { clearDataCache } from "@app/utils/dataCache";
 import { clearMessages } from "@app/agent/history";
-import { useAgentUi } from "@app/stores/agentUi";
 
 // keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
 defineOptions({ name: "ProfileView" });
@@ -15,7 +14,6 @@ defineOptions({ name: "ProfileView" });
 const router = useRouter();
 const auth = useAuthStore();
 const ctx = useOrgCtx();
-const agentUi = useAgentUi();
 
 // 空闲时预取「个人设置」页面 chunk：点开时不再等待下载，消除进入卡顿
 onMounted(() => {
@@ -143,17 +141,6 @@ async function logout() {
       <van-cell-group inset class="cell-group">
         <van-cell title="当前组织" :value="ctx.org?.name ?? '未加入'" is-link @click="showOrgPicker = true" />
         <van-cell title="切换组织" :value="`${ctx.orgs.length} 个`" is-link @click="showOrgPicker = true" />
-      </van-cell-group>
-
-      <!-- AI 助手 -->
-      <van-cell-group inset class="cell-group">
-        <van-cell title="本机助手" icon="chat-o" is-link @click="agentUi.open()">
-          <template #value>
-            <span v-if="agentUi.pendingCount" class="pending-pill">{{ agentUi.pendingCount }} 待确认</span>
-            <span v-else>随手发分 / 查日程</span>
-          </template>
-        </van-cell>
-        <van-cell title="AI 模型设置" icon="setting-o" is-link to="/model-settings" />
       </van-cell-group>
 
       <!-- 邮件通知 -->
@@ -336,5 +323,4 @@ async function logout() {
 }
 .quiet-clear { color: #969799; }
 .quiet-ok { color: #1989fa; font-weight: 500; }
-.pending-pill { color: #ee0a24; font-size: 12px; font-weight: 600; }
 </style>
