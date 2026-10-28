@@ -837,7 +837,12 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.public-page { min-height: 100vh; background: #f7f8fa; padding-bottom: 30px; }
+.public-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: #f7f8fa;
+  padding-bottom: 30px;
+}
 .pub-head { background: linear-gradient(135deg, #1989fa, #4a9bff); color: #fff; padding: 26px 20px 22px; }
 .pub-org { font-size: 22px; font-weight: 700; }
 .pub-desc { font-size: 13px; opacity: 0.85; margin-top: 6px; }

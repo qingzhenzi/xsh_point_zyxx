@@ -271,7 +271,7 @@ function reviewFromDetail(mode: "done" | "failed") {
 
 <template>
   <div>
-    <van-nav-bar title="申请审核" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="申请审核" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
 
     <div class="tab-chips">
       <van-badge :content="tab === 'open' ? total : undefined" max="99">
@@ -505,7 +505,7 @@ function reviewFromDetail(mode: "done" | "failed") {
 .att-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px dashed #f2f3f5; }
 .att-name { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att-size { font-size: 11px; color: #c8c9cc; }
-.popup-foot { display: flex; gap: 10px; padding: 12px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 10px; padding: 12px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .swipe-btns { display: flex; height: 100%; }
 .swipe-btn { height: 100% !important; }
 .ev-note { font-size: 12px; color: #ee9c01; margin-top: 3px; }

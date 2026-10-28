@@ -148,7 +148,7 @@ onMounted(load);
 
 <template>
   <div>
-    <van-nav-bar title="组织用户" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar title="组织用户" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <span class="nav-add" @click="openInvite">邀请</span>
       </template>
@@ -246,7 +246,7 @@ onMounted(load);
 .perm-count { font-size: 11px; color: #1989fa; margin-top: 2px; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.cand-list { max-height: 55vh; overflow-y: auto; padding-bottom: calc(12px + var(--safe-bottom)); }
+.cand-list { max-height: 55vh; overflow-y: auto; padding-bottom: calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .cand-row { display: flex; justify-content: space-between; align-items: center; padding: 13px 18px; font-size: 14px; border-bottom: 1px solid #f2f3f5; }
 .cand-row:active { background: #f2f3f5; }
 .cand-email { color: #323233; }
@@ -259,5 +259,5 @@ onMounted(load);
 .perm-desc { font-style: normal; font-size: 11px; color: #969799; line-height: 1.3; }
 .perm-key { flex: 1; text-align: right; font-size: 11px; color: #c8c9cc; font-family: monospace; }
 .perm-catalog { margin-top: 10px; border-top: 1px solid #ebedf0; }
-.popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 </style>

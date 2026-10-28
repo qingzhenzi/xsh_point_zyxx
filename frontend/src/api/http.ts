@@ -78,7 +78,7 @@ http.interceptors.response.use(
     if (body && typeof body === "object" && "ok" in body) {
       if (body.ok) return res;
       window.dispatchEvent(new CustomEvent("api:done", { detail: { ok: false } }));
-      throw new ApiError(body.error || "请求失败", res.status, body as Record<string, unknown>);
+      throw new ApiError(body.error || "请求失败", res.status, body as unknown as Record<string, unknown>);
     }
     return res;
   },

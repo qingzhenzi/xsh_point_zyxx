@@ -383,7 +383,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <van-nav-bar title="成员详情" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar title="成员详情" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <van-icon name="edit" size="18" @click="openEdit" />
       </template>
@@ -692,7 +692,7 @@ onMounted(() => {
 .log-time { font-size: 11px; color: #c8c9cc; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .issue-scroll { overflow-y: auto; max-height: calc(88vh - 130px); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px 10px; }

@@ -618,6 +618,7 @@ onMounted(() => {
       left-arrow
       fixed
       placeholder
+      safe-area-inset-top
       @click-left="batchMode ? toggleBatchMode() : onBack()"
     >
       <template #right>
@@ -938,8 +939,8 @@ onMounted(() => {
 .tpl-point.minus { color: #ee0a24; }
 .tpl-point-input { flex: none; width: 130px; padding: 4px 0; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
-.bind-list { max-height: 50vh; overflow-y: auto; padding-bottom: calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
+.bind-list { max-height: 50vh; overflow-y: auto; padding-bottom: calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .bind-cur { display: flex; align-items: center; justify-content: space-between; padding: 0 18px 10px; }
 .bind-cur-email { font-size: 13px; color: #646566; }
 .bind-row { display: flex; justify-content: space-between; align-items: center; padding: 13px 18px; font-size: 14px; border-bottom: 1px solid #f2f3f5; }

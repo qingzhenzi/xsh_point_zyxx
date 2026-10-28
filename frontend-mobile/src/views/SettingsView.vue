@@ -204,7 +204,7 @@ function clearQuiet() {
 
 <template>
   <div>
-    <van-nav-bar title="个人设置" left-arrow left-text="返回" @click-left="onBack" />
+    <van-nav-bar title="个人设置" left-arrow left-text="返回" safe-area-inset-top @click-left="onBack" />
     <div class="page">
       <!-- 账号信息（只读） -->
       <div class="m-card user-card">

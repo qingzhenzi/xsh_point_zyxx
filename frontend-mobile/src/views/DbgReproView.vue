@@ -19,7 +19,7 @@ reload();
 
 <template>
   <div>
-    <van-nav-bar :title="`复现${v}`" left-arrow fixed placeholder />
+    <van-nav-bar :title="`复现${v}`" left-arrow fixed placeholder safe-area-inset-top />
     <!-- v=base: 1个下拉,ref options,@change -->
     <van-dropdown-menu v-if="v === 'base'">
       <van-dropdown-item v-model="qDirection" :options="slotOpts" @change="reload" />

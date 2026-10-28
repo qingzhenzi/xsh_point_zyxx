@@ -214,7 +214,7 @@ onMounted(() => loadSection(tab.value));
 
 <template>
   <div>
-    <van-nav-bar title="归档数据" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="归档数据" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <van-tabs v-model:active="tab" shrink sticky @change="(k: string | number) => switchTab(k as Kind)">
       <van-tab v-for="k in KINDS" :key="k.key" :title="k.label" :name="k.key" />
     </van-tabs>

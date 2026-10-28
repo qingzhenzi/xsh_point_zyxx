@@ -19,3 +19,5 @@ docker-compose.override.yml
 *.tmp
 frontend-mobile/node_modules/
 frontend-mobile/dist/
+# 本机 OCR 模型资源（约 10MB，用 npm run ocr:setup 生成；不进源码仓库）
+frontend-mobile/public/ocr/

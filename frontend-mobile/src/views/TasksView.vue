@@ -438,7 +438,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar title="定时任务" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="定时任务" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <div class="switch-row">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage(true)" />
     </div>
@@ -689,7 +689,7 @@ onMounted(async () => {
 .chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
 .chip-empty { font-size: 12px; color: #c8c9cc; }
 .chip-hint { font-size: 12px; color: #969799; padding: 0 16px 8px; }
-.popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .runs-scroll { overflow-y: auto; max-height: calc(70vh - 60px); padding-bottom: 20px; }
 .run-row { display: flex; flex-direction: column; gap: 5px; }
 .r-top { display: flex; align-items: center; gap: 8px; }

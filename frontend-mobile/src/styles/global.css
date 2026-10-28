@@ -3,9 +3,15 @@
   /* iOS 安全区 */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* 真实可视高度由 composables/viewport.ts 写入；不支持 visualViewport 时回退 dvh */
+  --app-vvh: 100dvh;
+  --app-kb: 0px;
 }
 
-* {
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -13,18 +19,66 @@ html,
 body {
   margin: 0;
   padding: 0;
+  min-height: 100%;
   background: #f7f8fa;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   overscroll-behavior-y: none;
+  /* 允许双指缩放（无障碍），只禁掉双击缩放；不再用 JS 全局阻止 dblclick */
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+body.agent-open {
+  overflow: hidden;
 }
 
 #app {
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
-/* 页面通用留白 */
+.tab-layout {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* 页面通用留白：主 Tab 给底部导航让位；详情页只留安全区，避免大片空白 */
 .page {
-  padding: 12px 12px calc(76px + var(--safe-bottom));
+  --page-bottom: 76px;
+  padding: 12px 12px calc(var(--page-bottom) + var(--safe-bottom));
+}
+
+/* 主 Tab 页有悬浮 AI 按钮：多留出底部空间，最后一行内容可滚动到按钮上方 */
+.tab-layout:not(.no-tabbar) .page {
+  --page-bottom: 116px;
+}
+
+/* 固定底部操作栏：键盘弹出时跟随上移（--app-kb 由 viewport.ts 更新） */
+.fixed-bottom-bar {
+  padding-bottom: calc(12px + max(var(--app-kb), var(--safe-bottom)));
+}
+
+/* iOS 对 <16px 的输入框会在聚焦时强制放大页面；只对触屏设备兜底，不影响桌面 */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+button {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid rgba(25, 137, 250, 0.65);
+  outline-offset: 2px;
 }
 
 /* 卡片 */

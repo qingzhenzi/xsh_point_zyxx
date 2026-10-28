@@ -250,7 +250,7 @@ watch(
 
 <template>
   <div class="schedule-page">
-    <van-nav-bar title="我的日程" fixed placeholder>
+    <van-nav-bar title="我的日程" fixed placeholder safe-area-inset-top>
       <template #right>
         <span v-if="ctx.perm('org.schedule.submit')" class="nav-create" @click="goCreate">＋ 创建</span>
       </template>
@@ -347,7 +347,7 @@ watch(
 </template>
 
 <style scoped>
-.schedule-page { padding-bottom: calc(66px + var(--safe-bottom)); }
+.schedule-page { padding-bottom: calc(112px + var(--safe-bottom)); }
 .nav-create { color: #1989fa; font-weight: 500; }
 .status-chips {
   display: flex;

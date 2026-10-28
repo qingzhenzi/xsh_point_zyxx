@@ -22,7 +22,10 @@ const MAP = {
 };
 
 const src = readFileSync(schemaPath, "utf8");
-const current = /provider\s*=\s*"(sqlite|postgresql)"/.exec(src)?.[1] ?? "?";
+// 只匹配 datasource 块，避免被文件头注释里的 “provider="sqlite"” 误导
+const dsMatch = /datasource\s+db\s*\{[\s\S]*?\}/.exec(src);
+const dsBlock = dsMatch?.[0] ?? "";
+const current = /provider\s*=\s*"(sqlite|postgresql)"/.exec(dsBlock)?.[1] ?? "?";
 
 if (!arg) {
   console.log(`当前 provider: ${current}`);
@@ -41,7 +44,18 @@ if (current === target.provider) {
   process.exit(0);
 }
 
-const next = src.replace(/provider\s*=\s*"(sqlite|postgresql)"/, `provider = "${target.provider}"`);
+if (arg === "sqlite") {
+  console.warn(
+    "⚠ 当前 schema 使用 PostgreSQL 专有类型（@db.Text / String[]），切到 SQLite 后 prisma db push 会失败；仅历史 schema 适用。"
+  );
+}
+
+if (!dsMatch) {
+  console.error("未找到 datasource db 块，请手动检查 prisma/schema.prisma");
+  process.exit(1);
+}
+const nextDs = dsBlock.replace(/provider\s*=\s*"(sqlite|postgresql)"/, `provider = "${target.provider}"`);
+const next = src.replace(dsBlock, nextDs);
 if (next === src) {
   console.error("未找到 datasource provider 行，请手动检查 prisma/schema.prisma");
   process.exit(1);

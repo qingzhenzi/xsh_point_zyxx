@@ -82,7 +82,7 @@ async function resend() {
 
 <template>
   <div class="reset-page">
-    <van-nav-bar :title="step === 1 ? '重置密码' : '设置新密码'" left-arrow @click-left="step === 1 ? onBack() : (step = 1)" />
+    <van-nav-bar :title="step === 1 ? '重置密码' : '设置新密码'" left-arrow safe-area-inset-top @click-left="step === 1 ? onBack() : (step = 1)" />
 
     <div class="reset-card">
       <template v-if="step === 1">
@@ -112,7 +112,11 @@ async function resend() {
 </template>
 
 <style scoped>
-.reset-page { min-height: 100vh; background: #f7f8fa; }
+.reset-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: #f7f8fa;
+}
 .reset-card { padding-top: 10vh; }
 .hint { font-size: 13px; color: #969799; text-align: center; padding: 10px 16px 4px; }
 .altcha-wrap { display: flex; justify-content: center; padding: 18px 16px; }

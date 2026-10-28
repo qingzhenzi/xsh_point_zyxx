@@ -994,7 +994,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <van-nav-bar title="系统管理" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="系统管理" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <van-empty v-if="!canAccess" description="无权访问系统管理（需要管理员角色或「用户管理」权限）" image="search" />
     <template v-else>
     <van-tabs v-model:active="tab" sticky @change="onTabChange">
@@ -1683,7 +1683,7 @@ onMounted(() => {
 .email { font-size: 12px; color: #969799; margin-top: 2px; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .form-scroll { overflow-y: auto; max-height: calc(85vh - 130px); padding-bottom: 10px; }
 .perm-row { background: #fff; border-radius: 10px; padding: 10px 12px; margin: 0 12px 8px; }
 .perm-key { font-family: monospace; font-size: 12px; color: #1989fa; margin-bottom: 4px; }

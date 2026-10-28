@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <title>组织积分管理</title>
     <meta name="description" content="组织积分与日程管理 · 移动端" />
@@ -17,10 +17,6 @@
     <meta name="apple-mobile-web-app-title" content="积分管理" />
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icons/icon.svg" />
-    <script>
-      // 阻止双击缩放（移动端体验）
-      document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
-    </script>
     <style>
       /* 启动屏：纯内联、零外部请求，HTML 解析到即首帧显示，盖住 JS 加载/解析白屏；
          app 挂载后由 main.ts 加 splash-out 淡出移除。图标内联 SVG（不用相对路径，

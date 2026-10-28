@@ -265,7 +265,7 @@ function fmtDate(iso: string) {
 
 <template>
   <div class="points-page">
-    <van-nav-bar title="我的积分" fixed placeholder />
+    <van-nav-bar title="我的积分" fixed placeholder safe-area-inset-top />
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
       <!-- 余额卡（加载中显示骨架） -->
       <div v-if="loadingSummary && !summary" class="balance-card sk-skeleton" aria-hidden="true" style="padding: 18px">
@@ -357,7 +357,7 @@ function fmtDate(iso: string) {
 </template>
 
 <style scoped>
-.points-page { padding-bottom: calc(66px + var(--safe-bottom)); }
+.points-page { padding-bottom: calc(112px + var(--safe-bottom)); }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
 .dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }

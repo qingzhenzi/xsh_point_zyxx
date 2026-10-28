@@ -345,7 +345,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <van-nav-bar title="公告" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar title="公告" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <span v-if="tab === 'org' && canManage" class="nav-add" @click="showPublish = true">发布</span>
       </template>
@@ -585,7 +585,7 @@ onMounted(() => {
   line-height: 1.7; white-space: pre-wrap; word-break: break-word;
 }
 .detail-atts { padding: 10px 16px 0; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 16px 0; }
 .notice-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .att-chip {

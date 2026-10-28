@@ -221,7 +221,7 @@ onMounted(load);
 
 <template>
   <div>
-    <van-nav-bar title="组织管理" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar title="组织管理" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <span class="nav-txt" @click="batchMode ? exitBatch() : (batchMode = true)">{{ batchMode ? "取消" : "批量" }}</span>
       </template>
@@ -325,7 +325,7 @@ onMounted(load);
 .desc { font-size: 12px; color: #969799; margin-top: 2px; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .pub-link { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #969799; padding: 8px 20px; }
 .pub-url { flex: 1; word-break: break-all; }
 </style>

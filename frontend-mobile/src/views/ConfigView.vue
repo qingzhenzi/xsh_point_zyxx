@@ -580,7 +580,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <van-nav-bar title="组织配置" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="组织配置" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <div class="cfg-top">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="switchActive(active)" />
     </div>
@@ -938,7 +938,7 @@ onMounted(() => {
 .gm-count { transform: scale(0.9); }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .gm-list { max-height: 34vh; overflow-y: auto; }
 .gm-row { display: flex; align-items: center; gap: 10px; }
 .gm-name { flex: 1; font-size: 15px; color: #323233; }

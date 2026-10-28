@@ -201,7 +201,7 @@ async function submitBatch() {
 
 <template>
   <div class="schedule-page">
-    <van-nav-bar :title="head?.title ?? '代打卡'" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar :title="head?.title ?? '代打卡'" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
 
     <div v-if="loading && !rows.length" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 3" :key="n" class="sk-card">
@@ -402,7 +402,7 @@ async function submitBatch() {
 .batch-bar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 16px calc(10px + var(--safe-bottom));
+  padding: 10px 16px calc(10px + max(var(--app-kb), var(--safe-bottom)));
   background: var(--bg, #fff); border-top: 1px solid var(--border, #f0f0f0);
 }
 .batch-info { font-size: 13px; color: var(--text, #323233); }

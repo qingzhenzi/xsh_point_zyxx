@@ -72,5 +72,5 @@ function onConfirm() {
 .quick-chip { padding: 5px 12px; border-radius: 14px; background: #f7f8fa; border: 1px solid #ebedf0; font-size: 12px; color: #323233; }
 .quick-chip:active { background: #e8f3ff; border-color: #1989fa; color: #1989fa; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 </style>

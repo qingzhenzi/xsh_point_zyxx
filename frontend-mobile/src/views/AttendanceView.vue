@@ -163,7 +163,7 @@ watch(
 
 <template>
   <div class="page">
-    <van-nav-bar title="上班打卡" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar title="上班打卡" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <span v-if="canManage" class="nav-act" @click="cfgRef?.open(setting, slots)"><van-icon name="setting-o" /> 配置</span>
       </template>
@@ -374,7 +374,11 @@ watch(
 </template>
 
 <style scoped>
-.page { min-height: 100vh; padding-bottom: 32px; }
+.page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-bottom: 32px;
+}
 .nav-act { color: #1989fa; }
 .today-card { margin: 12px 16px; padding: 18px 16px; border-radius: 14px; background: linear-gradient(135deg, #1989fa, #36d399); color: #fff; }
 .today-head { display: flex; align-items: center; justify-content: space-between; }

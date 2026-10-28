@@ -1,6 +1,6 @@
 # 组织与积分管理系统 · 后端
 
-基于 **Next.js (App Router) + TypeScript + Prisma + SQLite** 的后端 API，实现用户、组织、组织用户、积分、公告、配置等模块。
+基于 **Next.js (App Router) + TypeScript + Prisma + PostgreSQL** 的后端 API，实现用户、组织、组织用户、积分、公告、配置等模块。
 
 ## 技术栈
 
@@ -8,8 +8,8 @@
 |---|---|---|
 | 框架 | Next.js 16 (App Router) | Route Handlers 编写 API |
 | 语言 | TypeScript 7 | 前后端类型统一 |
-| ORM | Prisma 6 | 屏蔽 SQLite/PG 差异 |
-| 数据库 | SQLite（开发）/ PostgreSQL（生产） | 见下方切换说明 |
+| ORM | Prisma 6 | 类型安全查询 |
+| 数据库 | PostgreSQL | 当前 schema 使用 `@db.Text` / `String[]` 等 PG 特性，SQLite 不兼容 |
 | 认证 | jose (JWT) + httpOnly cookie | session 登录 |
 | 密码 | bcryptjs | 纯 JS，无原生编译 |
 | 人机验证 | altcha | 隐私友好的 PoW 验证 |
@@ -22,10 +22,10 @@
 # 1. 安装依赖
 npm install
 
-# 2. 配置环境变量
+# 2. 配置环境变量（编辑 DATABASE_URL 指向 PostgreSQL）
 cp .env.example .env
 
-# 3. 初始化数据库（SQLite 零配置）
+# 3. 初始化数据库
 npx prisma db push
 
 # 4. 生成 Prisma 客户端
@@ -68,30 +68,23 @@ $env:SEED_SUPERADMIN_PASSWORD="<强密码>"; npm run db:seed
 
 **P2021: The table `main.config` does not exist**（或任意表不存在）
 
-数据库没建表——`dev.db` 是空文件或 schema 新增了模型。执行 `npm run db:push` 同步表结构即可，无需重启 dev server。
+数据库没建表——连接到了空库或 schema 新增了模型。执行 `npm run db:push` 同步表结构即可，无需重启 dev server。
 
 **prisma generate 报 EPERM（Windows）**
 
 dev server 正在运行、锁住了 query engine DLL。不影响已有 client；若改了 schema，先停 dev server 再 `db:push`。
 
-## 数据库：SQLite → PostgreSQL 切换
+## 数据库：PostgreSQL
 
-Schema 已做兼容设计（`DateTime`、`cuid()` 主键），切换只需两步：
+当前 schema 使用 PostgreSQL 专有类型（`@db.Text`、`String[]` 等），**不再兼容 SQLite**；`scripts/db-switch.mjs` 仅保留给历史 schema 使用。
 
-1. 改 `prisma/schema.prisma` 的 datasource：
-   ```prisma
-   datasource db {
-     provider = "postgresql"  // 原来是 "sqlite"
-     url      = env("DATABASE_URL")
-   }
-   ```
-2. 改 `.env` 的连接串：
-   ```env
-   DATABASE_URL="postgresql://user:password@host:5432/dbname"
-   ```
-3. 重新 `npx prisma db push`
+本地开发可以用本机 PostgreSQL，或 SSH 隧道连远程库：
 
-> SQLite 是单写者，积分流水这类高频写场景，**生产多用户环境建议切 PG**。
+```env
+DATABASE_URL="postgresql://user:password@host:5432/dbname?schema=public"
+```
+
+然后执行 `npx prisma db push && npm run db:seed`。生产使用 `docker compose` 内置的 PostgreSQL。
 
 ## 认证与权限
 
@@ -156,6 +149,7 @@ Schema 已做兼容设计（`DateTime`、`cuid()` 主键），切换只需两步
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
 | POST | `/api/org/manage/point/exec` | 添加/归档积分（事务） | owner |
+| GET | `/api/org/manage/point/members?orgId=` | 发分成员选择器（id/姓名/余额，仅需 `org.point.exec`） | point.exec |
 | GET | `/api/org/manage/point/log?orgId=` | 流水查询（分页 + 筛选） | owner |
 | GET | `/api/org/manage/point/log/export?orgId=` | 导出流水 CSV（复用筛选） | owner |
 | GET | `/api/org/manage/point/template?orgId=` | 积分模板列表（分页） | owner |

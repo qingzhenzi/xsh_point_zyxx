@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
-import { orgApi, type OrgMember, type PointTemplate, type TimeSlot } from "@/api";
+import { orgApi, type PointTemplate, type TimeSlot } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import { useSafeBack } from "@app/composables/navigation";
@@ -43,14 +43,13 @@ async function loadMembers(reset = false) {
   }
   memberLoading.value = true;
   try {
-    const data = await orgApi.listUsers(ctx.orgId, {
+    const data = await orgApi.pointMembers(ctx.orgId, {
       page: memberPage.value,
       pageSize: 30,
-      active: true,
       q: q.value || undefined,
     });
     if (!L.is(s)) return; // 搜索/快速刷新时旧响应丢弃
-    const list: MemberItem[] = (data.list as unknown as OrgMember[]).map((m) => ({
+    const list: MemberItem[] = data.list.map((m) => ({
       id: m.id,
       name: m.name,
       description: m.description ?? null,
@@ -206,7 +205,7 @@ async function submit() {
 
 <template>
   <div>
-    <van-nav-bar title="快速发分" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="快速发分" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
 
     <van-steps :active="step" active-color="#1989fa">
       <van-step v-for="s in STEP" :key="s.title">{{ s.title }}<br /><span class="step-desc">{{ s.desc }}</span></van-step>
@@ -327,7 +326,7 @@ async function submit() {
 .member-name { font-size: 15px; color: #323233; font-weight: 500; }
 .member-desc { font-size: 12px; color: #969799; margin-top: 2px; }
 .picked-count { font-size: 12px; color: #646566; flex: 1; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + var(--safe-bottom)); display: flex; align-items: center; justify-content: flex-end; gap: 10px; z-index: 5; background: rgba(255,255,255,0.9); backdrop-filter: blur(6px); border-radius: 24px; padding: 8px 14px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); }
+.step-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + max(var(--app-kb), var(--safe-bottom))); display: flex; align-items: center; justify-content: flex-end; gap: 10px; z-index: 5; background: rgba(255,255,255,0.9); backdrop-filter: blur(6px); border-radius: 24px; padding: 8px 14px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); }
 .picked-bar { font-size: 12px; color: #1989fa; background: #f0f8ff; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
 .tpl-card { display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .tpl-card.picked { border: 1px solid #1989fa; background: #f0f8ff; }

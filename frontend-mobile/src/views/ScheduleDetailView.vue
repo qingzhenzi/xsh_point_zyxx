@@ -352,7 +352,7 @@ async function confirmSubmit() {
 
 <template>
   <div>
-    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
 
     <van-skeleton v-if="loading" style="margin: 16px" :row="8" title />
 
@@ -617,7 +617,7 @@ async function confirmSubmit() {
 .slot-row { display: flex; align-items: center; gap: 6px; padding: 6px 0; font-size: 14px; color: #323233; }
 .slot-issued { font-size: 12px; color: #c8c9cc; margin-left: auto; }
 .slot-issued.issued { color: #07c160; }
-.submit-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + var(--safe-bottom)); z-index: 5; }
+.submit-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + max(var(--app-kb), var(--safe-bottom))); z-index: 5; }
 .submit-hint { text-align: center; font-size: 13px; color: #969799; padding: 10px 0; }
 .ev-row { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid #f7f8fa; }
 .ev-row:last-child { border-bottom: none; }
@@ -703,5 +703,5 @@ async function confirmSubmit() {
 .slot-issued { font-size: 11px; color: #ee9c01; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 4px; color: #323233; }
 .popup-body { padding: 4px 16px; overflow-y: auto; max-height: calc(88vh - 140px); }
-.popup-foot { display: flex; gap: 12px; padding: 12px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 12px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 </style>

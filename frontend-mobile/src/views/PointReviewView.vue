@@ -205,7 +205,7 @@ async function doReview(result: "approved" | "rejected") {
 
 <template>
   <div class="page">
-    <van-nav-bar title="积分审核" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="积分审核" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <van-tabs :active="activeTab" @change="switchTab" sticky>
       <van-tab title="待审" name="pending" />
       <van-tab title="已审" name="reviewed" />
@@ -293,7 +293,12 @@ async function doReview(result: "approved" | "rejected") {
 </template>
 
 <style scoped>
-.page { min-height: 100vh; background: #f7f8fa; padding-bottom: 40px; }
+.page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: #f7f8fa;
+  padding-bottom: 40px;
+}
 .req-card { margin: 12px 16px 0; background: #fff; border-radius: 10px; padding: 14px; }
 .req-head { display: flex; justify-content: space-between; align-items: center; }
 .req-title { display: flex; align-items: center; gap: 8px; }

@@ -212,7 +212,7 @@ function previewFiles(row: PointRequest) {
 
 <template>
   <div class="page">
-    <van-nav-bar title="积分申请" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar title="积分申请" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <span class="nav-add" @click="openCreate">＋ 新建</span>
       </template>
@@ -278,7 +278,7 @@ function previewFiles(row: PointRequest) {
     </van-popup>
 
     <!-- 成员单选弹层 -->
-    <van-popup :show="showMemberPick" position="bottom" :style="{ height: '100vh' }" class="create-popup" @update:show="(v: boolean) => (showMemberPick = v)">
+    <van-popup :show="showMemberPick" position="bottom" :style="{ height: '100dvh' }" class="create-popup" @update:show="(v: boolean) => (showMemberPick = v)">
       <div class="popup-head">
         <van-icon name="arrow-left" size="20" @click="showMemberPick = false" />
         <span class="popup-title">选择积分对象</span>
@@ -300,7 +300,12 @@ function previewFiles(row: PointRequest) {
 </template>
 
 <style scoped>
-.page { min-height: 100vh; background: #f7f8fa; padding-bottom: 40px; }
+.page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: #f7f8fa;
+  padding-bottom: 40px;
+}
 .nav-add { color: #1989fa; font-size: 14px; }
 .req-card { margin: 12px 16px 0; background: #fff; border-radius: 10px; padding: 14px; }
 .req-head { display: flex; justify-content: space-between; align-items: center; }

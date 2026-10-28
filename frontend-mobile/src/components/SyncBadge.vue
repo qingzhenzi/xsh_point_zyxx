@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // 全局同步状态角标：让用户随时知道「数据什么时候来的 / 是不是缓存 / 有没有在同步」
 // placement：tabbar = 主布局底部（默认）；top = 无 tabbar 页面（如公示页）顶部右侧
-import { computed } from "vue";
+// bottom：tabbar = 主 Tab 页（让开底部导航）；page = 详情页（贴底但靠左，避免压住主操作按钮）
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useSyncStatus } from "@app/stores/sync";
 
-const props = defineProps<{ placement?: "tabbar" | "top" }>();
+const props = defineProps<{ placement?: "tabbar" | "top"; bottom?: "tabbar" | "page" }>();
 
 const s = useSyncStatus();
 
@@ -20,14 +21,48 @@ const label = computed(() => {
   if (!s.lastOkAt) return "";
   return `已同步 ${fmtTime(s.lastOkAt)}`;
 });
+
+/**
+ * 角标只在“有信息量”时出现：同步中 / 离线 / 降级 / 刚同步完成 4 秒。
+ * 旧版会永久悬浮“已同步 HH:mm”，在手机上压住底部网格与操作按钮。
+ */
+const visible = ref(false);
+let hideTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleHide() {
+  if (hideTimer) clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => {
+    if (s.pending === 0 && !s.offline && !s.degraded) visible.value = false;
+  }, 4000);
+}
+
+watch(
+  () => [s.pending, s.offline, s.degraded, s.lastOkAt] as const,
+  ([pending, offline, degraded, lastOkAt]) => {
+    if (pending > 0 || offline || degraded) {
+      if (hideTimer) clearTimeout(hideTimer);
+      visible.value = true;
+      return;
+    }
+    if (lastOkAt) {
+      visible.value = true;
+      scheduleHide();
+    }
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(() => {
+  if (hideTimer) clearTimeout(hideTimer);
+});
 </script>
 
 <template>
   <transition name="sync-fade">
     <div
-      v-if="label"
+      v-if="label && visible"
       class="sync-badge"
-      :class="{ warn: s.offline || s.degraded, busy: s.pending > 0, top: props.placement === 'top' }"
+      :class="{ warn: s.offline || s.degraded, busy: s.pending > 0, top: props.placement === 'top', 'bottom-page': props.bottom === 'page' }"
       aria-live="polite"
     >
       <span v-if="s.pending > 0" class="spinner" />
@@ -39,7 +74,8 @@ const label = computed(() => {
 <style scoped>
 .sync-badge {
   position: fixed;
-  right: 10px;
+  left: 10px;
+  right: auto;
   bottom: calc(52px + env(safe-area-inset-bottom) + 10px);
   z-index: 1900;
   display: flex;
@@ -53,7 +89,7 @@ const label = computed(() => {
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12);
   pointer-events: none;
-  max-width: 70vw;
+  max-width: 60vw;
 }
 .sync-badge.warn {
   color: #ee6a23;
@@ -62,6 +98,9 @@ const label = computed(() => {
 .sync-badge.top {
   top: calc(10px + env(safe-area-inset-top));
   bottom: auto;
+}
+.sync-badge.bottom-page {
+  bottom: calc(10px + env(safe-area-inset-bottom));
 }
 .sync-badge.busy {
   color: #1989fa;

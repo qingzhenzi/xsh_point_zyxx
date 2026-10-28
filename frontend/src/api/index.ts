@@ -219,6 +219,15 @@ export interface OrgMember {
   user?: { id: string; email: string } | null;
 }
 
+/** 发分成员选择器条目（/org/manage/point/members，仅需 org.point.exec） */
+export interface PointMemberOption {
+  id: string;
+  name: string;
+  description: string | null;
+  /** 当前余额（Point.point；无记录为 0） */
+  balance: number;
+}
+
 /** 组织用户（邀请加入的系统用户，持组织级 RBAC 权限；不参与记分） */
 export interface OrgUser {
   id: string;
@@ -1029,6 +1038,20 @@ export const orgApi = {
     }>({ method: "POST", url: "/org/manage/point/recalc", data: { orgId } }),
 
   // ---- 积分操作 ----
+  /**
+   * 发分成员选择器（轻量只读，仅需 org.point.exec）。
+   * 只返回 id/姓名/描述/当前余额，不暴露手机号、邮箱、绑定账号等成员管理字段。
+   */
+  pointMembers: (
+    orgId: string,
+    params?: { page?: number; pageSize?: number; q?: string }
+  ) =>
+    request<Paged<PointMemberOption>>({
+      method: "GET",
+      url: "/org/manage/point/members",
+      params: { orgId, ...params },
+    }),
+
   /**
    * 积分操作（加分/扣分，point 可正可负）；可选关联积分模板与时段。
    * files：可选附件（每个 ≤ 5MB，≤ 5 个）；有附件时走 multipart，无附件保持 JSON。

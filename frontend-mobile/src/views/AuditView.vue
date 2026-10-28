@@ -213,7 +213,7 @@ function fmt(iso: string) {
 
 <template>
   <div>
-    <van-nav-bar title="操作审计" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar title="操作审计" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <van-loading v-if="exporting" size="16" />
         <van-icon v-else name="description" size="18" @click="exportCsv" />

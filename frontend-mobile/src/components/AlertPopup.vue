@@ -200,7 +200,7 @@ defineExpose({
   color: #c8c9cc;
 }
 .ap-foot {
-  padding: 14px 16px calc(12px + var(--safe-bottom));
+  padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom)));
 }
 .ap-foot .sys-btn {
   background: #1989fa;

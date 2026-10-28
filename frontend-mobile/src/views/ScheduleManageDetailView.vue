@@ -440,7 +440,7 @@ async function doRestore() {
 
 <template>
   <div>
-    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar :title="detail?.title ?? '日程详情'" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
 
     <van-skeleton v-if="loading" style="margin: 16px" :row="8" title />
 
@@ -816,7 +816,7 @@ async function doRestore() {
 .slot-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slot-issued { font-size: 12px; color: #c8c9cc; }
 .slot-issued.issued { color: #07c160; }
-.action-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + var(--safe-bottom)); z-index: 5; display: flex; gap: 10px; }
+.action-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + max(var(--app-kb), var(--safe-bottom))); z-index: 5; display: flex; gap: 10px; }
 .action-bar .van-button { flex: 1; }
 .submit-hint { text-align: center; font-size: 13px; color: #969799; padding: 10px 0; }
 .cr-row { padding: 10px 0; border-bottom: 1px solid #f2f3f5; }
@@ -867,6 +867,6 @@ async function doRestore() {
 .chip.off { opacity: 0.5; }
 .chip-note { font-style: normal; font-size: 11px; color: #ee0a24; margin-left: 3px; }
 .up-area { padding: 4px 18px 8px; }
-.popup-foot { display: flex; gap: 10px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 10px; padding: 10px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .tpl-hint { font-size: 12px; color: #969799; padding: 0 18px 8px; }
 </style>

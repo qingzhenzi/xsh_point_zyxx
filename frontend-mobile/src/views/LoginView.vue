@@ -178,6 +178,7 @@ async function submit() {
 <style scoped>
 .login-page {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   background: linear-gradient(180deg, #1989fa 0%, #1989fa 32%, #f7f8fa 32%, #f7f8fa 100%);
@@ -309,5 +310,5 @@ async function submit() {
 }
 .detail-sec { margin: 14px 16px 0; font-size: 13px; font-weight: 600; color: #646566; }
 .detail-atts { padding: 10px 16px 0; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 </style>

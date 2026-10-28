@@ -1040,7 +1040,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar title="日程管理" left-arrow fixed placeholder @click-left="onBack" />
+    <van-nav-bar title="日程管理" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="filter-row">
       <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage()" />
@@ -1504,7 +1504,7 @@ onMounted(async () => {
     <van-popup :show="showMemberPick" position="bottom" round @update:show="(v: boolean) => (showMemberPick = v)">
       <div class="popup-title popup-title-row"><span>选择负责成员</span><van-icon name="cross" size="20" color="#c8c9cc" @click="showProxyPick = false" /></div>
       <van-picker :columns="memberColumns" @confirm="onMemberConfirm" @cancel="showMemberPick = false" />
-      <div style="height: calc(12px + var(--safe-bottom))" />
+      <div style="height: calc(12px + max(var(--app-kb), var(--safe-bottom)))" />
     </van-popup>
 
     <!-- 模板 chips 选择 -->
@@ -1565,7 +1565,7 @@ onMounted(async () => {
 .att-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px dashed #f2f3f5; }
 .att-name { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att-size { font-size: 11px; color: #c8c9cc; }
-.popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 10px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 /* 详情弹层：关闭 + 结评/编辑/归档多按钮 */
 /* 组日程成员列表 */
 .member-ops { display: flex; gap: 10px; padding: 12px 16px 0; flex-wrap: wrap; }

@@ -169,7 +169,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <van-nav-bar v-if="!fullscreen" title="流水分析" left-arrow fixed placeholder @click-left="onBack">
+    <van-nav-bar v-if="!fullscreen" title="流水分析" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack">
       <template #right>
         <van-icon name="expand-o" size="18" @click="fullscreen = true" />
       </template>
@@ -358,5 +358,5 @@ onMounted(async () => {
 .pivot-table .total-col { font-weight: 600; border-left: 1px solid #f2f3f5; }
 .pivot-table tbody tr:active { background: #f7f8fa; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
-.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + var(--safe-bottom)); }
+.popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 </style>

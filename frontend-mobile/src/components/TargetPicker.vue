@@ -302,7 +302,7 @@ defineExpose({ openPicker });
 .pick-row:active { background: #f2f3f5; }
 .pick-name { color: #323233; }
 .pick-desc { margin-left: auto; font-size: 12px; color: #c8c9cc; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.picker-foot { display: flex; gap: 10px; padding: 10px 16px calc(12px + var(--safe-bottom)); }
+.picker-foot { display: flex; gap: 10px; padding: 10px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
 .ov-body { padding-bottom: 6px; }
 .ov-hint { font-size: 12px; color: #969799; padding: 0 16px 8px; }
 .ov-field { display: flex; justify-content: space-between; padding: 12px 16px; font-size: 14px; color: #323233; border-top: 1px solid #f2f3f5; }

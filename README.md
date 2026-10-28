@@ -6,7 +6,7 @@
 
 | 端 | 技术 |
 |---|---|
-| 后端 | Next.js 16 (App Router) + TypeScript + Prisma 6 + SQLite(开发)/PostgreSQL(生产) |
+| 后端 | Next.js 16 (App Router) + TypeScript + Prisma 6 + PostgreSQL |
 | 前端 | Vue 3 + Vite + TypeScript + Element Plus + Pinia + Vue Router |
 | 安全 | altcha（PoW 人机验证）+ JWT session + 三级角色权限 |
 
@@ -23,11 +23,13 @@
 
 ## 快速开始（开发）
 
+> 当前 Prisma schema 使用 PostgreSQL 专有类型（`@db.Text`、`String[]`），不再兼容 SQLite；开发/生产都请使用 PostgreSQL。
+
 ```bash
 # 终端 1：后端（http://localhost:3000）
 cd backend
 npm install
-cp .env.example .env
+cp .env.example .env   # 编辑 DATABASE_URL 指向本地 PostgreSQL
 npx prisma db push && npx prisma generate
 npm run db:seed
 npm run dev
@@ -58,11 +60,13 @@ npm run dev
 - **公告**：系统/组织公告（分页）
 - **配置**：系统（邮件/altcha）+ 公共（站点展示）
 - **导出**：成员积分、积分流水 CSV（带 BOM，Excel 直接打开）
+- **移动端 AI 助手**：可拖拽悬浮球 + 浮层聊天；默认端侧模型 + 本机 OCR + 本地规则，也支持配置 OpenAI 兼容外部接口；所有写操作先确认后执行，待确认数可见（见 [docs/mobile-agent.md](docs/mobile-agent.md)）
 
 ## 文档索引
 
 - 后端 API 详情：[backend/README.md](backend/README.md)
 - 前端说明：[frontend/README.md](frontend/README.md)
+- 移动端本机 AI 助手：[docs/mobile-agent.md](docs/mobile-agent.md)
 - 部署（Docker/PG/生产）：[DEPLOY.md](DEPLOY.md)
 
 ## 生产部署

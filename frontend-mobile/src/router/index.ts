@@ -12,8 +12,8 @@ const router = createRouter({
       component: () => import("@app/layouts/TabLayout.vue"),
       children: [
         { path: "", redirect: "/home" },
-        { path: "home", name: "home", component: () => import("@app/views/HomeView.vue") },
-        { path: "schedule", name: "schedule", component: () => import("@app/views/ScheduleView.vue") },
+        { path: "home", name: "home", component: () => import("@app/views/HomeView.vue"), meta: { tabbar: true } },
+        { path: "schedule", name: "schedule", component: () => import("@app/views/ScheduleView.vue"), meta: { tabbar: true } },
         { path: "schedule/:id", name: "scheduleDetail", component: () => import("@app/views/ScheduleDetailView.vue") },
         { path: "schedule/proxy/:batchId", name: "scheduleProxyGroup", component: () => import("@app/views/ProxyGroupView.vue") },
         { path: "review", name: "review", component: () => import("@app/views/ReviewView.vue") },
@@ -25,8 +25,10 @@ const router = createRouter({
         { path: "members/:id", name: "memberDetail", component: () => import("@app/views/MemberDetailView.vue") },
         { path: "audit", name: "audit", component: () => import("@app/views/AuditView.vue") },
         { path: "notices", name: "notices", component: () => import("@app/views/NoticesView.vue") },
-        { path: "points", name: "points", component: () => import("@app/views/PointsView.vue") },
-        { path: "profile", name: "profile", component: () => import("@app/views/ProfileView.vue") },
+        { path: "points", name: "points", component: () => import("@app/views/PointsView.vue"), meta: { tabbar: true } },
+        { path: "profile", name: "profile", component: () => import("@app/views/ProfileView.vue"), meta: { tabbar: true } },
+        { path: "assistant", name: "assistant", component: () => import("@app/views/AgentView.vue"), meta: { fullscreen: true } },
+        { path: "model-settings", name: "modelSettings", component: () => import("@app/views/ModelSettingsView.vue"), meta: { hideDock: true } },
         { path: "settings", name: "settings", component: () => import("@app/views/SettingsView.vue") },
         // ---- 管理端补全 ----
         { path: "config", name: "config", component: () => import("@app/views/ConfigView.vue") },

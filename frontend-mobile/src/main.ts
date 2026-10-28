@@ -8,14 +8,22 @@ import { registerSW } from "@app/pwa/register";
 import { showUpgradeOverlay } from "@app/pwa/upgradeOverlay";
 import { showToast } from "vant";
 import { http, ApiError } from "@/api/http";
+import { installViewportVars } from "@app/composables/viewport";
 import "@app/styles/global.css";
 import "vant/lib/index.css";
+
+// 真实可视高度/键盘遮挡高度写入 CSS 变量（聊天输入框、固定操作栏据此避让键盘）
+installViewportVars();
+
+// Tab 切换由 TabLayout 自己记住/恢复滚动位置，关闭浏览器默认的 history 滚动恢复，避免互相覆盖
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
 // 会话过期全局兑底：认证接口返回 401 → 跳登录页（保留回跳地址）。
 // 公示页（/public/*）凭公开 token 访问，过期由页面自身事件处理，不跳登录。
 // 拦截器可能先于/后于共享 http.ts 的错误拦截器执行，同时兼容 AxiosError 与 ApiError 两种形态。
-http.interceptors.response.use(undefined, (err) => {
-  const status = err instanceof ApiError ? err.status : err?.response?.status;
+http.interceptors.response.use(undefined, (err: unknown) => {
+  const e = err as { status?: number; response?: { status?: number } };
+  const status = err instanceof ApiError ? err.status : e?.response?.status;
   if (status === 401) {
     const cur = router.currentRoute.value;
     if (cur.path !== "/login" && !cur.path.startsWith("/public")) {
@@ -26,6 +34,19 @@ http.interceptors.response.use(undefined, (err) => {
 });
 
 const app = createApp(App);
+
+// 全局兜底：单个组件异常不再白屏；开发时保留控制台堆栈，生产只给用户一条可恢复提示
+app.config.errorHandler = (err, _instance, info) => {
+  console.error("[app error]", info, err);
+  showToast({ message: "页面出现异常，请重试", duration: 2500 });
+};
+
+window.addEventListener("unhandledrejection", (e) => {
+  const reason = e.reason as { name?: string; message?: string } | undefined;
+  if (reason?.name === "AbortError") return;
+  console.error("[unhandled rejection]", e.reason);
+});
+
 app.use(createPinia());
 app.use(router);
 app.use(Vant);
