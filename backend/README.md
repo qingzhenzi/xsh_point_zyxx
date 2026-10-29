@@ -72,13 +72,20 @@ $env:SEED_SUPERADMIN_PASSWORD="<强密码>"; npm run db:seed
 ALIYUN_ASR_ACCESS_KEY_ID=
 ALIYUN_ASR_ACCESS_KEY_SECRET=
 ALIYUN_ASR_APP_KEY=
+ALIYUN_ASR_MODEL_LABEL=默认语音项目
+# 可选：多个模型项目，页面下拉切换
+# ALIYUN_ASR_PROFILES=[{"id":"paraformer","label":"Paraformer 实时","appKey":"xxx"},{"id":"funasr","label":"Fun-ASR 实时","appKey":"yyy"}]
+ALIYUN_ASR_PROFILES=
 ALIYUN_ASR_REGION=cn-shanghai
 # 可选
 ALIYUN_ASR_WS_URL=
 ```
 
 AccessKey Secret 只在后端使用；`GET /api/asr/token` 校验登录后返回短期 Token + AppKey。
+`GET /api/asr/profiles` 返回可选的模型项目（不含 AppKey）。
 未配置时接口返回 503，前端会给出明确提示，不会静默失败。
+
+> NLS 的模型由阿里云智能语音项目决定，WebSocket 协议不能按请求切换模型；多模型通过 `ALIYUN_ASR_PROFILES` 映射多个 AppKey 实现。
 
 ### 常见报错
 

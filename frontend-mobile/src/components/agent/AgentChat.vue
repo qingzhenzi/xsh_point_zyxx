@@ -46,6 +46,7 @@ const speechRecording = ref(false);
 const speechError = ref(false);
 const speechHint = ref("");
 const speechProviderId = ref<SpeechProviderId>("browser");
+const speechProfile = ref("");
 let speech: SpeechProvider | null = null;
 let speechBase = "";
 
@@ -122,7 +123,8 @@ const stageText = computed(() => {
 onMounted(async () => {
   const speechSettings = loadModelSettings();
   speechProviderId.value = speechSettings.speechProvider;
-  speech = createSpeechProvider(speechProviderId.value);
+  speechProfile.value = speechSettings.aliyunProfile;
+  speech = createSpeechProvider(speechProviderId.value, { profile: speechProfile.value });
   speechSupported.value = speech.available();
   document.body.classList.add("agent-open");
   window.visualViewport?.addEventListener("resize", onViewportChange);
@@ -198,7 +200,7 @@ function toggleSpeech() {
     return;
   }
 
-  const provider = speech ?? createSpeechProvider(speechProviderId.value);
+  const provider = speech ?? createSpeechProvider(speechProviderId.value, { profile: speechProfile.value });
   speech = provider;
   speechBase = input.value;
   speechHint.value = speechProviderId.value === "aliyun" ? "正在连接阿里云语音…" : "";

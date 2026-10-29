@@ -53,6 +53,11 @@ function newId(): string {
  */
 export class AliyunSpeechProvider implements SpeechProvider {
   readonly id = "aliyun" as const;
+  private readonly profile: string;
+
+  constructor(profile?: string) {
+    this.profile = String(profile ?? "").trim();
+  }
 
   private static readonly SAMPLE_RATE = 16000;
   private static readonly FRAME_SAMPLES = 2048;
@@ -104,6 +109,7 @@ export class AliyunSpeechProvider implements SpeechProvider {
       const token = await request<NlsTokenResponse>({
         method: "GET",
         url: "/asr/token",
+        ...(this.profile ? { params: { profile: this.profile } } : {}),
         signal: this.tokenAbort.signal,
       });
       if (this.cancelRequested) {

@@ -33,6 +33,10 @@ const showKey = ref(false);
 const downloadPercent = ref<number | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const asrResult = ref<{ ok: boolean; message: string } | null>(null);
+const asrProfiles = ref<{ id: string; label: string }[]>([]);
+const asrDefaultId = ref("");
+const asrProfilesError = ref("");
+const showAsrProfiles = ref(false);
 const deviceAgent = new BuiltinAgent();
 const speechSupported = browserSpeechSupported();
 const aliyunSpeechSupported = createSpeechProvider("aliyun").available();
@@ -56,6 +60,15 @@ const effectiveHint = computed(() => {
   return deviceReady ? "端侧 AI" : externalConfigured.value ? "外部接口" : "本地规则";
 });
 
+const selectedProfileLabel = computed(() => {
+  const id = form.aliyunProfile || asrDefaultId.value;
+  return asrProfiles.value.find((p) => p.id === id)?.label || "默认语音项目";
+});
+
+const asrProfileActions = computed(() =>
+  asrProfiles.value.map((p) => ({ name: p.label, id: p.id }))
+);
+
 const deviceStatus = computed(() => {
   const b = builtin.value;
   if (checking.value) return "检测中…";
@@ -77,6 +90,7 @@ const deviceDetail = computed(() => {
 });
 
 onMounted(async () => {
+  void loadAsrProfiles();
   try {
     builtin.value = await detectBuiltinCapabilities();
   } catch {
@@ -89,6 +103,32 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   deviceAgent.destroy();
 });
+
+async function loadAsrProfiles() {
+  try {
+    const d = await request<{
+      profiles: { id: string; label: string }[];
+      defaultId: string;
+      configured: boolean;
+    }>({ method: "GET", url: "/asr/profiles" });
+    asrProfiles.value = d.profiles ?? [];
+    asrDefaultId.value = d.defaultId || asrProfiles.value[0]?.id || "";
+    if (!form.aliyunProfile || !asrProfiles.value.some((p) => p.id === form.aliyunProfile)) {
+      form.aliyunProfile = asrDefaultId.value;
+    }
+    asrProfilesError.value = d.configured ? "" : "后端未配置阿里云语音，请先设置 ALIYUN_ASR_*";
+  } catch (e) {
+    asrProfiles.value = [];
+    asrDefaultId.value = "";
+    asrProfilesError.value = e instanceof Error ? e.message : "读取语音模型项目失败";
+  }
+}
+
+function onPickAsrProfile(action: { id?: string }) {
+  if (action.id) form.aliyunProfile = action.id;
+  showAsrProfiles.value = false;
+  asrResult.value = null;
+}
 
 async function enableDevice() {
   if (downloadPercent.value != null) return;
@@ -135,14 +175,21 @@ async function testAliyun() {
   testingAsr.value = true;
   asrResult.value = null;
   try {
-    const d = await request<{ appKey: string; expireTime: number; wsUrl: string }>({
+    const d = await request<{
+      appKey: string;
+      expireTime: number;
+      wsUrl: string;
+      profileLabel: string;
+      profileId: string;
+    }>({
       method: "GET",
       url: "/asr/token",
+      ...(form.aliyunProfile ? { params: { profile: form.aliyunProfile } } : {}),
     });
     const expire = d.expireTime ? new Date(d.expireTime * 1000).toLocaleString() : "未知";
     asrResult.value = {
       ok: true,
-      message: `阿里云配置可用：AppKey ${d.appKey.slice(0, 4)}…，Token 有效期至 ${expire}`,
+      message: `阿里云配置可用：${d.profileLabel || d.profileId || "默认项目"} · AppKey ${d.appKey.slice(0, 4)}… · Token 有效期至 ${expire}`,
     };
     showToast({ type: "success", message: "阿里云语音配置可用" });
   } catch (e) {
@@ -173,6 +220,7 @@ async function save() {
       mode: form.mode,
       external: { ...form.external },
       speechProvider: form.speechProvider,
+      aliyunProfile: form.aliyunProfile,
     });
     showToast({ type: "success", message: "设置已保存，下次对话生效" });
   } catch {
@@ -194,7 +242,12 @@ async function clearExternal() {
     return;
   }
   Object.assign(form, clearExternalConfig(form));
-  saveModelSettings({ mode: form.mode, external: { ...form.external }, speechProvider: form.speechProvider });
+  saveModelSettings({
+    mode: form.mode,
+    external: { ...form.external },
+    speechProvider: form.speechProvider,
+    aliyunProfile: form.aliyunProfile,
+  });
   testResult.value = null;
   showToast("已清除外部接口配置");
 }
@@ -277,6 +330,19 @@ function onModeChange(mode: AgentModelMode) {
         </van-cell-group>
       </van-radio-group>
       <div v-if="form.speechProvider === 'aliyun'" class="asr-box">
+        <van-cell
+          title="模型项目"
+          :value="selectedProfileLabel"
+          is-link
+          :border="false"
+          class="asr-profile-cell"
+          @click="showAsrProfiles = true"
+        />
+        <p v-if="asrProfilesError" class="asr-error">{{ asrProfilesError }}</p>
+        <p v-else class="asr-note">
+          模型由阿里云智能语音项目决定。常见项目：Paraformer 实时、Fun-ASR 实时、SenseVoice
+          等。后端用 <span class="mono">ALIYUN_ASR_PROFILES</span> 配置多个项目后，这里即可切换。
+        </p>
         <p class="warn-text asr-warn">
           <van-icon name="warning-o" />
           使用阿里云时，麦克风音频会实时上传阿里云进行识别；识别文字只填入输入框，不自动发送。AccessKey 只在后端使用。
@@ -386,6 +452,15 @@ function onModeChange(mode: AgentModelMode) {
         <van-cell title="清除外部接口配置" is-link @click="clearExternal" />
       </van-cell-group>
     </div>
+
+    <van-action-sheet
+      v-model:show="showAsrProfiles"
+      :actions="asrProfileActions"
+      cancel-text="取消"
+      round
+      close-on-click-action
+      @select="onPickAsrProfile"
+    />
 
     <div class="save-bar">
       <van-button block round type="primary" :loading="saving" @click="save">保存设置</van-button>
@@ -501,6 +576,20 @@ function onModeChange(mode: AgentModelMode) {
 }
 .asr-warn {
   margin: 0 0 8px;
+}
+.asr-profile-cell {
+  margin: 0 -12px;
+  border-bottom: 1px solid #f2f3f5;
+}
+.asr-note,
+.asr-error {
+  margin: 8px 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #969799;
+}
+.asr-error {
+  color: #ee0a24;
 }
 .asr-box :deep(.van-button) {
   margin-top: 8px;

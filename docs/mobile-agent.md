@@ -138,12 +138,25 @@ npm run build         # public/ocr 会原样复制到 dist/ocr
 ALIYUN_ASR_ACCESS_KEY_ID=
 ALIYUN_ASR_ACCESS_KEY_SECRET=
 ALIYUN_ASR_APP_KEY=
+ALIYUN_ASR_MODEL_LABEL=默认语音项目
+# 可选：多个模型项目（不同 AppKey），页面显示为可选项
+# ALIYUN_ASR_PROFILES=[{"id":"paraformer","label":"Paraformer 实时","appKey":"xxx"},{"id":"funasr","label":"Fun-ASR 实时","appKey":"yyy"}]
+ALIYUN_ASR_PROFILES=
 ALIYUN_ASR_REGION=cn-shanghai
 # 可选，自定义网关
 ALIYUN_ASR_WS_URL=
 ```
 
 Token 接口带登录校验；Token 在服务端缓存到过期前 5 分钟，前端不会拿到 AccessKey Secret。签名实现用阿里云文档固定参数做过离线单测。
+
+### 模型选择（主流模型）
+
+NLS WebSocket 协议**不能通过请求参数切换模型**，模型是在阿里云智能语音项目里配置的，一个 AppKey 对应一个项目/模型。因此页面设置的是「模型项目」：
+
+- 只配 `ALIYUN_ASR_APP_KEY`：页面显示一个默认项目，名称取 `ALIYUN_ASR_MODEL_LABEL`；
+- 配 `ALIYUN_ASR_PROFILES`：可把 Paraformer 实时、Fun-ASR 实时等不同模型项目映射成多个 AppKey，页面下拉切换；
+- `GET /api/asr/profiles` 返回项目列表（不含 AppKey），`/api/asr/token?profile=...` 按所选项目取 Token/AppKey；
+- 具体可选模型取决于阿里云控制台已开通的智能语音项目，不在前端硬编码模型名。
 
 ## 6. 安全与人工确认
 
@@ -207,7 +220,7 @@ cd ../backend
 npx tsx --test src/lib/aliyun-nls.test.ts   # 阿里云 POP 签名向量
 ```
 
-当前结果：前端单测 41/41、后端阿里云签名向量 3/3、E2E 29/29、外部模型 E2E 7/7 通过。E2E 覆盖：默认页无 AI UI、`/ai` 激活、确认前不写、确认后写、批量二次确认、刷新后状态保留、查询、图片 OCR、`/assistant` 兼容重定向、模型设置页。
+当前结果：前端单测 41/41、后端阿里云签名/项目测试 4/4、E2E 29/29、外部模型 E2E 7/7 通过。E2E 覆盖：默认页无 AI UI、`/ai` 激活、确认前不写、确认后写、批量二次确认、刷新后状态保留、查询、图片 OCR、`/assistant` 兼容重定向、模型设置页。
 
 ## 9. 已知限制
 

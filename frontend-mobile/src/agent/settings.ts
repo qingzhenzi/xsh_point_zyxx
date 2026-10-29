@@ -34,6 +34,8 @@ export interface AgentModelSettings {
   external: ExternalModelConfig;
   /** 语音识别 Provider：浏览器原生或阿里云（后端需配置） */
   speechProvider: SpeechProviderId;
+  /** 阿里云模型项目 id（对应后端 ALIYUN_ASR_PROFILES 的 id；空 = 默认项目） */
+  aliyunProfile: string;
 }
 
 const STORAGE_KEY = "m:agent:model";
@@ -48,6 +50,7 @@ const DEFAULT_SETTINGS: AgentModelSettings = {
     temperature: 0.2,
   },
   speechProvider: "browser",
+  aliyunProfile: "",
 };
 
 export function defaultModelSettings(): AgentModelSettings {
@@ -68,6 +71,7 @@ export function loadModelSettings(): AgentModelSettings {
     return {
       mode,
       speechProvider: parsed.speechProvider === "aliyun" ? "aliyun" : "browser",
+      aliyunProfile: String(parsed.aliyunProfile ?? ""),
       external: {
         enabled: !!ext.enabled,
         baseUrl: String(ext.baseUrl ?? "").trim(),
@@ -87,6 +91,7 @@ export function saveModelSettings(settings: AgentModelSettings): void {
   const normalized: AgentModelSettings = {
     mode: settings.mode,
     speechProvider: settings.speechProvider === "aliyun" ? "aliyun" : "browser",
+    aliyunProfile: String(settings.aliyunProfile ?? "").trim(),
     external: {
       ...settings.external,
       baseUrl: normalizeBaseUrl(settings.external.baseUrl),
