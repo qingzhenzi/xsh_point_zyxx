@@ -111,26 +111,39 @@ npm run build         # public/ocr 会原样复制到 dist/ocr
 不执行也能用：助手会提示「本机 OCR 未部署」，文本与端侧模型能力不受影响。资源路径由
 `frontend-mobile/src/agent/ocr.ts` 统一处理（支持部署在 `/m/` 子路径）。
 
-## 5. 语音输入（浏览器原生，阿里云预留）
+## 5. 语音输入（浏览器原生 / 阿里云 ASR）
 
-输入框左侧有麦克风按钮（仅浏览器支持时显示）：
+输入框左侧有麦克风按钮（设置页选择的 Provider 可用时显示）。语音只负责把文字填进输入框，不会自动发送或执行操作。
 
-- 使用浏览器 **Web Speech API**（`SpeechRecognition` / `webkitSpeechRecognition`），语言 `zh-CN`；
-- 点击开始、再次点击结束；识别中的临时文字实时填入输入框，确定后保留；
-- **只填输入框，不自动发送**；你核对/编辑后自己点发送，后续仍走确认卡；
-- 会保留输入框里原有文字，语音追加在后面；
-- 麦克风权限拒绝、没有声音、网络异常都有明确提示；
-- Chrome/Edge 的 Web Speech API 通常由浏览器厂商云端识别，**音频可能离开设备**，不是纯本机；Safari 走 Apple；Firefox 不支持；
-- 设置页「语音输入」会显示当前浏览器是否可用，并明确提示这一点。
+### 浏览器原生
 
-### 阿里云 ASR（预留）
+- 使用 **Web Speech API**（`SpeechRecognition` / `webkitSpeechRecognition`），语言 `zh-CN`；
+- 点击开始、再次点击结束；临时文字实时填入，确定后保留；
+- 会保留输入框原有文字，语音追加在后面；
+- Chrome/Edge 通常由浏览器厂商云端识别，**音频可能离开设备**；Safari 走 Apple；Firefox 不支持。
 
-已抽象 `SpeechProvider`，`aliyun.ts` 预留但暂不可用，避免误以为音频已发往阿里云。真正接入需要：
+### 阿里云实时 ASR
 
-1. 后端新增登录态 token 接口，用 `ALIYUN_ACCESS_KEY_ID/SECRET` + `APPKEY` 换短期 token；
-2. 前端 `getUserMedia` → AudioWorklet → 16kHz 单声道 PCM → WebSocket 实时流；
-3. 设置页增加 Provider 切换和“音频上传云端”隐私提示；
-4. AccessKey 只放后端环境变量，前端只拿短期 token。
+设置页可切换「浏览器原生 / 阿里云 ASR」。选择阿里云后：
+
+- 前端向后端 `GET /api/asr/token` 取短期 Token + AppKey；AccessKey Secret 只在后端；
+- `getUserMedia` → AudioWorklet → 16kHz 单声道 PCM → 阿里云 NLS WebSocket；
+- 实时中间结果填入输入框，`SentenceEnd` 最终结果保留；点击麦克风结束会发送 `StopTranscription`；
+- 音频只在识别期间上传阿里云，不落盘、不进对话历史；设置页会明确提示；
+- 后端未配置 `ALIYUN_ASR_*` 时，设置页「测试阿里云配置」和麦克风都会给出明确错误，不会静默失败。
+
+后端环境变量：
+
+```env
+ALIYUN_ASR_ACCESS_KEY_ID=
+ALIYUN_ASR_ACCESS_KEY_SECRET=
+ALIYUN_ASR_APP_KEY=
+ALIYUN_ASR_REGION=cn-shanghai
+# 可选，自定义网关
+ALIYUN_ASR_WS_URL=
+```
+
+Token 接口带登录校验；Token 在服务端缓存到过期前 5 分钟，前端不会拿到 AccessKey Secret。签名实现用阿里云文档固定参数做过离线单测。
 
 ## 6. 安全与人工确认
 
@@ -166,7 +179,7 @@ frontend-mobile/src/
 │   ├── external.ts      OpenAI 兼容外部接口（可选）
 │   ├── settings.ts      模型模式/外部配置
 │   ├── prompt.ts        共用 system prompt / JSON Schema / 解析
-│   ├── speech/          浏览器语音转文字（阿里云 Provider 预留）
+│   ├── speech/          浏览器语音 / 阿里云 NLS / 文本合并
 │   ├── ocr.ts           TextDetector / tesseract 懒加载
 │   ├── context.ts       本机上下文（只读权限内数据）
 │   ├── executor.ts      确认后执行
@@ -189,9 +202,12 @@ npm run build
 node scripts/e2e-agent.mjs
 OCR_IMAGE=/tmp/agent-ocr-test.png node scripts/e2e-agent.mjs
 node scripts/e2e-external-model.mjs   # 启动本地 mock 外部接口，验证设置页 + 外部模式 + 确认卡
+
+cd ../backend
+npx tsx --test src/lib/aliyun-nls.test.ts   # 阿里云 POP 签名向量
 ```
 
-当前结果：单元测试 40/40、E2E 29/29、外部模型 E2E 7/7 通过。E2E 覆盖：默认页无 AI UI、`/ai` 激活、确认前不写、确认后写、批量二次确认、刷新后状态保留、查询、图片 OCR、`/assistant` 兼容重定向、模型设置页。
+当前结果：前端单测 41/41、后端阿里云签名向量 3/3、E2E 29/29、外部模型 E2E 7/7 通过。E2E 覆盖：默认页无 AI UI、`/ai` 激活、确认前不写、确认后写、批量二次确认、刷新后状态保留、查询、图片 OCR、`/assistant` 兼容重定向、模型设置页。
 
 ## 9. 已知限制
 
@@ -202,7 +218,7 @@ node scripts/e2e-external-model.mjs   # 启动本地 mock 外部接口，验证�
 - 助手只处理当前组织；切换组织后上下文会重新加载；
 - 外部接口依赖 CORS 与网络；API Key 存在本机，公共设备请用完后清除；
 - 外部接口质量取决于所配模型，仍然只生成草案，写操作必须人工确认；
-- 浏览器语音识别不是纯本机（Chrome/Edge 可能走厂商云端），且中文效果/支持度取决于浏览器；阿里云 ASR 目前仅预留接口。
+- 浏览器语音识别不是纯本机（Chrome/Edge 可能走厂商云端）；阿里云 ASR 是云端识别，需要后端配置且会产生费用；中文效果/支持度取决于所选 Provider。
 
 ## 10. 顺带修复的移动端交互问题
 

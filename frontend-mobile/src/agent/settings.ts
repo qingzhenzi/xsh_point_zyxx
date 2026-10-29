@@ -12,6 +12,8 @@
  * - 所有请求只发往用户显式配置的 Base URL。
  */
 
+import type { SpeechProviderId } from "./speech/types";
+
 export type AgentModelMode = "auto" | "device" | "external" | "rules";
 
 export interface ExternalModelConfig {
@@ -30,6 +32,8 @@ export interface ExternalModelConfig {
 export interface AgentModelSettings {
   mode: AgentModelMode;
   external: ExternalModelConfig;
+  /** 语音识别 Provider：浏览器原生或阿里云（后端需配置） */
+  speechProvider: SpeechProviderId;
 }
 
 const STORAGE_KEY = "m:agent:model";
@@ -43,6 +47,7 @@ const DEFAULT_SETTINGS: AgentModelSettings = {
     supportsVision: false,
     temperature: 0.2,
   },
+  speechProvider: "browser",
 };
 
 export function defaultModelSettings(): AgentModelSettings {
@@ -62,6 +67,7 @@ export function loadModelSettings(): AgentModelSettings {
     const ext = (parsed.external ?? {}) as Partial<ExternalModelConfig>;
     return {
       mode,
+      speechProvider: parsed.speechProvider === "aliyun" ? "aliyun" : "browser",
       external: {
         enabled: !!ext.enabled,
         baseUrl: String(ext.baseUrl ?? "").trim(),
@@ -80,6 +86,7 @@ export function saveModelSettings(settings: AgentModelSettings): void {
   if (typeof localStorage === "undefined") return;
   const normalized: AgentModelSettings = {
     mode: settings.mode,
+    speechProvider: settings.speechProvider === "aliyun" ? "aliyun" : "browser",
     external: {
       ...settings.external,
       baseUrl: normalizeBaseUrl(settings.external.baseUrl),

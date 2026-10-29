@@ -17,7 +17,8 @@ import {
   type AgentModelSettings,
 } from "@app/agent/settings";
 import { testExternalConnection } from "@app/agent/external";
-import { browserSpeechSupported } from "@app/agent/speech";
+import { browserSpeechSupported, createSpeechProvider } from "@app/agent/speech";
+import { request } from "@/api/http";
 
 const onBack = useSafeBack("/profile");
 const auth = useAuthStore();
@@ -27,11 +28,14 @@ const builtin = ref<BuiltinCapabilities | null>(null);
 const checking = ref(true);
 const saving = ref(false);
 const testing = ref(false);
+const testingAsr = ref(false);
 const showKey = ref(false);
 const downloadPercent = ref<number | null>(null);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
+const asrResult = ref<{ ok: boolean; message: string } | null>(null);
 const deviceAgent = new BuiltinAgent();
 const speechSupported = browserSpeechSupported();
+const aliyunSpeechSupported = createSpeechProvider("aliyun").available();
 
 const MODES: { value: AgentModelMode; title: string; desc: string }[] = [
   { value: "auto", title: "自动（推荐）", desc: "优先端侧 AI，没有则用外部接口，最后回落本地规则" },
@@ -127,6 +131,28 @@ async function testExternal() {
   }
 }
 
+async function testAliyun() {
+  testingAsr.value = true;
+  asrResult.value = null;
+  try {
+    const d = await request<{ appKey: string; expireTime: number; wsUrl: string }>({
+      method: "GET",
+      url: "/asr/token",
+    });
+    const expire = d.expireTime ? new Date(d.expireTime * 1000).toLocaleString() : "未知";
+    asrResult.value = {
+      ok: true,
+      message: `阿里云配置可用：AppKey ${d.appKey.slice(0, 4)}…，Token 有效期至 ${expire}`,
+    };
+    showToast({ type: "success", message: "阿里云语音配置可用" });
+  } catch (e) {
+    asrResult.value = { ok: false, message: e instanceof Error ? e.message : "阿里云配置检测失败" };
+    showToast(asrResult.value.message);
+  } finally {
+    testingAsr.value = false;
+  }
+}
+
 async function save() {
   const usesExternal = form.mode === "external" || (form.mode === "auto" && form.external.enabled);
   if (form.mode === "external" && !form.external.enabled) {
@@ -146,6 +172,7 @@ async function save() {
     saveModelSettings({
       mode: form.mode,
       external: { ...form.external },
+      speechProvider: form.speechProvider,
     });
     showToast({ type: "success", message: "设置已保存，下次对话生效" });
   } catch {
@@ -167,7 +194,7 @@ async function clearExternal() {
     return;
   }
   Object.assign(form, clearExternalConfig(form));
-  saveModelSettings({ mode: form.mode, external: { ...form.external } });
+  saveModelSettings({ mode: form.mode, external: { ...form.external }, speechProvider: form.speechProvider });
   testResult.value = null;
   showToast("已清除外部接口配置");
 }
@@ -229,18 +256,37 @@ function onModeChange(mode: AgentModelMode) {
 
       <!-- 语音输入 -->
       <div class="sec-title">语音输入</div>
-      <van-cell-group inset>
-        <van-cell
-          title="浏览器语音识别"
-          :value="speechSupported ? '可用' : '当前浏览器不支持'"
-          label="输入框旁麦克风只把识别文字填入，不自动发送；Chrome/Edge 可能由浏览器厂商云端识别。"
-        />
-        <van-cell
-          title="阿里云 ASR"
-          value="预留"
-          label="需要后端短期 token + AccessKey/AppKey；当前未启用，避免误把音频发往云端。"
-        />
-      </van-cell-group>
+      <van-radio-group v-model="form.speechProvider">
+        <van-cell-group inset>
+          <van-cell
+            title="浏览器原生"
+            :label="speechSupported ? '零配置；Chrome/Edge 可能由浏览器厂商云端识别' : '当前浏览器不支持'"
+            clickable
+            @click="form.speechProvider = 'browser'"
+          >
+            <template #right-icon><van-radio name="browser" checked-color="#1989fa" /></template>
+          </van-cell>
+          <van-cell
+            title="阿里云 ASR"
+            :label="aliyunSpeechSupported ? '实时中文识别；音频会上传阿里云，需要后端配置 ALIYUN_ASR_*' : '当前浏览器不支持麦克风/AudioWorklet'"
+            clickable
+            @click="form.speechProvider = 'aliyun'"
+          >
+            <template #right-icon><van-radio name="aliyun" checked-color="#1989fa" /></template>
+          </van-cell>
+        </van-cell-group>
+      </van-radio-group>
+      <div v-if="form.speechProvider === 'aliyun'" class="asr-box">
+        <p class="warn-text asr-warn">
+          <van-icon name="warning-o" />
+          使用阿里云时，麦克风音频会实时上传阿里云进行识别；识别文字只填入输入框，不自动发送。AccessKey 只在后端使用。
+        </p>
+        <div v-if="asrResult" class="test-result" :class="{ bad: !asrResult.ok }">
+          <van-icon :name="asrResult.ok ? 'passed' : 'warning-o'" />
+          {{ asrResult.message }}
+        </div>
+        <van-button block round size="small" :loading="testingAsr" @click="testAliyun">测试阿里云配置</van-button>
+      </div>
       <p class="hint">
         语音转换结果会先进入输入框，你核对/编辑后自行发送；写操作仍要经过确认卡。
       </p>
@@ -445,6 +491,19 @@ function onModeChange(mode: AgentModelMode) {
   color: #e37318;
   font-size: 11px;
   line-height: 1.55;
+}
+.asr-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid #f0e2cf;
+}
+.asr-warn {
+  margin: 0 0 8px;
+}
+.asr-box :deep(.van-button) {
+  margin-top: 8px;
 }
 .save-bar {
   position: fixed;

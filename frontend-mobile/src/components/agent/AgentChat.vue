@@ -17,7 +17,8 @@ import type {
   AgentPlan,
 } from "@app/agent/types";
 import { formatSignedPoint, shortId } from "@app/agent/normalize";
-import { browserSpeechSupported, composeSpeechText, createSpeechProvider, type SpeechProvider } from "@app/agent/speech";
+import { composeSpeechText, createSpeechProvider, type SpeechProvider, type SpeechProviderId } from "@app/agent/speech";
+import { loadModelSettings } from "@app/agent/settings";
 
 const onBack = useSafeBack("/home");
 
@@ -44,6 +45,7 @@ const speechSupported = ref(false);
 const speechRecording = ref(false);
 const speechError = ref(false);
 const speechHint = ref("");
+const speechProviderId = ref<SpeechProviderId>("browser");
 let speech: SpeechProvider | null = null;
 let speechBase = "";
 
@@ -118,8 +120,10 @@ const stageText = computed(() => {
 
 /* ---------- 历史 ---------- */
 onMounted(async () => {
-  speechSupported.value = browserSpeechSupported();
-  if (speechSupported.value) speech = createSpeechProvider("browser");
+  const speechSettings = loadModelSettings();
+  speechProviderId.value = speechSettings.speechProvider;
+  speech = createSpeechProvider(speechProviderId.value);
+  speechSupported.value = speech.available();
   document.body.classList.add("agent-open");
   window.visualViewport?.addEventListener("resize", onViewportChange);
   window.addEventListener("resize", onViewportChange);
@@ -185,7 +189,7 @@ watch(
 /* ---------- 语音输入 ---------- */
 function toggleSpeech() {
   if (!speechSupported.value) {
-    showToast("当前浏览器不支持语音输入，请使用 Chrome/Edge/Safari");
+    showToast("当前设备不支持所选语音识别，请检查麦克风权限或改用浏览器语音");
     return;
   }
   if (speechRecording.value) {
@@ -194,16 +198,19 @@ function toggleSpeech() {
     return;
   }
 
-  const provider = speech ?? createSpeechProvider("browser");
+  const provider = speech ?? createSpeechProvider(speechProviderId.value);
   speech = provider;
   speechBase = input.value;
-  speechHint.value = "";
+  speechHint.value = speechProviderId.value === "aliyun" ? "正在连接阿里云语音…" : "";
   speechError.value = false;
   try {
     provider.start({
       onStart: () => {
         speechRecording.value = true;
-        speechHint.value = "正在听… 说完再点一次麦克风；浏览器语音可能联网";
+        speechHint.value =
+          speechProviderId.value === "aliyun"
+            ? "阿里云识别中… 说完再点一次麦克风；音频会上传阿里云"
+            : "正在听… 说完再点一次麦克风；浏览器语音可能联网";
       },
       onUpdate: ({ finalText, interimText }) => {
         input.value = composeSpeechText(speechBase, finalText, interimText);
@@ -761,7 +768,13 @@ function engineLabel(m: AgentMessage) {
         </button>
       </div>
       <div class="composer-foot">
-        <span>{{ speechSupported ? "语音仅填入输入框" : "仅本机处理" }}</span>
+        <span>{{
+          speechProviderId === "aliyun"
+            ? "语音由阿里云识别"
+            : speechSupported
+              ? "语音仅填入输入框"
+              : "仅本机处理"
+        }}</span>
         <span>AI 生成草案 · 你确认后执行</span>
       </div>
       <input ref="cameraInput" type="file" accept="image/*" capture="environment" hidden @change="onFilesPicked" />

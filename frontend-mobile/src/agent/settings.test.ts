@@ -11,6 +11,10 @@ import {
 
 const base = { ...defaultModelSettings().external };
 
+test("默认语音 Provider 为浏览器原生", () => {
+  assert.equal(defaultModelSettings().speechProvider, "browser");
+});
+
 test("normalizeBaseUrl 去末尾斜杠", () => {
   assert.equal(normalizeBaseUrl(" https://api.example.com/v1/// "), "https://api.example.com/v1");
 });

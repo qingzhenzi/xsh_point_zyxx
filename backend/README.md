@@ -64,6 +64,22 @@ $env:SEED_SUPERADMIN_PASSWORD="<强密码>"; npm run db:seed
 
 > ⚠️ `admin123` 等引导密码仅限本地开发。生产环境必须通过环境变量设置强密码，并在首次登录后修改。
 
+### 语音识别（可选）
+
+移动端 `/ai` 的语音输入支持浏览器原生或阿里云实时 ASR。阿里云模式需要：
+
+```env
+ALIYUN_ASR_ACCESS_KEY_ID=
+ALIYUN_ASR_ACCESS_KEY_SECRET=
+ALIYUN_ASR_APP_KEY=
+ALIYUN_ASR_REGION=cn-shanghai
+# 可选
+ALIYUN_ASR_WS_URL=
+```
+
+AccessKey Secret 只在后端使用；`GET /api/asr/token` 校验登录后返回短期 Token + AppKey。
+未配置时接口返回 503，前端会给出明确提示，不会静默失败。
+
 ### 常见报错
 
 **P2021: The table `main.config` does not exist**（或任意表不存在）
@@ -117,6 +133,14 @@ DATABASE_URL="postgresql://user:password@host:5432/dbname?schema=public"
 | POST | `/api/user/manage` | 创建用户 | admin+ |
 | PATCH | `/api/user/manage/:id` | 更新用户 | admin+ |
 | DELETE | `/api/user/manage/:id` | 删除用户 | admin+ |
+
+### 语音
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | `/api/asr/token` | 阿里云 NLS 临时 Token + AppKey（服务端签名，AccessKey 不下发） | 登录 |
+
+> 需要 `ALIYUN_ASR_ACCESS_KEY_ID` / `ALIYUN_ASR_ACCESS_KEY_SECRET` / `ALIYUN_ASR_APP_KEY`；未配置返回 503。
+> Token 在服务端缓存到过期前 5 分钟；前端拿到 Token 后直连 `nls-gateway` WebSocket，音频不经过本项目后端。
 
 ### 公告
 | 方法 | 路径 | 说明 | 权限 |

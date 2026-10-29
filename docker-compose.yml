@@ -32,6 +32,12 @@ services:
       # SMTP_PASS: pass
       # SMTP_FROM: no-reply@example.com
       # APP_URL: http://localhost
+      # 阿里云实时语音识别（可选）；AccessKey Secret 只放后端
+      ALIYUN_ASR_ACCESS_KEY_ID: ${ALIYUN_ASR_ACCESS_KEY_ID:-}
+      ALIYUN_ASR_ACCESS_KEY_SECRET: ${ALIYUN_ASR_ACCESS_KEY_SECRET:-}
+      ALIYUN_ASR_APP_KEY: ${ALIYUN_ASR_APP_KEY:-}
+      ALIYUN_ASR_REGION: ${ALIYUN_ASR_REGION:-cn-shanghai}
+      ALIYUN_ASR_WS_URL: ${ALIYUN_ASR_WS_URL:-}
       UPLOAD_DIR: /app/uploads
     depends_on:
       postgres:
