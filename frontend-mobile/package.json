@@ -7,9 +7,12 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "tsx --test src/agent/normalize.test.ts src/agent/heuristic.test.ts src/agent/modelPlan.test.ts src/agent/settings.test.ts src/agent/speech/transcript.test.ts",
+    "test": "tsx --test src/agent/normalize.test.ts src/agent/modelPlan.test.ts src/agent/compound.test.ts src/agent/routes.test.ts src/agent/settings.test.ts src/agent/meta.test.ts src/agent/toolRegistry.test.ts src/agent/tools.test.ts src/agent/speech/transcript.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
-    "ocr:setup": "node scripts/fetch-ocr-assets.mjs"
+    "ocr:setup": "node scripts/fetch-ocr-assets.mjs",
+    "bench:ai": "tsx scripts/ai-bench.ts",
+    "bench:tools": "tsx scripts/ai-tool-bench.ts",
+    "e2e:agent:local": "node scripts/e2e-agent-local.mjs"
   },
   "dependencies": {
     "altcha": "^3.2.2",

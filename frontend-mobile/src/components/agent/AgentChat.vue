@@ -6,11 +6,15 @@ import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { usePopupBack, useSafeBack } from "@app/composables/navigation";
 import AgentPlanCard from "@app/components/agent/AgentPlanCard.vue";
+import AgentPlanEditor from "@app/components/agent/AgentPlanEditor.vue";
 import { LocalAgentService } from "@app/agent/service";
 import { clearMessages, loadMessages, revokeImageUrls, saveMessage } from "@app/agent/history";
 import type {
   AgentCapabilities,
   AgentDraft,
+  AgentMember,
+  AgentTemplate,
+  AgentSlot,
   AgentHistoryTurn,
   AgentImage,
   AgentMessage,
@@ -36,7 +40,6 @@ const stage = ref("");
 const ocrPercent = ref(0);
 const capabilities = ref<AgentCapabilities | null>(null);
 const capsLoading = ref(true);
-const downloadPercent = ref<number | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 const textareaEl = ref<HTMLTextAreaElement | null>(null);
 const cameraInput = ref<HTMLInputElement | null>(null);
@@ -52,6 +55,46 @@ let speechBase = "";
 
 let disposed = false;
 
+/* ---------- 方案二次编辑 ---------- */
+const editing = ref(false);
+const editMsg = ref<AgentMessage | null>(null);
+const editOptions = ref<{ members: AgentMember[]; templates: AgentTemplate[]; slots: AgentSlot[] }>({
+  members: [],
+  templates: [],
+  slots: [],
+});
+
+/** 打开编辑器前先取真实上下文（成员/模板/时段），选择器都用真实数据，不猜 */
+async function openEditor(msg: AgentMessage) {
+  if (!msg.plan || msg.planStatus === "running" || msg.planStatus === "done") return;
+  try {
+    const c = await service.ensureContext();
+    editOptions.value = {
+      members: [...c.members].sort((a, b) => (b.balance ?? 0) - (a.balance ?? 0)),
+      templates: c.templates,
+      slots: c.slots,
+    };
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "读取上下文失败");
+    return;
+  }
+  editMsg.value = msg;
+  editing.value = true;
+}
+
+/** 保存编辑：只更新草案（保持待确认），仍然要用户点确认才会写库 */
+function saveEdited(plan: AgentPlan) {
+  const msg = editMsg.value;
+  if (!msg) return;
+  msg.plan = plan;
+  msg.planStatus = msg.planStatus === "running" ? msg.planStatus : "pending";
+  persist(msg);
+  editing.value = false;
+  editMsg.value = null;
+  showToast({ type: "success", message: "方案已更新，确认后才会执行" });
+  void scrollBottom();
+}
+
 function persist(msg: AgentMessage) {
   void saveMessage(msg, auth.user?.id ?? "anon");
 }
@@ -61,34 +104,26 @@ const canSend = computed(() => !sending.value && !speechRecording.value && (!!in
 const modelLabel = computed(() => {
   if (capsLoading.value) return "检测模型能力…";
   const c = capabilities.value;
-  if (!c) return "本地规则模式";
-  if (c.effective === "external") return `外部 · ${c.external.model || "已配置"}`;
-  if (c.mode === "rules") return "本地规则模式";
-  if (c.text === "available") return "端侧 AI 就绪";
-  if (c.text === "downloadable") return "端侧 AI 可启用";
-  if (c.text === "downloading") return "端侧 AI 下载中";
-  return "本地规则模式";
+  if (!c) return "未配置大模型";
+  if (c.effective === "server") return "服务端大模型";
+  if (c.external.configured) return `自定义 · ${c.external.model || "已配置"}`;
+  return "未配置大模型";
 });
 const modelDetail = computed(() => {
   const c = capabilities.value;
   if (!c) return "";
   const parts: string[] = [];
-  if (c.effective === "external") {
-    parts.push(`外部接口：${c.external.model || "已配置"}`);
+  if (c.effective === "server") {
+    parts.push("由后端 AI_API_KEY 提供");
+    parts.push("前端不保存 Key");
+  } else if (c.external.configured) {
+    parts.push(`模型：${c.external.model || "已配置"}`);
     parts.push(c.external.supportsVision ? "支持图片" : "图片走本机 OCR");
     parts.push("文字将发送到该接口");
-    return parts.join(" · ");
-  }
-  if (c.mode === "external") {
-    parts.push(c.external.configured ? "外部接口已配置但暂不可用" : "外部接口未配置");
-  } else if (c.mode === "rules") {
-    parts.push("已选择仅本地规则");
-  } else if (c.promptApi) {
-    parts.push(c.text === "available" ? "Gemini Nano 本机推理" : "浏览器支持端侧 AI，可下载模型");
   } else {
-    parts.push(c.reason ?? "浏览器不支持端侧 AI");
+    parts.push("请到设置里选择服务端大模型或填写 API Key");
   }
-  parts.push(c.image === "available" ? "支持图片理解" : c.ocr ? "图片走本机 OCR" : "图片理解不可用");
+  parts.push(c.ocr ? "图片可走本机 OCR" : "图片 OCR 未部署");
   return parts.join(" · ");
 });
 const suggestions = computed(() => {
@@ -101,7 +136,10 @@ const suggestions = computed(() => {
 const pendingCount = computed(
   () =>
     messages.value.filter(
-      (m) => m.plan && m.planStatus === "pending" && (m.plan.kind === "point.adjust" || m.plan.kind === "schedule.submit")
+      (m) =>
+        m.plan &&
+        m.planStatus === "pending" &&
+        (m.plan.kind === "point.adjust" || m.plan.kind === "schedule.submit" || m.plan.kind === "schedule.batchSubmit")
     ).length
 );
 const stageText = computed(() => {
@@ -109,11 +147,13 @@ const stageText = computed(() => {
     case "context":
       return "正在读取本机数据…";
     case "thinking":
-      return "端侧模型思考中…";
+      return "大模型思考中…";
     case "ocr":
       return ocrPercent.value > 0 ? `正在本机识别图片 ${ocrPercent.value}%` : "正在本机识别图片…";
+    case "tool":
+      return "正在调用数据接口…";
     case "fallback":
-      return "正在用本地规则解析…";
+      return "正在重试…";
     default:
       return "正在处理…";
   }
@@ -394,39 +434,52 @@ async function send(raw?: string) {
 }
 
 function pushAssistant(draft: AgentDraft) {
-  const msg: AgentMessage = {
-    id: shortId("msg"),
-    role: "assistant",
-    text: draft.reply,
-    at: Date.now(),
-    engine: draft.engine,
-    visionSource: draft.visionSource,
-    plan: draft.plan,
-    planStatus: draft.plan ? "pending" : undefined,
-    warning: draft.warning,
-    error: false,
-  };
-  messages.value.push(msg);
-  persist(msg);
+  // 一条消息里识别出多个动作时，分开成多张卡片；每张单独确认，互不覆盖
+  const queue: AgentDraft[] = [draft, ...(draft.followups ?? [])];
+  for (const item of queue) {
+    const msg: AgentMessage = {
+      id: shortId("msg"),
+      role: "assistant",
+      text: item.reply,
+      at: Date.now(),
+      engine: item.engine,
+      visionSource: item.visionSource,
+      plan: item.plan,
+      planStatus: item.plan ? "pending" : undefined,
+      warning: item.warning,
+      error: false,
+      ...(item.usage && { usage: item.usage }),
+    };
+    messages.value.push(msg);
+    persist(msg);
+  }
 }
 
 function buildHistory(): AgentHistoryTurn[] {
   return messages.value
-    .slice(-9)
+    .slice(-10)
     .filter((m) => !!m.text)
-    .map((m) => ({ role: m.role, text: m.text.slice(0, 300) }));
+    .map((m) => ({
+      role: m.role,
+      text: m.text.slice(0, 300),
+      ...(m.plan && { plan: m.plan }),
+    }));
 }
 
 /* ---------- 方案操作 ---------- */
 async function confirmPlan(msg: AgentMessage) {
   if (!msg.plan || msg.planStatus === "running") return;
 
-  // 批量积分：卡片已经列出明细，再弹一次“具体确认”，明确人数/合计/不可撤销
-  if (msg.plan.kind === "point.adjust" && msg.plan.entries.length > 1) {
+  // 批量操作：卡片已经列出明细，再弹一次“具体确认”，明确数量/合计/不可撤销
+  const batchPoint = msg.plan.kind === "point.adjust" && msg.plan.entries.length > 1;
+  const batchSchedule = msg.plan.kind === "schedule.batchSubmit" && msg.plan.items.length > 1;
+  if (batchPoint || batchSchedule) {
     try {
       await showConfirmDialog({
         title: "确认批量操作",
-        message: batchConfirmText(msg.plan),
+        message: batchPoint
+          ? batchConfirmText(msg.plan as Extract<AgentPlan, { kind: "point.adjust" }>)
+          : batchScheduleConfirmText(msg.plan as Extract<AgentPlan, { kind: "schedule.batchSubmit" }>),
         confirmButtonText: "确认执行",
         cancelButtonText: "再检查一下",
         messageAlign: "left",
@@ -479,6 +532,19 @@ function batchConfirmText(plan: Extract<AgentPlan, { kind: "point.adjust" }>): s
   ].join("\n");
 }
 
+function batchScheduleConfirmText(plan: Extract<AgentPlan, { kind: "schedule.batchSubmit" }>): string {
+  const lines = plan.items.slice(0, 8).map(
+    (x) => `「${x.scheduleTitle}」${x.targetType === "done" ? "完成" : "失败"}${x.slot ? `（${x.slot.name}）` : ""}`
+  );
+  if (plan.items.length > 8) lines.push(`……等 ${plan.items.length} 个日程`);
+  return [
+    `将提交 ${plan.items.length} 个日程：`,
+    ...lines,
+    "",
+    "确认后立即提交，等待审核。",
+  ].join("\n");
+}
+
 function cancelPlan(msg: AgentMessage) {
   msg.planStatus = "cancelled";
   persist(msg);
@@ -523,26 +589,6 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 /* ---------- 模型 ---------- */
-async function enableModel() {
-  if (downloadPercent.value != null) return;
-  downloadPercent.value = 0;
-  try {
-    const ok = await service.enableBuiltin((p) => {
-      downloadPercent.value = p.percent;
-    });
-    if (ok) {
-      showToast({ type: "success", message: "端侧模型已启用" });
-      capabilities.value = await service.capabilities(true);
-    } else {
-      showToast("模型启用失败，继续使用本地规则");
-    }
-  } catch {
-    showToast("模型启用失败，继续使用本地规则");
-  } finally {
-    downloadPercent.value = null;
-  }
-}
-
 /* ---------- 设置 ---------- */
 function goSettings() {
   router.push("/model-settings");
@@ -584,6 +630,17 @@ function vibrate(pattern: number | number[]) {
   }
 }
 
+/** 用量文案：输入/输出 + 缓存命中（DeepSeek 上下文缓存，多轮对话会重复命中前缀） */
+function usageText(u?: AgentMessage["usage"]): string {
+  if (!u || (u.promptTokens == null && u.completionTokens == null)) return "";
+  const parts: string[] = [];
+  if (u.promptTokens != null) parts.push(`输入 ${u.promptTokens}`);
+  if (u.completionTokens != null) parts.push(`输出 ${u.completionTokens}`);
+  if (u.cacheHitTokens) parts.push(`缓存命中 ${u.cacheHitTokens}`);
+  if (u.rounds && u.rounds > 1) parts.push(`${u.rounds} 轮工具`);
+  return parts.length ? `用量：${parts.join(" / ")} tokens` : "";
+}
+
 function fmtTime(at: number) {
   const d = new Date(at);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -593,9 +650,8 @@ function engineLabel(m: AgentMessage) {
   if (m.visionSource === "builtin-ai") return "端侧 AI 图片";
   if (m.visionSource === "external-api") return "外部 AI 图片";
   if (m.visionSource === "local-ocr") return "本机 OCR";
-  if (m.engine === "builtin-ai") return "端侧 AI";
-  if (m.engine === "external-api") return "外部 AI";
-  return "本地规则";
+  if (m.engine === "external-api") return "大模型";
+  return "大模型";
 }
 </script>
 
@@ -609,10 +665,11 @@ function engineLabel(m: AgentMessage) {
       <div class="head-main">
         <div class="head-title">本机助手</div>
         <div class="head-status">
-          <span class="dot-live" :class="{ off: capabilities?.effective !== 'device' && capabilities?.effective !== 'external' }" />
+          <span class="dot-live" :class="{ off: capabilities?.effective !== 'server' && capabilities?.effective !== 'external' }" />
           {{ modelLabel }}
-          <span v-if="capabilities?.effective !== 'external'" class="privacy-tag">不上传</span>
-          <span v-else class="privacy-tag ext">外部接口</span>
+          <span v-if="capabilities?.effective === 'server'" class="privacy-tag">Key 在后端</span>
+          <span v-else-if="capabilities?.effective === 'external'" class="privacy-tag ext">自定义接口</span>
+          <span v-else class="privacy-tag">未配置</span>
         </div>
       </div>
       <button type="button" class="icon-btn" aria-label="AI 模型设置" @click="goSettings">
@@ -635,19 +692,12 @@ function engineLabel(m: AgentMessage) {
         <!-- 本机能力卡 -->
         <section class="cap-card">
           <div class="cap-head">
-            <span><van-icon name="shield-o" /> 本机运行 · 对话与图片不上传</span>
+            <span><van-icon name="shield-o" /> 大模型理解 · 写操作需确认</span>
             <span class="cap-actions">
-              <button v-if="capabilities?.text === 'downloadable' && downloadPercent == null" type="button" class="cap-btn" @click="enableModel">
-                启用端侧 AI
-              </button>
               <button type="button" class="cap-btn ghost" @click="goSettings">设置</button>
             </span>
           </div>
-          <div v-if="downloadPercent != null" class="cap-progress">
-            <div class="cap-bar"><span :style="{ width: `${downloadPercent}%` }" /></div>
-            <span>正在下载本机模型 {{ downloadPercent }}%（仅一次）</span>
-          </div>
-          <p class="cap-detail">{{ modelDetail || "正在检测本机能力…" }}</p>
+          <p class="cap-detail">{{ modelDetail || "正在检测大模型配置…" }}</p>
         </section>
 
         <div class="suggestions">
@@ -656,7 +706,7 @@ function engineLabel(m: AgentMessage) {
 
         <div class="privacy-note">
           <van-icon name="info-o" />
-          端侧模型与 OCR 都在浏览器内运行；选择外部接口后文字会发往你配置的地址。所有写操作都会先弹出确认卡片。
+          所有文字理解都交给大模型；图片在模型不支持视觉时走本机 OCR。文字会发送到模型服务（服务端代理或你配置的地址），所有写操作都会先弹出确认卡片。
         </div>
       </div>
 
@@ -684,7 +734,7 @@ function engineLabel(m: AgentMessage) {
               <p v-if="m.text" class="msg-text">{{ m.text }}</p>
               <p v-if="m.warning && !m.plan" class="msg-warning"><van-icon name="warning-o" /> {{ m.warning }}</p>
               <p v-if="m.engine === 'external-api'" class="msg-external">
-                由外部接口生成 · 内容已发送到你配置的地址
+                由大模型生成 · 内容已发送到模型服务
               </p>
 
               <AgentPlanCard
@@ -694,6 +744,7 @@ function engineLabel(m: AgentMessage) {
                 :result-text="m.resultText"
                 :warning="m.warning"
                 @confirm="confirmPlan(m)"
+                @edit="openEditor(m)"
                 @cancel="cancelPlan(m)"
                 @open="openPlan(m)"
                 @option="(v) => pickOption(m, v)"
@@ -701,6 +752,7 @@ function engineLabel(m: AgentMessage) {
 
               <div class="msg-meta">
                 <span>{{ engineLabel(m) }}</span>
+                <span v-if="usageText(m.usage)" class="meta-usage">{{ usageText(m.usage) }}</span>
                 <span v-if="m.warning && !m.plan" class="meta-warn">已降级</span>
                 <span>{{ fmtTime(m.at) }}</span>
               </div>
@@ -790,6 +842,17 @@ function engineLabel(m: AgentMessage) {
       round
       close-on-click-action
       @select="onAttachSelect"
+    />
+
+    <!-- 方案二次编辑（改完仍是待确认，确认后才写库） -->
+    <AgentPlanEditor
+      v-if="editMsg?.plan"
+      v-model:show="editing"
+      :plan="editMsg.plan"
+      :members="editOptions.members"
+      :templates="editOptions.templates"
+      :slots="editOptions.slots"
+      @save="saveEdited"
     />
   </div>
 </template>
@@ -1070,6 +1133,9 @@ function engineLabel(m: AgentMessage) {
 }
 .msg.user .msg-text {
   color: #fff;
+}
+.meta-usage {
+  color: #b0b3b8;
 }
 .msg-meta {
   display: flex;

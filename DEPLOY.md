@@ -75,6 +75,21 @@ docker compose up -d                       # 全部（两个前端同跑，80 + 
 | 反代目标 | `BACKEND_UPSTREAM` | **运行时**（.env） | nginx `/api/` 转发到哪；默认 `http://backend:3000`（compose 内部服务名）。改完 `docker compose up -d frontend` 即生效，无需重新构建 |
 | API 基地址 | `VITE_API_BASE` | **构建时**（build-arg/.env） | 烙进前端 JS 的 axios baseURL；默认 `/api`（同源相对，走本容器反代，零跨域）。指向绝对地址（如 `https://api.xxx.cn`）即前端直连独立后端域名，**需后端开启 CORS**（当前未配置 CORS 中间件）|
 
+### 服务端大模型（移动端 AI 助手）
+
+移动端默认不保存 API Key，所有文字理解走后端 `POST /api/ai/plan`。部署机 `.env` 增加：
+
+```env
+AI_BASE_URL=https://api.deepseek.com/v1
+AI_MODEL=deepseek-chat
+AI_API_KEY=sk-...
+# 可选
+AI_TIMEOUT_MS=90000
+AI_RATE_LIMIT_PER_MIN=20
+```
+
+改完执行 `docker compose up -d backend`。Key 只在后端容器环境变量里，不会打进前端 bundle，也不下发浏览器。未配置 `AI_API_KEY` 时接口返回 503，前端会明确提示。
+
 ### APISIX 统一入口（单域名方案，如 edu.sgrkvp.top）
 
 **当前采用：仅移动端暴露公网**（桌面端不部署、不暴露，需要时再上线）。用 APISIX 做边缘网关：

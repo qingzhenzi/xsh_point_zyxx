@@ -1,9 +1,9 @@
 /**
  * AI 模型设置（本机 localStorage）。
  *
- * 默认纯本机：Chrome/Edge 端侧模型 → 本地规则 → 本机 OCR。
- * 可选外部 OpenAI 兼容接口（DeepSeek / Ollama / vLLM 等），
- * 但外部模式会把用户文字/图片发送到配置的地址，设置页会明确提示。
+ * 助手已经完全改为「大模型唯一引擎」：不再使用本地正则规则猜测意图。
+ * 默认预填 DeepSeek（OpenAI 兼容），用户只需填写 API Key；
+ * 也支持 Ollama / vLLM 等自建接口。
  *
  * 安全约定：
  * - 只允许 https，或 http://localhost / 127.0.0.1（本机 Ollama）；
@@ -14,7 +14,7 @@
 
 import type { SpeechProviderId } from "./speech/types";
 
-export type AgentModelMode = "auto" | "device" | "external" | "rules";
+export type AgentModelMode = "server" | "external" | "auto" | "device" | "rules";
 
 export interface ExternalModelConfig {
   enabled: boolean;
@@ -40,14 +40,14 @@ export interface AgentModelSettings {
 
 const STORAGE_KEY = "m:agent:model";
 const DEFAULT_SETTINGS: AgentModelSettings = {
-  mode: "auto",
+  mode: "server",
   external: {
-    enabled: false,
-    baseUrl: "",
+    enabled: true,
+    baseUrl: "https://api.deepseek.com/v1",
     apiKey: "",
-    model: "",
+    model: "deepseek-chat",
     supportsVision: false,
-    temperature: 0.2,
+    temperature: 0.1,
   },
   speechProvider: "browser",
   aliyunProfile: "",
@@ -64,21 +64,20 @@ export function loadModelSettings(): AgentModelSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultModelSettings();
     const parsed = JSON.parse(raw) as Partial<AgentModelSettings>;
-    const mode = ["auto", "device", "external", "rules"].includes(String(parsed.mode))
-      ? (parsed.mode as AgentModelMode)
-      : "auto";
+    const defaults = defaultModelSettings();
     const ext = (parsed.external ?? {}) as Partial<ExternalModelConfig>;
     return {
-      mode,
+      // 旧版本可能保存 auto/device/rules/external；默认迁移到服务端大模型
+      mode: parsed.mode === "external" ? "external" : "server",
       speechProvider: parsed.speechProvider === "aliyun" ? "aliyun" : "browser",
       aliyunProfile: String(parsed.aliyunProfile ?? ""),
       external: {
-        enabled: !!ext.enabled,
-        baseUrl: String(ext.baseUrl ?? "").trim(),
+        enabled: true,
+        baseUrl: String(ext.baseUrl ?? "").trim() || defaults.external.baseUrl,
         apiKey: String(ext.apiKey ?? ""),
-        model: String(ext.model ?? "").trim(),
+        model: String(ext.model ?? "").trim() || defaults.external.model,
         supportsVision: !!ext.supportsVision,
-        temperature: clampTemperature(Number(ext.temperature ?? 0.2)),
+        temperature: clampTemperature(Number(ext.temperature ?? defaults.external.temperature)),
       },
     };
   } catch {
@@ -89,11 +88,12 @@ export function loadModelSettings(): AgentModelSettings {
 export function saveModelSettings(settings: AgentModelSettings): void {
   if (typeof localStorage === "undefined") return;
   const normalized: AgentModelSettings = {
-    mode: settings.mode,
+    mode: settings.mode === "external" ? "external" : "server",
     speechProvider: settings.speechProvider === "aliyun" ? "aliyun" : "browser",
     aliyunProfile: String(settings.aliyunProfile ?? "").trim(),
     external: {
       ...settings.external,
+      enabled: true,
       baseUrl: normalizeBaseUrl(settings.external.baseUrl),
       apiKey: settings.external.apiKey.trim(),
       model: settings.external.model.trim(),
@@ -108,9 +108,14 @@ export function clearExternalConfig(settings: AgentModelSettings): AgentModelSet
     ...settings,
     external: {
       ...defaultModelSettings().external,
-      enabled: false,
+      enabled: true,
     },
   };
+}
+
+/** 服务端代理模式：Key 在后端，前端不需要配置 */
+export function isServerMode(settings: AgentModelSettings): boolean {
+  return settings.mode === "server";
 }
 
 function clampTemperature(n: number): number {
@@ -131,8 +136,23 @@ export function chatEndpoint(baseUrl: string): string {
   return `${base}/chat/completions`;
 }
 
+/** 本机 Ollama 等允许空 Key；远程接口必须填 Key */
+export function isLocalEndpoint(baseUrl: string): boolean {
+  try {
+    const u = new URL(normalizeBaseUrl(baseUrl));
+    return u.protocol === "http:" && ["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function isExternalConfigured(config: ExternalModelConfig): boolean {
-  return !!config.enabled && !!normalizeBaseUrl(config.baseUrl) && !!config.model.trim();
+  return (
+    !!config.enabled &&
+    !!normalizeBaseUrl(config.baseUrl) &&
+    !!config.model.trim() &&
+    (!!config.apiKey.trim() || isLocalEndpoint(config.baseUrl))
+  );
 }
 
 export function validateExternalConfig(config: ExternalModelConfig): string[] {
@@ -141,6 +161,7 @@ export function validateExternalConfig(config: ExternalModelConfig): string[] {
   if (!base) errors.push("请填写 Base URL");
   else if (!isAllowedUrl(base)) errors.push("Base URL 必须是 https://，或本机 http://localhost / 127.0.0.1");
   if (!config.model.trim()) errors.push("请填写模型名");
+  if (!config.apiKey.trim() && !isLocalEndpoint(base)) errors.push("请填写 API Key");
   if (!Number.isFinite(Number(config.temperature)) || Number(config.temperature) < 0 || Number(config.temperature) > 1.5) {
     errors.push("温度需在 0 ~ 1.5 之间");
   }

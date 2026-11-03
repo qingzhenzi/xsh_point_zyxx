@@ -1,13 +1,12 @@
 import type { useAuthStore } from "@/stores/auth";
 import type { useOrgCtx } from "@app/stores/orgctx";
-import { BuiltinAgent, detectBuiltinCapabilities, type BuiltinCapabilities, type DownloadProgress } from "./builtin";
 import { checkOcrAssets, disposeOcr, recognizeImage, type OcrProgress } from "./ocr";
-import { loadAgentContext, searchMissingMembers } from "./context";
-import { parseHeuristic } from "./heuristic";
+import { loadAgentContext } from "./context";
 import { planFromModel, expandSelfAliases } from "./modelPlan";
 import { executePlan } from "./executor";
 import { generateExternal, ExternalApiError } from "./external";
-import { isExternalConfigured, loadModelSettings, type AgentModelSettings } from "./settings";
+import { generateWithTools } from "./toolLoop";
+import { isExternalConfigured, isServerMode, loadModelSettings, type AgentModelSettings } from "./settings";
 import type {
   AgentCapabilities,
   AgentContext,
@@ -25,21 +24,22 @@ export interface AnalyzeInput {
   images?: File[];
   history?: AgentHistoryTurn[];
   onOcrProgress?: (p: OcrProgress) => void;
-  onStage?: (stage: "context" | "thinking" | "ocr" | "fallback") => void;
+  onStage?: (stage: "context" | "thinking" | "ocr" | "tool" | "fallback") => void;
 }
 
 const CONTEXT_TTL_MS = 30_000;
 
 /**
- * 助手服务：编排「端侧模型 / 外部 OpenAI 兼容接口 / 本地规则 / 本机 OCR」。
+ * 助手服务：所有文字/图片理解都交给大模型（OpenAI 兼容接口）。
  *
- * 信任边界保持不变：任何引擎都只产出 AgentDraft/AgentPlan，
- * 写操作必须由 UI 展示确认卡、用户点「确认执行」后才进入 executor。
+ * 设计约束：
+ * - 不再使用本地正则规则猜测用户意图；模型返回结构化 AgentPlan。
+ * - 模型只产出草案；写操作必须由用户确认后才进入 executor。
+ * - 模型不可用/未配置时明确报错，不静默降级到规则。
  */
 export class LocalAgentService {
   private ctx: OrgCtx;
   private auth: AuthStore;
-  private builtin = new BuiltinAgent();
   private context: AgentContext | null = null;
   private contextAt = 0;
   private contextBuilding: Promise<AgentContext> | null = null;
@@ -51,7 +51,6 @@ export class LocalAgentService {
     this.auth = auth;
   }
 
-  /** 设置页保存后调用：清掉能力缓存，下一次对话使用新配置 */
   reloadSettings() {
     this.settings = loadModelSettings();
     this.caps = null;
@@ -60,16 +59,26 @@ export class LocalAgentService {
   async capabilities(force = false): Promise<AgentCapabilities> {
     if (this.caps && !force) return this.caps;
     this.settings = loadModelSettings();
-    const [builtin, ocr] = await Promise.all([detectBuiltinCapabilities(), detectOcr()]);
-    this.caps = toCapabilities(builtin, ocr, this.settings);
+    const ocr = await detectOcr();
+    const serverMode = isServerMode(this.settings);
+    this.caps = {
+      promptApi: false,
+      text: "unavailable",
+      image: "unavailable",
+      ocr,
+      engine: "external-api",
+      reason: serverMode ? "使用服务端大模型" : "使用外部大模型",
+      mode: this.settings.mode,
+      effective: serverMode ? "server" : "external",
+      external: {
+        enabled: this.settings.external.enabled,
+        configured: isExternalConfigured(this.settings.external),
+        model: this.settings.external.model,
+        baseUrl: this.settings.external.baseUrl,
+        supportsVision: this.settings.external.supportsVision,
+      },
+    };
     return this.caps;
-  }
-
-  /** 用户点“启用本机 AI”时调用（触发模型下载） */
-  async enableBuiltin(onProgress?: (p: DownloadProgress) => void): Promise<boolean> {
-    const ok = await this.builtin.enable(onProgress);
-    if (ok) this.caps = await this.capabilities(true);
-    return ok;
   }
 
   async ensureContext(force = false): Promise<AgentContext> {
@@ -90,7 +99,6 @@ export class LocalAgentService {
     }
   }
 
-  /** 执行前刷新一次日程/余额，避免模型基于旧数据生成方案（失败沿用旧上下文） */
   async refreshContext(): Promise<AgentContext> {
     this.context = null;
     return this.ensureContext(true);
@@ -100,151 +108,124 @@ export class LocalAgentService {
     if (!this.ctx.orgId) throw new Error("请先在「我的」中选择一个组织");
     input.onStage?.("context");
     const context = await this.ensureContext();
-    const caps = await this.capabilities();
+    await this.capabilities();
     this.settings = loadModelSettings();
     const settings = this.settings;
+
     const text = String(input.text ?? "").trim();
     const images = input.images ?? [];
     const history = input.history ?? [];
+    const serverMode = isServerMode(settings);
 
-    const allowDevice = settings.mode === "auto" || settings.mode === "device";
-    const externalReady = isExternalConfigured(settings.external);
-    const allowExternal = externalReady && (settings.mode === "auto" || settings.mode === "external");
-    const warnings: string[] = [];
-
-    // 1) 图片：端侧视觉 → 外部视觉 → 本机 OCR
-    if (images.length) {
-      if (allowDevice && caps.image === "available") {
-        input.onStage?.("thinking");
-        try {
-          const { raw } = await this.builtin.generate(context, text, images, history);
-          const draft = planFromModel(expandSelfAliases(raw, context), context, text, "builtin-ai");
-          draft.visionSource = "builtin-ai";
-          if (draft.plan || draft.confidence >= 0.6) return draft;
-        } catch {
-          warnings.push("端侧视觉模型本次不可用。");
-        }
-      }
-
-      if (allowExternal && settings.external.supportsVision) {
-        input.onStage?.("thinking");
-        try {
-          const { raw } = await generateExternal(settings.external, context, text, images, history);
-          const draft = planFromModel(expandSelfAliases(raw, context), context, text, "external-api");
-          draft.visionSource = "external-api";
-          if (draft.plan || draft.confidence >= 0.6) return draft;
-        } catch (e) {
-          warnings.push(`外部视觉模型调用失败：${externalErrorText(e)}`);
-        }
-      }
-
-      input.onStage?.("ocr");
-      const ocrText = await this.runOcr(images, input.onOcrProgress);
-      if (ocrText) {
-        // 外部接口不支持图片时，可以把本机 OCR 文字交给外部文本模型
-        if (allowExternal) {
-          input.onStage?.("thinking");
-          try {
-            const { raw } = await generateExternal(
-              settings.external,
-              context,
-              text || "请分析这张图片识别出的文字，并给出可执行草案。",
-              [],
-              history,
-              ocrText
-            );
-            const draft = planFromModel(expandSelfAliases(raw, context), context, text, "external-api");
-            draft.visionSource = "local-ocr";
-            draft.warning = [
-              "图片走本机 OCR；文字已交给外部接口解析，请核对识别结果。",
-              ...warnings,
-              draft.warning,
-            ]
-              .filter(Boolean)
-              .join(" ");
-            if (draft.plan || draft.confidence >= 0.6) return draft;
-          } catch (e) {
-            warnings.push(`外部接口调用失败：${externalErrorText(e)}`);
-          }
-        }
-
-        const draft = parseHeuristic({ text, ocrText, hasImages: true }, context);
-        draft.visionSource = "local-ocr";
-        if (warnings.length || allowExternal) {
-          draft.warning = ["图片识别可能存在误差，请核对姓名和分值。", ...warnings, draft.warning]
-            .filter(Boolean)
-            .join(" ");
-        }
-        if (!draft.plan && draft.confidence < 0.4) {
-          draft.reply = `${draft.reply}\n\n图片中识别到的文字：\n${ocrText.slice(0, 600)}`;
-        }
-        return draft;
-      }
-
-      if (allowExternal) warnings.push("本机 OCR 没有识别出文字，外部接口无法理解这张图片。");
+    if (!serverMode && !isExternalConfigured(settings.external)) {
       return {
-        reply: allowExternal
-          ? "本机 OCR 没从图片里识别出文字；外部接口也未开启视觉能力。请补充一句文字说明，或换一张更清晰的图片。"
-          : "本机暂时无法理解图片：这台设备不支持端侧视觉模型，也没有部署本机 OCR 资源。你仍然可以用文字告诉我怎么做。",
-        engine: "local-rules",
+        reply: "还没有配置大模型。请打开右上角设置，选择「服务端大模型」，或填写自定义接口的 Base URL、API Key 和模型名。",
+        engine: "external-api",
+        confidence: 0.2,
+        warning: "未配置大模型；助手不会用本地规则猜测你的意图。",
+      };
+    }
+
+    if (images.length) return this.analyzeImages(input, context, settings, text, images, history);
+    if (!text) {
+      return {
+        reply: "请告诉我你要做什么，例如「给张三加 5 分，然后打开积分流水」。",
+        engine: "external-api",
+        confidence: 0.2,
+      };
+    }
+
+    input.onStage?.("thinking");
+    try {
+      const { raw, usage } = await generateWithTools({
+        mode: serverMode ? "server" : "external",
+        ...(serverMode ? {} : { config: settings.external }),
+        context,
+        text,
+        history,
+        deps: { orgId: context.orgId, ctx: context },
+        onToolStage: () => input.onStage?.("tool"),
+      });
+      const draft = planFromModel(expandSelfAliases(raw, context), context, text, "external-api");
+      if (usage) draft.usage = usage;
+      return draft;
+    } catch (e) {
+      return this.modelError(e);
+    }
+  }
+
+  private async analyzeImages(
+    input: AnalyzeInput,
+    context: AgentContext,
+    settings: AgentModelSettings,
+    text: string,
+    images: File[],
+    history: AgentHistoryTurn[]
+  ): Promise<AgentDraft> {
+    const warnings: string[] = [];
+    const serverMode = isServerMode(settings);
+
+    // 服务端代理当前是纯文本模型；自定义接口若支持视觉可直接读图
+    if (!serverMode && settings.external.supportsVision) {
+      input.onStage?.("thinking");
+      try {
+        const { raw } = await generateExternal(settings.external, context, text, images, history);
+        const draft = planFromModel(expandSelfAliases(raw, context), context, text, "external-api");
+        draft.visionSource = "external-api";
+        return draft;
+      } catch (e) {
+        warnings.push(`视觉模型调用失败：${externalErrorText(e)}`);
+      }
+    }
+
+    // 不支持视觉：本机 OCR → 大模型理解文字
+    input.onStage?.("ocr");
+    const ocrText = await this.runOcr(images, input.onOcrProgress);
+    if (!ocrText) {
+      return {
+        reply: "图片里没有识别出文字。请补充一句文字说明，或换一张更清晰的图片。",
+        engine: "external-api",
         confidence: 0.2,
         visionSource: "local-ocr",
         warning: warnings.join(" ") || undefined,
       };
     }
-
-    // 2) 纯文本：端侧（本机优先）→ 外部 → 本地规则
-    let fallbackReason = "";
-    if (allowDevice && caps.text === "available" && text) {
-      input.onStage?.("thinking");
-      try {
-        const { raw } = await this.builtin.generate(context, text, [], history);
-        const draft = planFromModel(expandSelfAliases(raw, context), context, text, "builtin-ai");
-        if (draft.plan || draft.confidence >= 0.6) return draft;
-        fallbackReason = "端侧模型没有理解这句话。";
-        input.onStage?.("fallback");
-      } catch {
-        fallbackReason = "端侧模型本次不可用。";
-        input.onStage?.("fallback");
-      }
+    input.onStage?.("thinking");
+    try {
+      const promptText = text || "请分析这张图片识别出的文字，并给出可执行草案。";
+      const { raw, usage } = await generateWithTools({
+        mode: serverMode ? "server" : "external",
+        ...(serverMode ? {} : { config: settings.external }),
+        context,
+        text: promptText,
+        history,
+        deps: { orgId: context.orgId, ctx: context },
+        extraText: ocrText,
+        onToolStage: () => input.onStage?.("tool"),
+      });
+      const draft = planFromModel(expandSelfAliases(raw, context), context, text, "external-api");
+      if (usage) draft.usage = usage;
+      draft.visionSource = "local-ocr";
+      draft.warning = ["图片走本机 OCR，请核对识别结果。", ...warnings, draft.warning].filter(Boolean).join(" ");
+      return draft;
+    } catch (e) {
+      return this.modelError(e);
     }
+  }
 
-    if (allowExternal) {
-      input.onStage?.("thinking");
-      try {
-        const { raw } = await generateExternal(settings.external, context, text, [], history);
-        const draft = planFromModel(expandSelfAliases(raw, context), context, text, "external-api");
-        if (draft.plan || draft.confidence >= 0.6) return draft;
-        fallbackReason = [fallbackReason, "外部模型没有理解这句话。"].filter(Boolean).join(" ");
-        input.onStage?.("fallback");
-      } catch (e) {
-        fallbackReason = [fallbackReason, `外部接口调用失败：${externalErrorText(e)}`].filter(Boolean).join(" ");
-        input.onStage?.("fallback");
-      }
-    } else if (settings.mode === "external" && !externalReady) {
-      fallbackReason = "外部接口未配置完整，已使用本地规则。";
-    }
-
-    const heuristic = parseHeuristic({ text, hasImages: false }, context);
-    heuristic.engine = "local-rules";
-    if (fallbackReason) heuristic.warning = [fallbackReason, heuristic.warning].filter(Boolean).join(" ");
-
-    // 成员目录不完整时，对“查某人积分/给某人发分”再做一次远程补查
-    if (!context.membersComplete && (heuristic.plan?.kind === "point.adjust" || heuristic.plan?.kind === "clarify")) {
-      const name = extractLikelyName(text, context);
-      if (name) {
-        const found = await searchMissingMembers(this.ctx, context, name);
-        if (found.length) return parseHeuristic({ text, hasImages: false }, context);
-      }
-    }
-    return heuristic;
+  private modelError(e: unknown): AgentDraft {
+    return {
+      reply: `大模型调用失败：${externalErrorText(e)}。请检查 API Key、网络和模型名后重试。`,
+      engine: "external-api",
+      confidence: 0.1,
+      warning: "未使用本地规则兜底；请修复模型配置。",
+    };
   }
 
   async execute(plan: AgentPlan): Promise<ExecuteResult> {
     const context = this.context ?? (await this.ensureContext());
     const result = await executePlan(plan, context);
     if (result.ok) {
-      // 余额/流水已变化：下次分析重新拉取
       this.context = null;
       this.contextAt = 0;
     }
@@ -261,7 +242,6 @@ export class LocalAgentService {
   }
 
   dispose() {
-    this.builtin.destroy();
     disposeOcr();
   }
 }
@@ -271,51 +251,7 @@ async function detectOcr(): Promise<boolean> {
   return checkOcrAssets();
 }
 
-function toCapabilities(builtin: BuiltinCapabilities, ocr: boolean, settings: AgentModelSettings): AgentCapabilities {
-  const externalReady = isExternalConfigured(settings.external);
-  const allowDevice = settings.mode === "auto" || settings.mode === "device";
-  const allowExternal = externalReady && (settings.mode === "auto" || settings.mode === "external");
-  const effective: AgentCapabilities["effective"] =
-    settings.mode === "rules"
-      ? "rules"
-      : allowDevice && builtin.text === "available"
-        ? "device"
-        : allowExternal
-          ? "external"
-          : "rules";
-  const engine = effective === "device" ? "builtin-ai" : effective === "external" ? "external-api" : "local-rules";
-  return {
-    promptApi: builtin.promptApi,
-    text: builtin.text,
-    image: builtin.image,
-    ocr,
-    engine,
-    reason: builtin.reason,
-    mode: settings.mode,
-    effective,
-    external: {
-      enabled: settings.external.enabled,
-      configured: externalReady,
-      model: settings.external.model,
-      baseUrl: settings.external.baseUrl,
-      supportsVision: settings.external.supportsVision,
-    },
-  };
-}
-
 function externalErrorText(e: unknown): string {
   if (e instanceof ExternalApiError) return e.message;
   return e instanceof Error ? e.message : String(e ?? "未知错误");
-}
-
-/** 从文本中猜一个待查询的姓名（只用于补查成员目录，不用于执行） */
-function extractLikelyName(text: string, ctx: AgentContext): string | null {
-  const cleaned = text
-    .replace(/给|为|帮|请|查询|查一下|查查|看看|我的|积分|余额|多少分|加分|扣分|减分|发放|扣除|分|一下|请问|告诉我/g, " ")
-    .replace(/[^\u4e00-\u9fa5A-Za-z·\s]/g, " ")
-    .trim();
-  const token = cleaned.split(/\s+/).find((x) => x.length >= 2 && x.length <= 8);
-  if (!token) return null;
-  if (ctx.members.some((m) => m.name.includes(token) || token.includes(m.name))) return token;
-  return token;
 }

@@ -1,0 +1,283 @@
+{
+  "orgId": "bench_org",
+  "orgName": "学生会",
+  "members": [
+    {
+      "id": "m01",
+      "name": "张三",
+      "balance": 28
+    },
+    {
+      "id": "m02",
+      "name": "李四",
+      "balance": 21
+    },
+    {
+      "id": "m03",
+      "name": "王五",
+      "balance": 15
+    },
+    {
+      "id": "m04",
+      "name": "赵六",
+      "balance": 12
+    },
+    {
+      "id": "m05",
+      "name": "钱七",
+      "balance": 9
+    },
+    {
+      "id": "m06",
+      "name": "孙八",
+      "balance": 8
+    },
+    {
+      "id": "m07",
+      "name": "周九",
+      "balance": 7
+    },
+    {
+      "id": "m08",
+      "name": "吴十",
+      "balance": 6
+    },
+    {
+      "id": "m09",
+      "name": "郑一",
+      "balance": 5
+    },
+    {
+      "id": "m10",
+      "name": "王二",
+      "balance": 4
+    },
+    {
+      "id": "m11",
+      "name": "冯三",
+      "balance": 3
+    },
+    {
+      "id": "m12",
+      "name": "陈四",
+      "balance": 2
+    },
+    {
+      "id": "m13",
+      "name": "褚五",
+      "balance": 1
+    },
+    {
+      "id": "m14",
+      "name": "卫六",
+      "balance": 0
+    },
+    {
+      "id": "m15",
+      "name": "蒋七",
+      "balance": 0
+    },
+    {
+      "id": "m16",
+      "name": "沈八",
+      "balance": 0
+    },
+    {
+      "id": "m17",
+      "name": "韩九",
+      "balance": 0
+    },
+    {
+      "id": "m18",
+      "name": "杨十",
+      "balance": 0
+    },
+    {
+      "id": "m19",
+      "name": "朱一",
+      "balance": 0
+    },
+    {
+      "id": "m20",
+      "name": "秦二",
+      "balance": 0
+    },
+    {
+      "id": "m21",
+      "name": "尤三",
+      "balance": 0
+    },
+    {
+      "id": "m22",
+      "name": "测试用户1",
+      "balance": 0
+    },
+    {
+      "id": "m23",
+      "name": "测试用户2",
+      "balance": 0
+    },
+    {
+      "id": "m24",
+      "name": "测试用户3",
+      "balance": 0
+    }
+  ],
+  "templates": [
+    {
+      "id": "t1",
+      "name": "日常加分",
+      "point": 1,
+      "minPoint": 1,
+      "maxPoint": 5
+    },
+    {
+      "id": "t2",
+      "name": "活动分",
+      "point": 5,
+      "minPoint": 1,
+      "maxPoint": 10
+    },
+    {
+      "id": "t3",
+      "name": "迟到扣分",
+      "point": -1,
+      "minPoint": null,
+      "maxPoint": null
+    },
+    {
+      "id": "t4",
+      "name": "全勤奖",
+      "point": 10,
+      "minPoint": null,
+      "maxPoint": null
+    },
+    {
+      "id": "t5",
+      "name": "值日加分",
+      "point": 1,
+      "minPoint": null,
+      "maxPoint": null
+    },
+    {
+      "id": "t6",
+      "name": "旷会扣分",
+      "point": -2,
+      "minPoint": null,
+      "maxPoint": null
+    }
+  ],
+  "slots": [
+    {
+      "id": "s1",
+      "name": "上午"
+    },
+    {
+      "id": "s2",
+      "name": "中午"
+    },
+    {
+      "id": "s3",
+      "name": "下午"
+    }
+  ],
+  "schedules": [
+    {
+      "id": "sch1",
+      "title": "打扫卫生",
+      "status": "pending",
+      "slots": [
+        {
+          "id": "ss1",
+          "timeSlot": {
+            "id": "s1",
+            "name": "上午"
+          },
+          "rewardIssuedAt": null,
+          "punishIssuedAt": null
+        },
+        {
+          "id": "ss2",
+          "timeSlot": {
+            "id": "s3",
+            "name": "下午"
+          },
+          "rewardIssuedAt": null,
+          "punishIssuedAt": null
+        }
+      ]
+    },
+    {
+      "id": "sch2",
+      "title": "迎新晚会布置",
+      "status": "pending",
+      "slots": [
+        {
+          "id": "ss3",
+          "timeSlot": {
+            "id": "s3",
+            "name": "下午"
+          },
+          "rewardIssuedAt": null,
+          "punishIssuedAt": null
+        }
+      ]
+    },
+    {
+      "id": "sch3",
+      "title": "周三值日",
+      "status": "pending",
+      "slots": [
+        {
+          "id": "ss4",
+          "timeSlot": {
+            "id": "s2",
+            "name": "中午"
+          },
+          "rewardIssuedAt": null,
+          "punishIssuedAt": null
+        }
+      ]
+    },
+    {
+      "id": "sch4",
+      "title": "早读考勤",
+      "status": "done",
+      "slots": []
+    },
+    {
+      "id": "sch5",
+      "title": "安全巡查",
+      "status": "pending",
+      "slots": []
+    }
+  ],
+  "groups": [
+    {
+      "id": "g1",
+      "name": "周一",
+      "members": [
+        {
+          "id": "m01",
+          "name": "张三",
+          "work": "卫生"
+        },
+        {
+          "id": "m02",
+          "name": "李四",
+          "work": "卫生"
+        },
+        {
+          "id": "m03",
+          "name": "王五",
+          "work": "卫生"
+        },
+        {
+          "id": "m04",
+          "name": "赵六",
+          "work": "卫生"
+        }
+      ]
+    }
+  ]
+}

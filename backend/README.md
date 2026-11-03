@@ -109,6 +109,39 @@ DATABASE_URL="postgresql://user:password@host:5432/dbname?schema=public"
 
 然后执行 `npx prisma db push && npm run db:seed`。生产使用 `docker compose` 内置的 PostgreSQL。
 
+### 本地脱敏测试库（推荐，别拿生产库做测试）
+
+```bash
+bash scripts/clone-prod-to-local.sh
+```
+
+脚本把生产数据克隆到本机一份**已脱敏**的 `xsh_point_local`：
+
+- 只在远端建临时 schema `clone_scratch`（复制结构 + 数据后脱敏），全程只碰这个副本；
+  生产表零改动，结束时自动 `DROP SCHEMA clone_scratch CASCADE`；
+- 脱敏（确定性哈希，多次克隆结果一致）：姓名 / 邮箱 / 手机号 / 密码 / IP / UA / 客户端标识 /
+  邮件主题正文附件 / 公告里的邮箱 / 组织口令；
+- 本地库先 `prisma db push --force-reset` 重建，再导入并**逐表校验行数与生产一致**，
+  另外还会比对字段签名（生产库若和代码里的 prisma schema 不一致，会提前中止，避免导入出半张表）；
+- 自动注入 `admin@example.com / admin123`，并把它挂到「成员最多的已克隆组织」：
+  - `org_user` 授予全部组织级权限键（走真实 RBAC，不用作弊的 `*`）；
+  - `org_member` 绑定账号，这样「我的积分 / 我的日程」也能测；
+  - 额外造两条待处理日程（`E2E 值日检查` / `E2E 巡查任务`），用于日程提交、执行前二次编辑这类端到端用例；
+- 依赖：本地 PostgreSQL（默认 `postgresql://app:app_password@127.0.0.1:5432/xsh_point_local`）
+  + SSH 可达生产机；
+- 可覆盖的环境变量：`LOCAL_DB_URL`、`SSH_HOST`、`SSH_PORT`、`PG_CONTAINER`、`REMOTE_DB`、
+  `REMOTE_USER`、`KEEP_DUMP=1`（保留中间 dump 便于排查）。
+
+用本地库起后端：
+
+```bash
+DATABASE_URL=postgresql://app:app_password@127.0.0.1:5432/xsh_point_local npm run dev
+```
+
+> ⚠ `backend/.env` 里的 `DATABASE_URL` 可能指向生产隧道。克隆脚本内部用**显式 `--schema` +
+> 硬编码本地连接串**（并 `env -u DATABASE_URL`）执行 `db push`，就是防止 Prisma 读取 `.env`
+> 后把 `--force-reset` 打到生产库。
+
 ## 认证与权限
 
 - **登录**：`POST /api/user/login`，邮箱 + 密码 + altcha payload（base64）。
@@ -122,7 +155,11 @@ DATABASE_URL="postgresql://user:password@host:5432/dbname?schema=public"
 - 前端 widget 通过 `GET /api/altcha/challenge` 获取挑战（后端 `createChallenge` + HMAC 签名）。
 - 提交时后端用 `verifySolution` 重算 PoW 解并验签。
 - 生产环境务必设置 `ALTCHA_HMAC_KEY`（与前端 altcha 配置一致）。
-- 开发环境不设置该 key 时，登录/重置接口会跳过校验（打印警告）。
+- 开发环境不设置该 key 时，登录/重置接口会跳过校验（打印警告）；
+  但登录表单的人机验证组件会请求 `GET /api/altcha/challenge`，此时该接口返回
+  **500 `ALTCHA_HMAC_KEY 未配置`**，表单登录因此点不动（API 调 `/api/user/login` 不受影响）。
+- 本地要用登录表单：在 `backend/.env.local`（已被 `.gitignore` 忽略）里加一行
+  `ALTCHA_HMAC_KEY=<openssl rand -hex 32>`，重启 dev server 即可。
 - 生成测试 payload：`node scripts/gen-altcha-payload.mjs`
 
 ## API 一览
@@ -148,6 +185,19 @@ DATABASE_URL="postgresql://user:password@host:5432/dbname?schema=public"
 
 > 需要 `ALIYUN_ASR_ACCESS_KEY_ID` / `ALIYUN_ASR_ACCESS_KEY_SECRET` / `ALIYUN_ASR_APP_KEY`；未配置返回 503。
 > Token 在服务端缓存到过期前 5 分钟；前端拿到 Token 后直连 `nls-gateway` WebSocket，音频不经过本项目后端。
+
+### AI 助手
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| POST | `/api/ai/plan` | 服务端大模型代理（提示词 → JSON 方案；登录 + 每用户限流） | 登录 |
+| POST | `/api/ai/chat` | 服务端工具循环代理（messages + tools，原样回传 `tool_calls`） | 登录 |
+
+> 需要 `AI_BASE_URL` / `AI_MODEL` / `AI_API_KEY`；未配置 Key 返回 503。
+> 后端固定 Base URL，不接受客户端传 URL，不记录 prompt 内容。
+> `/api/ai/chat` 的 zod 上限：工具 ≤ 40 个、工具 JSON ≤ 80 KB、消息 ≤ 60 条；
+> 工具本身由客户端执行（复用登录态与 RBAC），后端不执行任何业务写操作。
+> 接口把上游 `usage`（含 DeepSeek 的 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`）原样返回，
+> 由前端按轮累加展示；服务端不记录消息内容。
 
 ### 公告
 | 方法 | 路径 | 说明 | 权限 |

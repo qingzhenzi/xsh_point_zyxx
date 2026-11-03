@@ -14,11 +14,22 @@ const emit = defineEmits<{
   (e: "confirm"): void;
   (e: "cancel"): void;
   (e: "open"): void;
+  (e: "edit"): void;
   (e: "option", value: string): void;
 }>();
 
 const busy = computed(() => props.status === "running");
 const finished = computed(() => props.status === "done" || props.status === "failed" || props.status === "cancelled");
+/** 写方案在确认前允许二次编辑（改分值/备注/成员/模板/时段/完成失败）；只读或已执行的不可编辑 */
+const editable = computed(
+  () =>
+    !finished.value &&
+    !busy.value &&
+    (props.plan.kind === "point.adjust" ||
+      props.plan.kind === "attendance.clock" ||
+      props.plan.kind === "schedule.submit" ||
+      props.plan.kind === "schedule.batchSubmit")
+);
 
 const pointTotal = computed(() => {
   if (props.plan.kind !== "point.adjust") return 0;
@@ -29,8 +40,12 @@ const title = computed(() => {
   switch (props.plan.kind) {
     case "point.adjust":
       return "积分调整";
+    case "attendance.clock":
+      return props.plan.action === "in" ? "代打卡（上班）" : "代打卡（下班）";
     case "schedule.submit":
       return props.plan.targetType === "done" ? "提交完成申请" : "提交失败申请";
+    case "schedule.batchSubmit":
+      return "批量提交日程";
     case "navigate":
       return "打开页面";
     case "clarify":
@@ -61,7 +76,8 @@ const statusText = computed(() => {
     <div class="plan-head">
       <span class="plan-title">
         <van-icon v-if="plan.kind === 'point.adjust'" name="gold-coin-o" />
-        <van-icon v-else-if="plan.kind === 'schedule.submit'" name="calendar-o" />
+        <van-icon v-else-if="plan.kind === 'attendance.clock'" name="clock-o" />
+        <van-icon v-else-if="plan.kind === 'schedule.submit' || plan.kind === 'schedule.batchSubmit'" name="calendar-o" />
         <van-icon v-else-if="plan.kind === 'navigate'" name="arrow" />
         <van-icon v-else name="question-o" />
         {{ title }}
@@ -72,14 +88,32 @@ const statusText = computed(() => {
     <!-- 积分调整 -->
     <template v-if="plan.kind === 'point.adjust'">
       <div class="plan-rows">
-        <div v-for="e in plan.entries" :key="e.memberId" class="plan-row">
-          <span class="row-name">{{ e.memberName }}</span>
+        <div v-for="e in plan.entries" :key="e.memberId + (e.note ?? '')" class="plan-row">
+          <span class="row-name-wrap">
+            <span class="row-name">{{ e.memberName }}</span>
+            <span v-if="e.note" class="row-note">{{ e.note }}</span>
+          </span>
           <span class="row-point" :class="{ minus: e.point < 0 }">{{ formatSignedPoint(e.point) }} 分</span>
         </div>
       </div>
       <div class="plan-meta">
         <span>合计 <b :class="{ minus: pointTotal < 0 }">{{ formatSignedPoint(pointTotal) }}</b> 分</span>
         <span v-if="plan.template">模板：{{ plan.template.name }}</span>
+        <span v-if="plan.slot">时段：{{ plan.slot.name }}</span>
+        <span v-if="plan.note" class="plan-note">备注：{{ plan.note }}</span>
+      </div>
+    </template>
+
+    <!-- 代打卡（系统内置考勤） -->
+    <template v-else-if="plan.kind === 'attendance.clock'">
+      <div class="plan-rows">
+        <div v-for="e in plan.entries" :key="e.memberId" class="plan-row">
+          <span class="row-name">{{ e.memberName }}</span>
+          <span class="row-point">{{ plan.action === "in" ? "上班" : "下班" }}</span>
+        </div>
+      </div>
+      <div class="plan-meta">
+        <span>日期：{{ plan.date || "今天" }}</span>
         <span v-if="plan.slot">时段：{{ plan.slot.name }}</span>
         <span v-if="plan.note" class="plan-note">备注：{{ plan.note }}</span>
       </div>
@@ -93,6 +127,22 @@ const statusText = computed(() => {
         <span v-if="plan.slot">时段：{{ plan.slot.name }}</span>
         <span v-if="plan.point != null">申报分值：{{ plan.point }}</span>
         <span v-if="plan.note" class="plan-note">说明：{{ plan.note }}</span>
+      </div>
+    </template>
+
+    <!-- 批量提交日程 -->
+    <template v-else-if="plan.kind === 'schedule.batchSubmit'">
+      <div class="plan-rows">
+        <div v-for="item in plan.items" :key="item.scheduleId" class="plan-row">
+          <span class="row-name">{{ item.scheduleTitle }}</span>
+          <span class="row-point" :class="{ minus: item.targetType === 'failed' }">
+            {{ item.targetType === "done" ? "完成" : "失败" }}{{ item.slot ? ` · ${item.slot.name}` : "" }}
+          </span>
+        </div>
+      </div>
+      <div class="plan-meta">
+        <span>共 {{ plan.items.length }} 个日程</span>
+        <span v-if="plan.items.some((x) => x.note)" class="plan-note">备注：{{ plan.items.find((x) => x.note)?.note }}</span>
       </div>
     </template>
 
@@ -126,6 +176,9 @@ const statusText = computed(() => {
     </div>
     <div v-else-if="plan.kind !== 'clarify' && !finished" class="plan-actions">
       <van-button size="small" round plain :disabled="busy" @click="emit('cancel')">取消</van-button>
+      <van-button v-if="editable" size="small" round plain type="primary" :disabled="busy" @click="emit('edit')">
+        编辑
+      </van-button>
       <van-button size="small" round type="primary" :loading="busy" loading-text="执行中" @click="emit('confirm')">
         确认执行
       </van-button>
@@ -138,8 +191,11 @@ const statusText = computed(() => {
       <van-button size="small" round plain @click="emit('cancel')">取消</van-button>
     </div>
 
-    <p v-if="plan.kind === 'point.adjust' || plan.kind === 'schedule.submit'" class="plan-hint">
-      AI 只生成草案 · 确认后才会写入
+    <p
+      v-if="plan.kind === 'point.adjust' || plan.kind === 'attendance.clock' || plan.kind === 'schedule.submit' || plan.kind === 'schedule.batchSubmit'"
+      class="plan-hint"
+    >
+      AI 只生成草案 · 可编辑后确认 · 确认才写入
     </p>
   </div>
 </template>
@@ -217,11 +273,23 @@ const statusText = computed(() => {
   background: #f7f9fc;
   font-size: 14px;
 }
+.row-name-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
 .row-name {
   color: #323233;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.row-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #969799;
+  word-break: break-word;
 }
 .row-point {
   font-weight: 700;

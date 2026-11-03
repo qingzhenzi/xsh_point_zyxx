@@ -22,7 +22,7 @@ const ctx: AgentContext = {
   ],
   membersComplete: true,
   templates: [],
-  slots: [],
+  slots: [{ id: "s1", name: "上午" }],
   schedules: [
     { id: "sch1", title: "打扫卫生", status: "pending", slots: [{ id: "slot1", timeSlot: { id: "ts1", name: "上午" } }] },
   ],
@@ -46,7 +46,7 @@ test("模型 entries → 待确认积分方案", () => {
   assert.equal(d.plan?.kind, "point.adjust");
   if (d.plan?.kind !== "point.adjust") return;
   assert.equal(d.plan.entries.length, 2);
-  assert.equal(d.engine, "builtin-ai");
+  assert.equal(d.engine, "external-api");
 });
 
 test("模型 memberNames + point → 批量方案", () => {
@@ -85,4 +85,85 @@ test("模型日程标题 → 待确认提交方案", () => {
 test("expandSelfAliases 把“我”替换为当前成员", () => {
   const raw = expandSelfAliases({ intent: "point.adjust", memberNames: ["我"], point: 1 }, ctx);
   assert.deepEqual(raw.memberNames, ["管理员"]);
+});
+
+test("每成员独立备注：entries[].note 各自保留，不互相覆盖", () => {
+  const d = planFromModel(
+    {
+      intent: "point.adjust",
+      confidence: 0.95,
+      entries: [
+        { name: "张三", point: 2, note: "2026-11-02 迎新，负责签到" },
+        { name: "李四", point: 3, note: "2026-11-02 值日，打扫卫生" },
+      ],
+    },
+    ctx,
+    "给张三加2分（迎新），李四加3分（值日）"
+  );
+  assert.equal(d.plan?.kind, "point.adjust");
+  if (d.plan?.kind !== "point.adjust") return;
+  assert.equal(d.plan.entries[0].note, "2026-11-02 迎新，负责签到");
+  assert.equal(d.plan.entries[1].note, "2026-11-02 值日，打扫卫生");
+});
+
+test("同一成员不同备注 → 拆成两条方案项，不合并分值", () => {
+  const d = planFromModel(
+    {
+      intent: "point.adjust",
+      confidence: 0.9,
+      entries: [
+        { name: "张三", point: 2, note: "迎新" },
+        { name: "张三", point: 3, note: "值日" },
+      ],
+    },
+    ctx,
+    "给张三加2分（迎新），再加3分（值日）"
+  );
+  assert.equal(d.plan?.kind, "point.adjust");
+  if (d.plan?.kind !== "point.adjust") return;
+  assert.equal(d.plan.entries.length, 2);
+  assert.deepEqual(
+    d.plan.entries.map((e) => e.note),
+    ["迎新", "值日"]
+  );
+});
+
+test("代打卡：走考勤方案而不是积分调整，并解析日期", () => {
+  const d = planFromModel(
+    { intent: "attendance.clock", confidence: 0.9, memberNames: ["李四"], clockAction: "out", slotName: "上午" },
+    ctx,
+    "昨天帮李四补卡下班，上午"
+  );
+  assert.equal(d.plan?.kind, "attendance.clock");
+  if (d.plan?.kind !== "attendance.clock") return;
+  assert.equal(d.plan.action, "out");
+  assert.equal(d.plan.entries[0].memberName, "李四");
+  assert.equal(d.plan.slot?.name, "上午");
+  assert.ok(d.plan.date, "应从「昨天」解析出日期");
+});
+
+test("本人打卡：拒绝代打，提示去打卡页手动完成", () => {
+  const d = planFromModel({ intent: "attendance.clock", confidence: 0.9, memberNames: ["我"], clockAction: "in" }, ctx, "帮我打卡上班");
+  assert.equal(d.plan, undefined);
+  assert.match(d.reply, /打卡页|手动/);
+});
+
+test("无代打卡权限：明确拒绝，不生成方案", () => {
+  const noPerm: AgentContext = { ...ctx, isOwner: false, isOwnerAnywhere: false, perms: ["org.point.exec"] };
+  const d = planFromModel({ intent: "attendance.clock", confidence: 0.9, memberNames: ["李四"], clockAction: "in" }, noPerm, "帮李四打卡上班");
+  assert.equal(d.plan, undefined);
+  assert.match(d.reply, /代打卡|权限/);
+});
+
+test("顶层备注与成员备注重复时去重，不重复展示", () => {
+  const d = planFromModel(
+    { intent: "point.adjust", confidence: 0.9, note: "2026-11-02 值日", entries: [{ name: "张三", point: 2, note: "2026-11-02 值日" }] },
+    ctx,
+    "给张三加2分，备注2026-11-02 值日"
+  );
+  assert.equal(d.plan?.kind, "point.adjust");
+  if (d.plan?.kind !== "point.adjust") return;
+  // 只展示一次：单成员时统一提升为顶层 note，成员行不再重复
+  assert.equal(d.plan.note, "2026-11-02 值日");
+  assert.equal(d.plan.entries[0].note, undefined);
 });

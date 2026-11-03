@@ -40,6 +40,12 @@ services:
       ALIYUN_ASR_PROFILES: ${ALIYUN_ASR_PROFILES:-}
       ALIYUN_ASR_REGION: ${ALIYUN_ASR_REGION:-cn-shanghai}
       ALIYUN_ASR_WS_URL: ${ALIYUN_ASR_WS_URL:-}
+      # 服务端大模型（移动端 AI 助手）；Key 只放后端，不下发浏览器
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.deepseek.com/v1}
+      AI_MODEL: ${AI_MODEL:-deepseek-chat}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-90000}
+      AI_RATE_LIMIT_PER_MIN: ${AI_RATE_LIMIT_PER_MIN:-20}
       UPLOAD_DIR: /app/uploads
     depends_on:
       postgres:

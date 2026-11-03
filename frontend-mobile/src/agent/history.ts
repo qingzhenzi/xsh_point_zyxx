@@ -43,6 +43,7 @@ function toStored(m: AgentMessage, owner: string): StoredMessage {
     ...(m.resultText && { resultText: m.resultText }),
     ...(m.error && { error: true }),
     ...(m.warning && { warning: m.warning }),
+    ...(m.usage && { usage: m.usage }),
     ...(m.images?.length && {
       images: m.images.map((img) => ({
         id: img.id,

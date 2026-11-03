@@ -1,5 +1,40 @@
 import axios, { AxiosError } from "axios";
 
+/* ---------- 非浏览器运行时护栏 ----------
+ * 下面的 window/localStorage/sessionStorage 只在浏览器存在。这些拦截器在 tsx/Node
+ * （如本地联调脚本直连真实工具层）下同样会执行，缺护栏会在模块求值或首次请求时抛
+ * TypeError。这里逐处兜底：浏览器行为完全不变，非浏览器静默跳过。
+ *
+ * 注意不能只用 typeof 判空：Node 22+（含 25）自带一个**残缺**的 localStorage/
+ * sessionStorage 全局——typeof 是 "object"，但没有 getItem/setItem 方法，调用即抛
+ * TypeError。所以这里同时校验方法是否真的存在。同理 CustomEvent 在 Node 里存在但
+ * window.dispatchEvent 不存在，emitEvent 也要查 dispatchEvent。 */
+function canCall(target: unknown, method: string): boolean {
+  return typeof (target as Record<string, unknown> | null | undefined)?.[method] === "function";
+}
+
+function emitEvent(name: string, detail?: unknown): void {
+  if (typeof window === "undefined" || typeof CustomEvent === "undefined") return;
+  if (!canCall(window, "dispatchEvent")) return;
+  window.dispatchEvent(new CustomEvent(name, { detail }));
+}
+
+function lsGet(key: string): string | null {
+  return canCall(globalThis.localStorage, "getItem") ? localStorage.getItem(key) : null;
+}
+
+function lsSet(key: string, value: string): void {
+  if (canCall(globalThis.localStorage, "setItem")) localStorage.setItem(key, value);
+}
+
+function ssGet(key: string): string | null {
+  return canCall(globalThis.sessionStorage, "getItem") ? sessionStorage.getItem(key) : null;
+}
+
+function ssRemove(key: string): void {
+  if (canCall(globalThis.sessionStorage, "removeItem")) sessionStorage.removeItem(key);
+}
+
 /** 后端统一响应：{ ok: true, data } 或 { ok: false, error } */
 export interface ApiEnvelope<T> {
   ok: boolean;
@@ -9,8 +44,10 @@ export interface ApiEnvelope<T> {
 
 export const http = axios.create({
   // API 基地址：构建时可用 VITE_API_BASE 注入（如 https://api.example.com，跨域需后端开 CORS）；
-  // 默认 "/api" 走同源相对路径，由同站 nginx 反代到后端（推荐，无跨域问题）
-  baseURL: (import.meta.env.VITE_API_BASE as string | undefined) || "/api",
+  // 默认 "/api" 走同源相对路径，由同站 nginx 反代到后端（推荐，无跨域问题）。
+  // import.meta.env 仅在 vite 构建时注入；tsx/Node 等非构建运行时该对象为 undefined，
+  // 直接取 .VITE_API_BASE 会在模块顶层抛 TypeError，故用 ?. 兜底为 undefined。
+  baseURL: (import.meta.env?.VITE_API_BASE as string | undefined) || "/api",
   withCredentials: true,
   timeout: 20000,
 });
@@ -26,14 +63,14 @@ const ETAG_BODY_MAX = 256 * 1024;
 type EtagEntry = { e: string; b: string }; // e=etag, b=上次响应体 JSON
 function etagDb(): Record<string, EtagEntry> {
   try {
-    return JSON.parse(localStorage.getItem(ETAG_KEY) || "{}") as Record<string, EtagEntry>;
+    return JSON.parse(lsGet(ETAG_KEY) || "{}") as Record<string, EtagEntry>;
   } catch {
     return {};
   }
 }
 function etagSave(db: Record<string, EtagEntry>) {
   try {
-    localStorage.setItem(ETAG_KEY, JSON.stringify(db));
+    lsSet(ETAG_KEY, JSON.stringify(db));
   } catch {
     /* 忽略 */
   }
@@ -73,11 +110,11 @@ http.interceptors.response.use(
     // 广播请求结果（移动端同步角标消费；桌面端无监听者，零影响）
     // cachedAt > 0 表示响应来自 SW 缓存兕底（离线/超时回退），消费方应标记“数据来自缓存”
     const swCachedAt = Number((res.headers?.["x-sw-cached-at"] as string) || 0);
-    window.dispatchEvent(new CustomEvent("api:done", { detail: { ok: true, cachedAt: swCachedAt } }));
+    emitEvent("api:done", { ok: true, cachedAt: swCachedAt });
     const body = res.data as ApiEnvelope<unknown>;
     if (body && typeof body === "object" && "ok" in body) {
       if (body.ok) return res;
-      window.dispatchEvent(new CustomEvent("api:done", { detail: { ok: false } }));
+      emitEvent("api:done", { ok: false });
       throw new ApiError(body.error || "请求失败", res.status, body as unknown as Record<string, unknown>);
     }
     return res;
@@ -88,7 +125,7 @@ http.interceptors.response.use(
       const entry = etagDb()[reqKey(err.config)];
       if (entry) {
         try {
-          window.dispatchEvent(new CustomEvent("api:done", { detail: { ok: true } }));
+          emitEvent("api:done", { ok: true });
           return Promise.resolve({
             data: JSON.parse(entry.b),
             status: 200,
@@ -101,15 +138,15 @@ http.interceptors.response.use(
         }
       }
     }
-    window.dispatchEvent(new CustomEvent("api:done", { detail: { ok: false } }));
+    emitEvent("api:done", { ok: false });
     const status = err.response?.status;
     const message = err.response?.data?.error || err.message || "网络错误";
     // 公示页令牌缺失/过期：清除本地令牌并广播，公示页监听后重新弹人机验证
     if (status === 401) {
       const orgMatch = (err.config?.url || "").match(/\/org\/public\/([^/?]+)/);
       if (orgMatch) {
-        sessionStorage.removeItem(`public-token:${orgMatch[1]}`);
-        window.dispatchEvent(new CustomEvent("public-auth-required", { detail: { orgId: orgMatch[1] } }));
+        ssRemove(`public-token:${orgMatch[1]}`);
+        emitEvent("public-auth-required", { orgId: orgMatch[1] });
       }
     }
     throw new ApiError(message, status, (err.response?.data ?? undefined) as Record<string, unknown> | undefined);
@@ -119,17 +156,17 @@ http.interceptors.response.use(
 /** 设备标识：同一浏览器稳定（审计主体绑定用，后端存入 AuditActor.clientId） */
 function getClientId(): string {
   const KEY = "x-client-id";
-  let id = localStorage.getItem(KEY);
+  let id = lsGet(KEY);
   if (!id) {
     id = crypto.randomUUID();
-    localStorage.setItem(KEY, id);
+    lsSet(KEY, id);
   }
   return id;
 }
 
 http.interceptors.request.use((config) => {
   // 广播请求开始（移动端同步角标的“同步中”状态；与 api:done 配对）
-  window.dispatchEvent(new CustomEvent("api:start"));
+  emitEvent("api:start");
   config.headers.set("x-client-id", getClientId());
   // GET 条件请求：附带上次响应的 ETag，服务端未变化时回 304（响应拦截器本地重放，页面零感知）
   if ((config.method || "get").toLowerCase() === "get" && (!config.responseType || config.responseType === "json")) {
@@ -139,7 +176,7 @@ http.interceptors.request.use((config) => {
   // 公示页防刷令牌：/org/public/* 请求自动附带 sessionStorage 中的短时令牌（altcha 验证后签发）
   const orgMatch = (config.url || "").match(/\/org\/public\/([^/?]+)/);
   if (orgMatch) {
-    const token = sessionStorage.getItem(`public-token:${orgMatch[1]}`);
+    const token = ssGet(`public-token:${orgMatch[1]}`);
     if (token) config.headers.set("x-public-token", token);
   }
   return config;

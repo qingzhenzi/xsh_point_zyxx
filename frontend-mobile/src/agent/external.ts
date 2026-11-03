@@ -178,6 +178,56 @@ export async function generateExternal(
   return { raw: parseJsonObject(output), text: output };
 }
 
+
+/**
+ * 服务端大模型代理（/api/ai/plan）。
+ * Key 只存在后端环境变量；前端不接触 Key，也不允许客户端指定 Base URL。
+ */
+export async function generateServer(
+  ctx: AgentContext,
+  text: string,
+  history: AgentHistoryTurn[],
+  extraText?: string
+): Promise<{ raw: RawModelPlan; text: string }> {
+  const userPrompt = buildUserPrompt(ctx, text, history, false, extraText);
+  const apiBase = String(import.meta.env.VITE_API_BASE || "/api").replace(/\/+$/, "");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120_000);
+  try {
+    const res = await fetch(`${apiBase}/ai/plan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        system: SYSTEM_PROMPT,
+        user: userPrompt,
+        temperature: 0.1,
+        maxTokens: 1400,
+      }),
+      signal: controller.signal,
+    });
+    const json = (await res.json().catch(() => null)) as
+      | { ok?: boolean; data?: { content?: string }; error?: string }
+      | null;
+    if (!res.ok || !json?.ok) {
+      throw new ExternalApiError(json?.error || `服务端模型返回 HTTP ${res.status}`, res.status);
+    }
+    const output = String(json.data?.content ?? "");
+    if (!output) throw new ExternalApiError("服务端模型返回了空内容");
+    return { raw: parseJsonObject(output), text: output };
+  } catch (e) {
+    if (e instanceof ExternalApiError) throw e;
+    if ((e as { name?: string })?.name === "AbortError") {
+      throw new ExternalApiError("服务端模型超时，请稍后重试");
+    }
+    throw new ExternalApiError(
+      e instanceof TypeError ? "无法连接后端 AI 代理，请检查登录状态/网络" : `服务端模型调用失败：${safeError(e)}`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** 设置页「测试连接」：用最小请求验证 Base URL / Key / 模型名 */
 export async function testExternalConnection(config: ExternalModelConfig): Promise<{ ok: boolean; message: string }> {
   const res = await postCompletion(

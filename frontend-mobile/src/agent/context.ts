@@ -1,7 +1,7 @@
 import { orgApi } from "@/api";
 import type { useAuthStore } from "@/stores/auth";
 import type { useOrgCtx } from "@app/stores/orgctx";
-import type { AgentContext, AgentMember, AgentScheduleLite, AgentSlot, AgentTemplate } from "./types";
+import type { AgentContext, AgentGroup, AgentMember, AgentScheduleLite, AgentSlot, AgentTemplate } from "./types";
 
 type OrgCtx = ReturnType<typeof useOrgCtx>;
 type AuthStore = ReturnType<typeof useAuthStore>;
@@ -41,7 +41,7 @@ export async function loadAgentContext(ctx: OrgCtx, auth: AuthStore): Promise<Ag
     self = null;
   }
 
-  const [membersRes, tplRes, slotRes, scheduleRes] = await Promise.allSettled([
+  const [membersRes, tplRes, slotRes, scheduleRes, groupRes] = await Promise.allSettled([
     canExecPoint
       ? orgApi.pointMembers(orgId, { page: 1, pageSize: MEMBER_PAGE_SIZE })
       : Promise.resolve(null),
@@ -53,6 +53,9 @@ export async function loadAgentContext(ctx: OrgCtx, auth: AuthStore): Promise<Ag
       : Promise.resolve(null),
     self
       ? orgApi.mySchedule.list(orgId, { page: 1, pageSize: 50, status: "pending" })
+      : Promise.resolve(null),
+    canExecPoint
+      ? orgApi.listGroups(orgId, { page: 1, pageSize: 100, active: true })
       : Promise.resolve(null),
   ]);
 
@@ -82,6 +85,19 @@ export async function loadAgentContext(ctx: OrgCtx, auth: AuthStore): Promise<Ag
   const slots: AgentSlot[] =
     slotRes.status === "fulfilled" && slotRes.value
       ? slotRes.value.list.map((s) => ({ id: s.id, name: s.name }))
+      : [];
+
+  const groups: AgentGroup[] =
+    groupRes.status === "fulfilled" && groupRes.value
+      ? groupRes.value.list.map((g) => ({
+          id: g.id,
+          name: g.name,
+          members: (g.groupMembers ?? []).map((gm) => ({
+            id: gm.orgMember?.id ?? gm.orgMemberId,
+            name: gm.orgMember?.name ?? "",
+            work: gm.workTemplate?.name ?? null,
+          })).filter((m) => m.id && m.name),
+        }))
       : [];
 
   let schedules: AgentScheduleLite[] = [];
@@ -118,6 +134,7 @@ export async function loadAgentContext(ctx: OrgCtx, auth: AuthStore): Promise<Ag
     isManager: ctx.isAdminHere,
     members,
     membersComplete,
+    groups,
     templates,
     slots,
     schedules,

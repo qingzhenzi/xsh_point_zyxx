@@ -29,7 +29,7 @@ export interface AgentCapabilities {
   /** 用户选择的模型模式 */
   mode: AgentModelMode;
   /** 最终实际会使用的引擎 */
-  effective: "device" | "external" | "rules";
+  effective: "server" | "device" | "external" | "rules";
   /** 外部 OpenAI 兼容接口状态（不包含 Key） */
   external: {
     enabled: boolean;
@@ -58,6 +58,13 @@ export interface AgentTemplate {
 export interface AgentSlot {
   id: string;
   name: string;
+}
+
+/** 组织分组（组预设 + 成员；用于「给周一加 2 分」这类复杂指令） */
+export interface AgentGroup {
+  id: string;
+  name: string;
+  members: { id: string; name: string; work?: string | null }[];
 }
 
 export interface AgentScheduleLite {
@@ -97,6 +104,8 @@ export interface AgentContext {
   isManager: boolean;
   members: AgentMember[];
   membersComplete: boolean;
+  /** 分组（可选；未加载时为空，模型不得臆造组名） */
+  groups?: AgentGroup[];
   templates: AgentTemplate[];
   slots: AgentSlot[];
   schedules: AgentScheduleLite[];
@@ -108,6 +117,8 @@ export interface PointEntry {
   memberId: string;
   memberName: string;
   point: number;
+  /** 该成员独立的备注（优先于方案级 note）；用于「每个人备注不一样」的场景 */
+  note?: string;
   /** 解析时的置信度（0~1），用于 UI 提示低置信匹配 */
   confidence?: number;
 }
@@ -135,6 +146,37 @@ export interface ScheduleSubmitPlan {
   instruction: string;
 }
 
+/** 批量提交多个日程（完成/失败）；确认后逐个提交，逐条回显 */
+export interface ScheduleBatchPlan {
+  kind: "schedule.batchSubmit";
+  items: {
+    scheduleId: string;
+    scheduleTitle: string;
+    targetType: "done" | "failed";
+    slot?: { id: string; name: string } | null;
+    note?: string;
+    point?: number;
+  }[];
+  instruction: string;
+}
+
+/**
+ * 代打卡：走系统内置的考勤打卡功能（attendanceApi.clockFor / clockBatch）。
+ *
+ * 只用于**代他人打卡**（需要 member.attendance.proxy）。本人打卡必须去打卡页手动完成
+ * （可能要邮件验证码 / 定位 / 附件），助手不绕过这条校验。
+ */
+export interface AttendanceClockPlan {
+  kind: "attendance.clock";
+  action: "in" | "out";
+  /** 打卡日期 YYYY-MM-DD；不填 = 今天（后端默认） */
+  date?: string;
+  entries: { memberId: string; memberName: string }[];
+  slot?: { id: string; name: string } | null;
+  note?: string;
+  instruction: string;
+}
+
 /** 页面跳转（只展示按钮，点击才跳转） */
 export interface NavigatePlan {
   kind: "navigate";
@@ -159,11 +201,18 @@ export interface ClarifyPlan {
   options: { id: string; label: string; value: string }[];
 }
 
-export type AgentPlan = PointAdjustPlan | ScheduleSubmitPlan | NavigatePlan | QueryPlan | ClarifyPlan;
+export type AgentPlan =
+  | PointAdjustPlan
+  | ScheduleSubmitPlan
+  | ScheduleBatchPlan
+  | AttendanceClockPlan
+  | NavigatePlan
+  | QueryPlan
+  | ClarifyPlan;
 
 export type PlanStatus = "pending" | "running" | "done" | "failed" | "cancelled";
 
-export type AgentModelMode = "auto" | "device" | "external" | "rules";
+export type AgentModelMode = "server" | "auto" | "device" | "external" | "rules";
 
 export interface AgentImage {
   id: string;
@@ -194,6 +243,21 @@ export interface AgentMessage {
   error?: boolean;
   /** 低置信/降级提示 */
   warning?: string;
+  /** 该条回复的模型用量 */
+  usage?: AgentUsage;
+}
+
+/** 一次对话的模型用量（工具循环会累加多轮；缓存字段来自 DeepSeek 上下文缓存） */
+export interface AgentUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  /** prompt_cache_hit_tokens：命中前缀缓存的 token 数 */
+  cacheHitTokens?: number;
+  /** prompt_cache_miss_tokens */
+  cacheMissTokens?: number;
+  /** 本次工具循环轮数（1 = 没有调工具） */
+  rounds?: number;
 }
 
 /** 引擎返回的草案：尚未经过 UI 展示 */
@@ -207,6 +271,12 @@ export interface AgentDraft {
   warning?: string;
   /** 查询结果直接作为 reply 返回 */
   done?: boolean;
+  /** 同一条消息里识别出的后续操作（分开确认；不写入 followups） */
+  followups?: AgentDraft[];
+  /** 解析过程中记住的成员，用于下一分句/下一轮指代（不展示） */
+  memory?: { memberName?: string; memberId?: string };
+  /** 本次调用的 token 用量（含缓存命中，用于前端展示） */
+  usage?: AgentUsage;
 }
 
 /** 模型输出（原始 JSON）——只信任字段名，不信任值，必须二次校验 */
@@ -215,22 +285,32 @@ export interface RawModelPlan {
   reply?: string;
   confidence?: number;
   memberNames?: string[];
-  entries?: { name?: string; memberName?: string; point?: number | string }[];
+  entries?: { name?: string; memberName?: string; point?: number | string; note?: string }[];
   point?: number | string;
   note?: string;
   templateName?: string;
   slotName?: string;
+  /** 代打卡：in=上班 / out=下班 */
+  clockAction?: string;
+  /** 打卡/操作日期 YYYY-MM-DD（不填 = 今天） */
+  date?: string;
   scheduleTitle?: string;
   targetType?: string;
+  scheduleTitles?: string[];
   route?: string;
   query?: string;
   question?: string;
   options?: string[];
+  limit?: number | string;
+  /** 模型一次识别出的多个动作（按顺序）；单个动作时可以省略 */
+  operations?: RawModelPlan[];
 }
 
 export interface AgentHistoryTurn {
   role: "user" | "assistant";
   text: string;
+  /** 上一轮生成的方案（用于“改成3分/不是他，是B”这类修正） */
+  plan?: AgentPlan;
 }
 
 export interface ExecuteResult {

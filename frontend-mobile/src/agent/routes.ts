@@ -118,11 +118,34 @@ export function resolveRoute(raw: string, ctx: AgentContext): AgentRoute | null 
   const byPath = routes.find((r) => r.path.toLowerCase() === input);
   if (byPath) return byPath;
 
-  // 精确关键词优先，其次包含匹配
+  // 精确关键词优先
   const exact = routes.find((r) => r.keywords.some((k) => k.toLowerCase() === input));
   if (exact) return exact;
-  const contains = routes.find(
-    (r) => r.keywords.some((k) => input.includes(k.toLowerCase())) || input.includes(r.label)
-  );
-  return contains ?? null;
+  // 包含匹配：优先关键词（比 label 更具体），关键词越长越优先；同长取出现更早的
+  let best: AgentRoute | null = null;
+  let bestKeyLen = 0;
+  let bestKeyPos = Number.POSITIVE_INFINITY;
+  let bestLabelLen = 0;
+  for (const r of routes) {
+    let keyLen = 0;
+    let keyPos = Number.POSITIVE_INFINITY;
+    for (const k of r.keywords) {
+      const idx = input.indexOf(k.toLowerCase());
+      if (idx >= 0 && (k.length > keyLen || (k.length === keyLen && idx < keyPos))) {
+        keyLen = k.length;
+        keyPos = idx;
+      }
+    }
+    if (keyLen > bestKeyLen || (keyLen === bestKeyLen && keyLen > 0 && keyPos < bestKeyPos)) {
+      best = r;
+      bestKeyLen = keyLen;
+      bestKeyPos = keyPos;
+      continue;
+    }
+    if (keyLen === 0 && input.includes(r.label) && r.label.length > bestLabelLen) {
+      best = r;
+      bestLabelLen = r.label.length;
+    }
+  }
+  return best;
 }

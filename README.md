@@ -60,13 +60,14 @@ npm run dev
 - **公告**：系统/组织公告（分页）
 - **配置**：系统（邮件/altcha）+ 公共（站点展示）
 - **导出**：成员积分、积分流水 CSV（带 BOM，Excel 直接打开）
-- **移动端 AI 助手**：显式访问 `/ai` 启用，默认页面不渲染 AI UI；默认端侧模型 + 本机 OCR + 本地规则，也支持配置 OpenAI 兼容外部接口；输入框支持浏览器/阿里云语音转文字（只填文字、不自动发送）；所有写操作先确认后执行（见 [docs/mobile-agent.md](docs/mobile-agent.md)）
+- **移动端 AI 助手**：显式访问 `/ai` 启用，默认页面不渲染 AI UI；所有理解交给大模型（默认走服务端 `/api/ai/plan` 代理，Key 只在后端 `AI_API_KEY`，无本地规则兜底），图片在本机 OCR 后交给模型；支持多人/分组/全体积分、批量日程、多成员查询、排行/对比、多轮修正和一句话多动作（模型 `operations` 返回后拆成多张确认卡）；输入框支持浏览器/阿里云语音转文字（只填文字、不自动发送）；所有写操作先确认后执行（见 [docs/mobile-agent.md](docs/mobile-agent.md)、[docs/ai-benchmark.md](docs/ai-benchmark.md)）
 
 ## 文档索引
 
 - 后端 API 详情：[backend/README.md](backend/README.md)
 - 前端说明：[frontend/README.md](frontend/README.md)
 - 移动端本机 AI 助手：[docs/mobile-agent.md](docs/mobile-agent.md)
+- 复杂指令识别基准：[docs/ai-benchmark.md](docs/ai-benchmark.md)
 - 部署（Docker/PG/生产）：[DEPLOY.md](DEPLOY.md)
 
 ## 生产部署
