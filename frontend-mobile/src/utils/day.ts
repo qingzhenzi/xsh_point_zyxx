@@ -6,6 +6,11 @@ export function dayKey(iso: string) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+/** 流水天分组键：优先业务发生日期（补记/考勤/日程的 logDate），没有则退回入账日期 */
+export function logDayKey(l: { logDate?: string | null; createdAt: string }) {
+  return dayKey(l.logDate ?? l.createdAt);
+}
+
 /** 天卡片标题：今天/昨天 优先，其余「M月D日 周X」 */
 export function dayLabel(key: string) {
   const today = dayKey(new Date().toISOString());

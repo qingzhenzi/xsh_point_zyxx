@@ -8,7 +8,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
-import { dayKey } from "@app/utils/day";
+import { logDayKey } from "@app/utils/day";
 import { fmtDate } from "@app/utils/datetime";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 import { useSafeBack } from "@app/composables/navigation";
@@ -236,7 +236,7 @@ function onRefresh() {
 /* ---------- 按天折叠（同公示页：天卡片，仅一天有记录时默认展开） ---------- */
 const logGroupsActive = ref<string[]>([]);
 function soloDayActive() {
-  const days = new Set(list.value.map((l) => dayKey(l.createdAt)));
+  const days = new Set(list.value.map(logDayKey));
   logGroupsActive.value = days.size === 1 ? [[...days][0]] : [];
 }
 

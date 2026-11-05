@@ -5,7 +5,7 @@ import { myApi, type MyPointLog, type MyPointLogDetail, type MySummary } from "@
 import { fmtDate } from "@app/utils/datetime";
 import DayGroups from "@app/components/DayGroups.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
-import { dayKey } from "@app/utils/day";
+import { logDayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { createResume, hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
 import { useLatest, withRefresh } from "@app/composables/latest";
@@ -30,7 +30,7 @@ const refreshing = ref(false);
 /** 按天折叠展开状态；重置后仅一天有记录时默认展开 */
 const logGroupsActive = ref<string[]>([]);
 function soloDayActive() {
-  const days = new Set(logs.value.map((l) => dayKey(l.createdAt)));
+  const days = new Set(logs.value.map(logDayKey));
   logGroupsActive.value = days.size === 1 ? [[...days][0]] : [];
 }
 

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /** 通用按天折叠流水列表：传入已分页累计的流水数组，按本地日期分组为可折叠天卡片（仅出现有流水的天） */
 import { computed } from "vue";
-import { dayKey, dayLabel } from "@app/utils/day";
+import { dayLabel, logDayKey } from "@app/utils/day";
 
 export interface DayGroupLog {
   createdAt: string;
+  /** 业务发生日期（补记等；空 = 用 createdAt） */
+  logDate?: string | null;
   point?: number;
   id?: string;
   [k: string]: unknown;
@@ -23,12 +25,14 @@ const emit = defineEmits<{ (e: "update:active", v: string[]): void }>();
 const groups = computed(() => {
   const map = new Map<string, DayGroupLog[]>();
   for (const l of props.logs) {
-    const k = dayKey(l.createdAt);
+    const k = logDayKey(l);
     const arr = map.get(k);
     if (arr) arr.push(l);
     else map.set(k, [l]);
   }
-  return [...map.entries()].map(([key, list]) => ({
+  return [...map.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0)) // 业务日期倒序（补记也按发生日排列）
+    .map(([key, list]) => ({
     key,
     label: dayLabel(key),
     count: list.length,

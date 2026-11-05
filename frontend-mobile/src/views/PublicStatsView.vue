@@ -14,7 +14,7 @@ import { hydrateList, hydrateObj, saveList, writeCache } from "@app/utils/dataCa
 import { getPubReads, addPubRead } from "@/utils/alertReads";
 import RangeChips from "@app/components/RangeChips.vue";
 import DayGroups from "@app/components/DayGroups.vue";
-import { dayKey } from "@app/utils/day";
+import { logDayKey } from "@app/utils/day";
 
 const route = useRoute();
 const orgId = route.params.orgId as string;
@@ -448,8 +448,8 @@ const REC_PAGE = 50;
 const recActive = ref<string[]>([]);
 
 /** 重置后：仅一天有记录时默认展开，多天默认收起（点击展开） */
-function soloDayActive(list: { createdAt: string }[]) {
-  const days = new Set(list.map((l) => dayKey(l.createdAt)));
+function soloDayActive(list: { createdAt: string; logDate?: string | null }[]) {
+  const days = new Set(list.map(logDayKey));
   return days.size === 1 ? [[...days][0]] : [];
 }
 
