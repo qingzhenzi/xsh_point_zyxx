@@ -20,7 +20,8 @@ const ctx = useOrgCtx();
 const summary = ref<Awaited<ReturnType<typeof myApi.summary>> | null>(null);
 const loading = ref(false);
 /** 竞态守卫：快速刷新/切组织时旧响应丢弃 */
-const L = useLatest();
+const L = useLatest();  // 概要
+const S = useLatest();  // 公告条（独立守卫，避免与概要互相作废）
 /** 最近一次成功拉取时间：回访/回前台时超过 60s 才静默重验，避免无谓请求 */
 let lastLoadAt = 0;
 
@@ -101,11 +102,11 @@ const sysAlert = ref<Alert | null>(null);
 const alertClosed = ref(false);
 async function loadBanners() {
   const orgId = ctx.orgId;
-  const s = L.begin();
+  const s = S.begin();
   const jobs: Promise<void>[] = [
     trackSync(() => alertApi.list({ page: 1, pageSize: 1 }))
       .then((d) => {
-        if (!L.is(s)) return;
+        if (!S.is(s)) return;
         sysAlert.value = d.list[0] ?? null;
         alertClosed.value = false;
       })
@@ -115,7 +116,7 @@ async function loadBanners() {
     jobs.push(
       trackSync(() => orgApi.listAlerts(orgId, { page: 1, pageSize: 1 }))
         .then((d) => {
-          if (!L.is(s)) return;
+          if (!S.is(s)) return;
           orgAlert.value = d.list[0] ?? null;
           orgAlertClosed.value = false;
         })
@@ -243,7 +244,7 @@ async function refresh() {
 
       <!-- 基础入口 -->
       <div class="m-card">
-        <van-grid :column-num="4" :border="false">
+        <van-grid :column-num="3" :border="false">
           <van-grid-item v-for="item in basicItems" :key="item.text" @click="onTap(item)">
             <van-icon :name="item.icon" size="26" color="#1989fa" />
             <span class="grid-text">{{ item.text }}</span>

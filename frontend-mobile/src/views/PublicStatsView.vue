@@ -449,8 +449,8 @@ const recActive = ref<string[]>([]);
 
 /** 重置后：仅一天有记录时默认展开，多天默认收起（点击展开） */
 function soloDayActive(list: { createdAt: string; logDate?: string | null }[]) {
-  const days = new Set(list.map(logDayKey));
-  return days.size === 1 ? [[...days][0]] : [];
+  const days = [...new Set(list.map(logDayKey))].sort();
+  return days.length ? [days[days.length - 1]] : [];
 }
 
 const recErr = ref(false); // 首屏失败（错误空态 + 重试）
@@ -659,7 +659,8 @@ onMounted(() => {
           <span class="panel-title">积分记录<span v-if="hasRange" class="panel-tag" style="margin-left: 6px">{{ startDate }} ~ {{ endDate }}</span></span>
           <span v-if="hasRange" class="panel-link" @click="clearRecRange">查看全部</span>
         </div>
-        <van-list v-model:loading="recLoading" v-model:error="recListError" error-text="加载失败，点击重试" :finished="recFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRec()">
+        <van-list :loading="recLoading" v-model:error="recListError" error-text="加载失败，点击重试" :finished="recFinished" finished-text="没有更多了">
+          <div class="list-fill">
           <DayGroups v-model:active="recActive" :logs="recLogs">
             <template #row="{ log }">
               <div class="rec-row" @click="openRecDetail(log)">
@@ -669,6 +670,8 @@ onMounted(() => {
               </div>
             </template>
           </DayGroups>
+          </div>
+          <div v-if="!recFinished && !recLoading" class="load-more" @click="loadRec()">加载更多</div>
           <div v-if="recErr && !recLogs.length" class="load-fail">
             <van-empty image="error" description="流水加载失败" :image-size="50" />
             <van-button size="small" round plain type="primary" @click="retryRec">重新加载</van-button>
@@ -980,4 +983,6 @@ onMounted(() => {
 .gate-desc { font-size: 13px; color: #969799; line-height: 1.6; max-width: 300px; margin-bottom: 20px; }
 .gate-tip { margin-top: 12px; font-size: 13px; color: #969799; }
 .gate-tip.gate-err { color: #ee0a24; }
+.list-fill { min-height: calc(100vh - 320px); }
+.load-more { text-align: center; padding: 14px 0 18px; font-size: 13px; color: #1989fa; }
 </style>

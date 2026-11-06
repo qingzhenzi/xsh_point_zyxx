@@ -15,7 +15,8 @@ defineOptions({ name: "PointsView" });
 
 const ctx = useOrgCtx();
 /** 竞态守卫：切日期/月份/快速刷新时旧响应后到直接丢弃 */
-const L = useLatest();
+const L = useLatest();   // 流水列表的竞态守卫
+const S = useLatest();   // 概要用独立守卫，避免与列表互相作废（列表卡在 loading）
 
 const summary = ref<MySummary | null>(null);
 const loadingSummary = ref(false);
@@ -30,8 +31,8 @@ const refreshing = ref(false);
 /** 按天折叠展开状态；重置后仅一天有记录时默认展开 */
 const logGroupsActive = ref<string[]>([]);
 function soloDayActive() {
-  const days = new Set(logs.value.map(logDayKey));
-  logGroupsActive.value = days.size === 1 ? [[...days][0]] : [];
+  const days = [...new Set(logs.value.map(logDayKey))].sort();
+  logGroupsActive.value = days.length ? [days[days.length - 1]] : [];
 }
 
 /** 缓存兕底：冷启动/离线先渲染上次数据，角标提示新鲜度 */
@@ -45,7 +46,10 @@ let lastLoadAt = 0;
 
 async function loadPage(reset = false) {
   const orgId = ctx.orgId;
-  if (!orgId) return;
+  if (!orgId) {
+    loading.value = false;
+    return;
+  }
   const s = L.begin();
   if (reset) {
     if (!resumeBoot) resume.abort(); // 用户主动刷新/切日期：放弃重放缓冲，直接覆盖模式
@@ -177,17 +181,17 @@ function onCalConfirm(dates: [Date, Date]) {
 async function loadSummary() {
   const orgId = ctx.orgId;
   if (!orgId) return;
-  const s = L.begin();
+  const s = S.begin();
   loadingSummary.value = true;
   try {
     const d = await trackSync(() => myApi.summary(orgId));
-    if (!L.is(s)) return;
+    if (!S.is(s)) return;
     summary.value = d;
     writeCache(`pts:sum:${orgId}`, summary.value);
   } catch {
     /* 空：保留缓存/现状 */
   } finally {
-    if (L.is(s)) loadingSummary.value = false;
+    if (S.is(s)) loadingSummary.value = false;
   }
 }
 
@@ -290,7 +294,7 @@ function fmtDate(iso: string) {
         <span class="chip" :class="{ on: rangeKey === 'custom' }" @click="pickRange('custom')">自定义</span>
       </div>
 
-      <div v-if="loading && !logs.length" class="sk-skeleton" aria-hidden="true">
+      <div v-if="loading && !logs.length && !finished" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
         <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
         <div style="flex: 1">
@@ -299,7 +303,8 @@ function fmtDate(iso: string) {
         </div>
       </div>
     </div>
-    <van-list v-show="!loading || logs.length" v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && !refreshing && loadPage()">
+    <van-list v-show="!loading || logs.length" :loading="loading" :finished="finished" finished-text="没有更多了">
+        <div class="list-fill">
         <DayGroups v-model:active="logGroupsActive" :logs="logs">
           <template #row="{ log }">
             <div class="log-line" @click="openDetail(log)">
@@ -314,6 +319,8 @@ function fmtDate(iso: string) {
             </div>
           </template>
         </DayGroups>
+        </div>
+        <div v-if="!finished && !loading" class="load-more" @click="loadPage()">加载更多</div>
         <van-empty v-if="finished && !logs.length" description="暂无积分流水" />
       </van-list>
     </van-pull-refresh>
@@ -363,7 +370,10 @@ function fmtDate(iso: string) {
 .dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }
 .dt-point.minus { color: #ee0a24; }
 .log-line { cursor: pointer; }
-.chip-row { display: flex; gap: 8px; padding: 10px 12px 2px; overflow-x: auto; }
+.chip-row { display: flex; gap: 8px; padding: 10px 28px 2px 12px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent); }
+.chip-row::-webkit-scrollbar { display: none; }
+.load-more { text-align: center; padding: 14px 0 18px; font-size: 13px; color: #1989fa; }
+.list-fill { min-height: calc(100vh - 340px); }
 .chip { flex-shrink: 0; padding: 5px 12px; border-radius: 14px; background: #fff; border: 1px solid #ebedf0; font-size: 12px; color: #323233; }
 .chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
 .balance-card {

@@ -236,8 +236,8 @@ function onRefresh() {
 /* ---------- 按天折叠（同公示页：天卡片，仅一天有记录时默认展开） ---------- */
 const logGroupsActive = ref<string[]>([]);
 function soloDayActive() {
-  const days = new Set(list.value.map(logDayKey));
-  logGroupsActive.value = days.size === 1 ? [[...days][0]] : [];
+  const days = [...new Set(list.value.map(logDayKey))].sort();
+  logGroupsActive.value = days.length ? [days[days.length - 1]] : [];
 }
 
 /* ---------- 详情 ---------- */
@@ -460,7 +460,8 @@ onMounted(async () => {
 
     <!-- 列表（按天折叠，同公示页） -->
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh" :style="batchMode ? 'padding-bottom: 72px' : ''">
-      <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadPage()">
+      <van-list :loading="loading" :finished="finished" finished-text="没有更多了">
+        <div class="list-fill">
         <DayGroups v-model:active="logGroupsActive" :logs="list">
           <template #row="{ log }">
             <van-swipe-cell :key="log.id" class="dg-swipe">
@@ -489,6 +490,8 @@ onMounted(async () => {
             </van-swipe-cell>
           </template>
         </DayGroups>
+        </div>
+        <div v-if="!finished && !loading" class="load-more" @click="loadPage()">加载更多</div>
         <van-empty v-if="finished && !list.length" description="没有符合条件的流水" :image-size="70" />
       </van-list>
     </van-pull-refresh>
@@ -634,9 +637,11 @@ onMounted(async () => {
 .batch-left { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #323233; flex: 1; cursor: pointer; }
 .batch-left .van-icon { font-size: 20px; color: #c8c9cc; }
 .batch-left .van-icon.on { color: #1989fa; }
-.log-row { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 12px; padding: 13px 14px; margin-bottom: 8px; }
+.log-row { display: flex; align-items: flex-start; gap: 10px; background: #fff; border-radius: 10px; padding: 11px 12px; margin-bottom: 6px; }
+.load-more { text-align: center; padding: 14px 0 18px; font-size: 13px; color: #1989fa; }
+.list-fill { min-height: calc(100vh - 300px); }
 .dg-swipe { border-radius: 12px; overflow: hidden; }
-.log-point { font-size: 17px; font-weight: 700; color: #07c160; min-width: 46px; }
+.log-point { font-size: 17px; font-weight: 700; color: #07c160; min-width: 42px; padding-top: 2px; }
 .log-point.minus { color: #ee0a24; }
 .log-mid { flex: 1; min-width: 0; }
 .log-name { font-size: 15px; color: #323233; display: flex; align-items: center; gap: 6px; }
@@ -663,7 +668,7 @@ onMounted(async () => {
   margin-right: 5px;
   vertical-align: 1px;
 }
-.log-time { font-size: 11px; color: #c8c9cc; }
+.log-time { font-size: 11px; color: #969799; padding-top: 3px; flex-shrink: 0; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }

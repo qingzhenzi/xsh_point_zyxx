@@ -32,18 +32,18 @@ function render() {
   lastDay = day;
 
   const tile = document.createElement("canvas");
-  tile.width = 240;
-  tile.height = 170;
+  tile.width = 300;
+  tile.height = 230;
   const c = tile.getContext("2d");
   if (!c) return;
   c.translate(tile.width / 2, tile.height / 2);
   c.rotate((-20 * Math.PI) / 180);
-  c.font = "12px -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  c.font = "10.5px -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif";
   c.textAlign = "center";
-  c.fillStyle = "rgba(120, 120, 120, 0.16)";
+  c.fillStyle = "rgba(110, 110, 110, 0.055)";
   // 每行自带上下文：被平铺裁切时单独一行也可溯源
   const lines = [uid ? `${name}#${uid}` : name, oid ? `${org}#${oid}` : org, day].filter(Boolean);
-  lines.forEach((l, i) => c.fillText(l, 0, (i - (lines.length - 1) / 2) * 15));
+  lines.forEach((l, i) => c.fillText(l, 0, (i - (lines.length - 1) / 2) * 13));
   bg.value = `url(${tile.toDataURL("image/png")})`;
 }
 
@@ -70,6 +70,6 @@ onBeforeUnmount(() => {
   pointer-events: none;
   background-repeat: repeat;
   /* 原始 tile 尺寸 240x170 */
-  background-size: 240px 170px;
+  background-size: 300px 230px;
 }
 </style>

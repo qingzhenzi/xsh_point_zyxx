@@ -152,7 +152,7 @@ export function createResume<T>() {
      * finished=是否已加载完；page=下一页页码（直接回写 ref）；
      * go=是否继续自动续拉；list=累计缓冲副本（中途持久化用）。
      */
-    push(list: T[], total: number, pageSize: number, curPage: number, maxPages = 20) {
+    push(list: T[], total: number, pageSize: number, curPage: number, maxPages = 4) {
       buf = [...(buf ?? []), ...list];
       const finished = (buf?.length ?? 0) >= total || list.length < pageSize;
       const page = finished ? curPage : curPage + 1;

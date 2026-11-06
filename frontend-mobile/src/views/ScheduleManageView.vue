@@ -1043,7 +1043,8 @@ onMounted(async () => {
     <van-nav-bar title="日程管理" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="filter-row">
-      <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage()" />
+      <span class="switch-label">{{ active ? "在用日程" : "已归档" }}</span>
+      <van-switch v-model="active" size="20px" @change="() => loadPage()" />
       <van-dropdown-menu class="status-menu">
         <van-dropdown-item v-model="status" :options="statusOptions" @change="() => loadPage()" />
         <van-dropdown-item v-model="expired" :options="expiredOptions" @change="() => loadPage()" />
@@ -1519,7 +1520,8 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.filter-row { display: flex; align-items: center; gap: 12px; padding: 6px 16px 0; }
+.filter-row { display: flex; align-items: center; gap: 8px; padding: 6px 16px 0; }
+.switch-label { font-size: 12px; color: #646566; white-space: nowrap; }
 .status-menu { flex: 1; border-radius: 8px; }
 .sch-row { display: flex; flex-direction: column; gap: 5px; cursor: pointer; }
 .sch-row:active { background: #f2f3f5; }

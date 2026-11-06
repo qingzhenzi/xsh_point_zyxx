@@ -352,12 +352,21 @@ watch(
 .status-chips {
   display: flex;
   gap: 8px;
-  padding: 10px 12px 2px;
+  padding: 10px 28px 2px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
 }
+.status-chips::-webkit-scrollbar { display: none; }
 .chip {
-  padding: 6px 14px;
+  flex: 0 0 auto;
+  padding: 5px 12px;
   border-radius: 14px;
   cursor: pointer;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
 }
 .proxy-owner {
   color: #1989fa;

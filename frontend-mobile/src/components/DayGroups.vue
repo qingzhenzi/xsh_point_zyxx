@@ -64,4 +64,5 @@ const groups = computed(() => {
 .dg-meta { font-size: 12px; color: #969799; }
 .dg-meta b { font-weight: 600; color: #07c160; }
 .dg-meta b.minus { color: #ee0a24; }
+:deep(.van-collapse-item__content) { padding: 8px 12px 2px; }
 </style>
