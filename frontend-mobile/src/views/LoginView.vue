@@ -80,7 +80,7 @@ async function submit() {
   <div class="login-page">
     <div class="login-hero">
       <div class="login-title">组织积分管理</div>
-      <div class="login-sub">移动端</div>
+      <div class="login-sub">登录后查看日程、积分与考勤</div>
     </div>
 
     <div class="login-form">
@@ -184,7 +184,7 @@ async function submit() {
   background: linear-gradient(180deg, #1989fa 0%, #1989fa 32%, #f7f8fa 32%, #f7f8fa 100%);
 }
 .login-hero {
-  padding: calc(48px + var(--safe-top)) 24px 28px;
+  padding: calc(52px + var(--safe-top)) 24px 44px;
   color: #fff;
 }
 .login-title {
@@ -197,7 +197,14 @@ async function submit() {
   margin-top: 4px;
 }
 .login-form {
-  padding: 0 4px;
+  margin: -14px 12px 0;
+  padding: 14px 12px 8px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(25, 137, 250, 0.10);
+}
+.login-form :deep(.van-cell-group--inset) {
+  margin: 0;
 }
 .altcha-wrap {
   margin: 16px auto 0;
@@ -206,12 +213,19 @@ async function submit() {
   justify-content: center;
 }
 .forgot-btn {
-  margin-top: 10px;
+  margin-top: 8px;
   border: none;
   color: #969799;
+  font-size: 12px;
 }
 .login-submit {
-  margin: 20px 16px 0;
+  margin: 18px 4px 0;
+}
+.login-submit :deep(.van-button--block) {
+  height: 44px;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 22px;
 }
 .notices {
   margin: 22px 16px 30px;

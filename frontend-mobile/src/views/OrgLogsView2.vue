@@ -43,6 +43,17 @@ const qTplId = ref("");
 const qDirection = ref<"" | "plus" | "minus">("");
 const qType = ref<"" | "active" | "archive">("");
 const dateFrom = ref("");
+const hasFilter = computed(() => !!(qMemberId.value || qSlotId.value || qTplId.value || qDirection.value || qType.value || dateFrom.value || dateTo.value));
+function resetAll() {
+  qMemberId.value = "";
+  qSlotId.value = "";
+  qTplId.value = "";
+  qDirection.value = "";
+  qType.value = "";
+  dateFrom.value = "";
+  dateTo.value = "";
+  void reload();
+}
 const dateTo = ref("");
 const showDate = ref(false);
 
@@ -461,7 +472,6 @@ onMounted(async () => {
     <!-- 列表（按天折叠，同公示页） -->
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh" :style="batchMode ? 'padding-bottom: 72px' : ''">
       <van-list :loading="loading" :finished="finished" finished-text="没有更多了">
-        <div class="list-fill">
         <DayGroups v-model:active="logGroupsActive" :logs="list">
           <template #row="{ log }">
             <van-swipe-cell :key="log.id" class="dg-swipe">
@@ -471,9 +481,12 @@ onMounted(async () => {
                 </span>
                 <span class="log-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
                 <div class="log-mid">
-                  <div class="log-name">
-                    {{ log.orgMember?.name ?? log.snapshot?.memberName ?? "未知成员" }}
-                    <van-tag v-if="!log.active" plain type="warning" class="arch-tag">已归档</van-tag>
+                  <div class="log-head">
+                    <span class="log-name">
+                      {{ log.orgMember?.name ?? log.snapshot?.memberName ?? "未知成员" }}
+                      <van-tag v-if="!log.active" plain type="warning" class="arch-tag">已归档</van-tag>
+                    </span>
+                    <span class="log-time">{{ new Date(log.createdAt).toLocaleTimeString() }}</span>
                   </div>
                   <div class="log-sub">
                     <span v-if="logSlotName(log)" class="slot-tag">{{ logSlotName(log) }}</span>
@@ -482,7 +495,6 @@ onMounted(async () => {
                     <span v-if="log.attachments?.length" class="att-count">📎{{ log.attachments.length }}</span>
                   </div>
                 </div>
-                <span class="log-time">{{ new Date(log.createdAt).toLocaleTimeString() }}</span>
               </div>
               <template #right>
                 <van-button v-if="!batchMode" square :type="log.active ? 'danger' : 'success'" :text="log.active ? '归档' : '恢复'" class="sq" @click="toggleArchive(log)" />
@@ -490,9 +502,8 @@ onMounted(async () => {
             </van-swipe-cell>
           </template>
         </DayGroups>
-        </div>
         <div v-if="!finished && !loading" class="load-more" @click="loadPage()">加载更多</div>
-        <van-empty v-if="finished && !list.length" description="没有符合条件的流水" :image-size="70" />
+        <van-empty v-if="finished && !list.length" description="没有符合条件的流水" :image-size="70"><van-button v-if="hasFilter" size="small" round plain type="primary" @click="resetAll">清除筛选</van-button></van-empty>
       </van-list>
     </van-pull-refresh>
 
@@ -644,9 +655,10 @@ onMounted(async () => {
 .log-point { font-size: 17px; font-weight: 700; color: #07c160; min-width: 42px; padding-top: 2px; }
 .log-point.minus { color: #ee0a24; }
 .log-mid { flex: 1; min-width: 0; }
-.log-name { font-size: 15px; color: #323233; display: flex; align-items: center; gap: 6px; }
+.log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.log-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; color: #323233; display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .arch-tag { transform: scale(0.85); }
-.log-sub { font-size: 12px; color: #969799; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-sub { margin-top: 3px; font-size: 12px; color: #646566; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-sub .att-count { color: #1989fa; }
 .log-bizdate {
   display: inline-block;
@@ -668,7 +680,7 @@ onMounted(async () => {
   margin-right: 5px;
   vertical-align: 1px;
 }
-.log-time { font-size: 11px; color: #969799; padding-top: 3px; flex-shrink: 0; }
+.log-time { font-size: 11px; color: #969799; flex-shrink: 0; white-space: nowrap; }
 .sq { height: 100%; }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }

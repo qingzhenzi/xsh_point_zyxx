@@ -304,14 +304,15 @@ function fmtDate(iso: string) {
       </div>
     </div>
     <van-list v-show="!loading || logs.length" :loading="loading" :finished="finished" finished-text="没有更多了">
-        <div class="list-fill">
         <DayGroups v-model:active="logGroupsActive" :logs="logs">
           <template #row="{ log }">
             <div class="log-line" @click="openDetail(log)">
               <div class="log-main">
-                <div class="log-title">{{ log.pointTemplate?.name ?? log.note ?? "积分变动" }}</div>
-                <div class="log-note">{{ log.note ?? "" }}<template v-if="log.timeSlot"> · {{ log.timeSlot.name }}</template><span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></div>
-                <div class="log-time">{{ fmtDate(log.createdAt) }}</div>
+                <div class="log-head">
+                  <span class="log-title">{{ log.pointTemplate?.name ?? "积分变动" }}</span>
+                  <span class="log-time">{{ fmtDate(log.createdAt) }}</span>
+                </div>
+                <div class="log-note"><span v-if="log.timeSlot" class="slot-tag">{{ log.timeSlot.name }}</span>{{ log.note || "—" }}<span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></div>
               </div>
               <div class="log-point" :class="log.point >= 0 ? 'plus' : 'minus'">
                 {{ log.point >= 0 ? "+" : "" }}{{ log.point }}
@@ -319,7 +320,6 @@ function fmtDate(iso: string) {
             </div>
           </template>
         </DayGroups>
-        </div>
         <div v-if="!finished && !loading" class="load-more" @click="loadPage()">加载更多</div>
         <van-empty v-if="finished && !logs.length" description="暂无积分流水" />
       </van-list>
@@ -370,6 +370,7 @@ function fmtDate(iso: string) {
 .dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }
 .dt-point.minus { color: #ee0a24; }
 .log-line { cursor: pointer; }
+.slot-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; background: #e8f3ff; color: #1989fa; font-size: 11px; }
 .chip-row { display: flex; gap: 8px; padding: 10px 28px 2px 12px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent); }
 .chip-row::-webkit-scrollbar { display: none; }
 .load-more { text-align: center; padding: 14px 0 18px; font-size: 13px; color: #1989fa; }
@@ -397,12 +398,17 @@ function fmtDate(iso: string) {
   font-size: 12px;
   opacity: 0.8;
 }
-.log-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #f7f8fa; }
+.log-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid #f7f8fa; }
 .log-line:last-child { border-bottom: none; }
+.log-main { flex: 1; min-width: 0; }
+.log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .log-title {
-  font-size: 15px;
+  font-size: 14px;
   color: #323233;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .log-bizdate {
   display: inline-block;
@@ -415,16 +421,20 @@ function fmtDate(iso: string) {
 }
 .log-note {
   font-size: 12px;
-  color: #969799;
-  margin-top: 2px;
-  max-width: 240px;
+  color: #646566;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .log-time {
   font-size: 11px;
-  color: #c8c9cc;
+  color: #969799;
+  flex-shrink: 0;
+  white-space: nowrap;
   margin-top: 3px;
 }
 .log-point {

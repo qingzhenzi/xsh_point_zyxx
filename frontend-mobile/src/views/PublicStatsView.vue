@@ -660,7 +660,6 @@ onMounted(() => {
           <span v-if="hasRange" class="panel-link" @click="clearRecRange">查看全部</span>
         </div>
         <van-list :loading="recLoading" v-model:error="recListError" error-text="加载失败，点击重试" :finished="recFinished" finished-text="没有更多了">
-          <div class="list-fill">
           <DayGroups v-model:active="recActive" :logs="recLogs">
             <template #row="{ log }">
               <div class="rec-row" @click="openRecDetail(log)">
@@ -670,7 +669,6 @@ onMounted(() => {
               </div>
             </template>
           </DayGroups>
-          </div>
           <div v-if="!recFinished && !recLoading" class="load-more" @click="loadRec()">加载更多</div>
           <div v-if="recErr && !recLogs.length" class="load-fail">
             <van-empty image="error" description="流水加载失败" :image-size="50" />
@@ -961,7 +959,7 @@ onMounted(() => {
   font-size: 11px;
 }
 .rec-note { flex: 1; font-size: 12px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rec-time { font-size: 11px; color: #c8c9cc; }
+.rec-time { font-size: 11px; color: #969799; white-space: nowrap; }
 /* 单条流水详情 */
 .log-detail { padding: 22px 18px calc(18px + env(safe-area-inset-bottom)); }
 .ld-point { font-size: 32px; font-weight: 700; color: #07c160; text-align: center; margin-bottom: 16px; }

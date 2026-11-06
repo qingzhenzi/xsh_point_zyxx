@@ -340,7 +340,7 @@ watch(
           </div>
           </div>
         </template>
-        <van-empty v-if="finished && !items.length" :description="emptyText" />
+        <van-empty v-if="finished && !items.length" :description="emptyText"><van-button v-if="ctx.perm('org.schedule.submit')" size="small" round type="primary" @click="goCreate">创建日程</van-button></van-empty>
       </van-list>
     </van-pull-refresh>
   </div>

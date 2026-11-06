@@ -42,6 +42,14 @@ const active = ref(true);
 const status = ref("");
 const q = ref("");
 const expired = ref<"" | "1">("");
+/** 卡片详情展开状态（默认收起，减少每屏信息密度） */
+const expanded = ref<Record<string, boolean>>({});
+function isExpanded(key: string) {
+  return !!expanded.value[key];
+}
+function toggleExpanded(key: string) {
+  expanded.value[key] = !expanded.value[key];
+}
 const statusOptions = [
   { text: "全部状态", value: "" },
   { text: "待完成", value: "pending" },
@@ -1039,7 +1047,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div>
+  <div class="sm-page">
     <van-nav-bar title="日程管理" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <van-search v-model="q" placeholder="搜索日程标题/备注" @update:model-value="onSearch" />
     <div class="filter-row">
@@ -1081,12 +1089,15 @@ onMounted(async () => {
                 <span v-if="g.rows[0].expireTime" class="dot">·</span>
                 <span v-if="g.rows[0].expireTime">{{ fmtDateTime(g.rows[0].expireTime) }} 截止</span>
               </div>
-              <div v-if="tplName(g.rep.pointTemplateId) || workName(g.rep.workTemplateId)" class="sch-meta">
+              <div v-if="isExpanded(g.key) && (tplName(g.rep.pointTemplateId) || workName(g.rep.workTemplateId))" class="sch-meta">
                 <span v-if="tplName(g.rep.pointTemplateId)">奖励：{{ tplName(g.rep.pointTemplateId) }}</span>
                 <span v-if="tplName(g.rep.failPointTemplateId)" class="dot">·</span>
                 <span v-if="tplName(g.rep.failPointTemplateId)">失败：{{ tplName(g.rep.failPointTemplateId) }}</span>
                 <span v-if="workName(g.rep.workTemplateId)" class="dot">·</span>
                 <span v-if="workName(g.rep.workTemplateId)">工作：{{ workName(g.rep.workTemplateId) }}</span>
+              </div>
+              <div class="sch-more" @click.stop="toggleExpanded(g.key)">
+                {{ isExpanded(g.key) ? "收起" : "展开详情" }}<van-icon :name="isExpanded(g.key) ? 'arrow-up' : 'arrow-down'" />
               </div>
             </div>
             <template #right>
@@ -1121,17 +1132,22 @@ onMounted(async () => {
               <div class="sch-meta">
                 <span>时段：{{ g.slotNames.join("、") || "无" }}</span>
               </div>
-              <div v-if="tplName(g.rep.pointTemplateId) || tplName(g.rep.failPointTemplateId) || workName(g.rep.workTemplateId)" class="sch-meta">
+              <div v-if="isExpanded(g.key) && (tplName(g.rep.pointTemplateId) || tplName(g.rep.failPointTemplateId) || workName(g.rep.workTemplateId))" class="sch-meta">
                 <span v-if="tplName(g.rep.pointTemplateId)">奖励：{{ tplName(g.rep.pointTemplateId) }}</span>
                 <span v-if="tplName(g.rep.failPointTemplateId)" class="dot">·</span>
                 <span v-if="tplName(g.rep.failPointTemplateId)">失败：{{ tplName(g.rep.failPointTemplateId) }}</span>
                 <span v-if="workName(g.rep.workTemplateId)" class="dot">·</span>
                 <span v-if="workName(g.rep.workTemplateId)">工作：{{ workName(g.rep.workTemplateId) }}</span>
               </div>
-              <div class="sch-meta">
-                <span v-if="g.expireTime">{{ fmtDateTime(g.expireTime) }} 截止</span>
-                <span v-if="g.expireTime" class="dot">·</span>
-                <span>创建于 {{ fmtDateTime(g.createdAt) }}</span>
+              <template v-if="isExpanded(g.key)">
+                <div class="sch-meta">
+                  <span v-if="g.expireTime">{{ fmtDateTime(g.expireTime) }} 截止</span>
+                  <span v-if="g.expireTime" class="dot">·</span>
+                  <span>创建于 {{ fmtDateTime(g.createdAt) }}</span>
+                </div>
+              </template>
+              <div class="sch-more" @click.stop="toggleExpanded(g.key)">
+                {{ isExpanded(g.key) ? "收起" : "展开详情" }}<van-icon :name="isExpanded(g.key) ? 'arrow-up' : 'arrow-down'" />
               </div>
             </div>
             <template #right>
@@ -1520,6 +1536,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.sm-page { padding-bottom: 96px; }
 .filter-row { display: flex; align-items: center; gap: 8px; padding: 6px 16px 0; }
 .switch-label { font-size: 12px; color: #646566; white-space: nowrap; }
 .status-menu { flex: 1; border-radius: 8px; }
@@ -1528,6 +1545,7 @@ onMounted(async () => {
 .sch-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sch-title { flex: 1; font-size: 15px; font-weight: 500; color: #323233; }
 .sch-meta { font-size: 12px; color: #969799; display: flex; gap: 5px; flex-wrap: wrap; }
+.sch-more { margin-top: 6px; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: #1989fa; }
 .dot { color: #dcdee0; }
 .sq { height: 100%; }
 .sq-wide { width: 74px; font-size: 13px; }

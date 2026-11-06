@@ -582,9 +582,11 @@ onMounted(() => {
   <div>
     <van-nav-bar title="组织配置" left-arrow fixed placeholder safe-area-inset-top @click-left="onBack" />
     <div class="cfg-top">
-      <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="switchActive(active)" />
+      <span class="cfg-top-label">{{ active ? "在用配置" : "已归档配置" }}</span>
+      <van-switch v-model="active" size="20px" @change="switchActive(active)" />
     </div>
     <!-- 组织信息 / 公示设置（owner/superadmin） -->
+    <div class="cfg-sec-title" v-if="ctx.canManage && ctx.org">组织信息与公示</div>
     <van-cell-group inset class="org-cfg" v-if="ctx.canManage && ctx.org">
       <van-cell title="组织信息" :label="ctx.org.description || '点击填写简介'" is-link @click="openOrgEdit">
         <template #value><span class="org-name">{{ ctx.org.name }}</span></template>
@@ -614,6 +616,7 @@ onMounted(() => {
       <van-cell title="导出本组织数据" label="完整备份 / 时间段导出 / XLSX · JSON · CSV" is-link @click="showOrgExport = true" />
       <van-cell title="邮件投递" label="备份/变动报告收件邮箱" is-link @click="openMt" />
     </van-cell-group>
+    <div class="cfg-sec-title">配置项</div>
     <van-tabs v-model:active="tab" sticky swipeable animated>
       <!-- 时段 -->
       <van-tab title="时段">
@@ -628,7 +631,7 @@ onMounted(() => {
               <van-button square :type="s.active ? 'danger' : 'success'" :text="s.active ? '归档' : '恢复'" class="sq" @click="archiveSlot(s)" />
             </template>
           </van-swipe-cell>
-          <van-empty v-if="!slots.length" :description="active ? '暂无时段' : '暂无归档时段'" :image-size="60" />
+          <van-empty v-if="!slots.length" :description="active ? '暂无时段' : '暂无归档时段'" :image-size="60"><van-button v-if="active" size="small" round type="primary" plain @click="openSlot()">新建时段</van-button></van-empty>
         </div>
       </van-tab>
 
@@ -649,7 +652,7 @@ onMounted(() => {
               <van-button square :type="t.active ? 'danger' : 'success'" :text="t.active ? '归档' : '恢复'" class="sq" @click="archiveTpl(t)" />
             </template>
           </van-swipe-cell>
-          <van-empty v-if="!tpls.length" :description="active ? '暂无积分模板' : '暂无归档模板'" :image-size="60" />
+          <van-empty v-if="!tpls.length" :description="active ? '暂无积分模板' : '暂无归档模板'" :image-size="60"><van-button v-if="active" size="small" round type="primary" plain @click="openTpl()">新建积分模板</van-button></van-empty>
         </div>
       </van-tab>
 
@@ -666,7 +669,7 @@ onMounted(() => {
               <van-button square :type="w.active ? 'danger' : 'success'" :text="w.active ? '归档' : '恢复'" class="sq" @click="archiveWork(w)" />
             </template>
           </van-swipe-cell>
-          <van-empty v-if="!works.length" :description="active ? '暂无工作模板' : '暂无归档模板'" :image-size="60" />
+          <van-empty v-if="!works.length" :description="active ? '暂无工作模板' : '暂无归档模板'" :image-size="60"><van-button v-if="active" size="small" round type="primary" plain @click="openWork()">新建工作模板</van-button></van-empty>
         </div>
       </van-tab>
 
@@ -683,7 +686,7 @@ onMounted(() => {
               <van-button square :type="g.active ? 'danger' : 'success'" :text="g.active ? '归档' : '恢复'" class="sq" @click="archiveGroup(g)" />
             </template>
           </van-swipe-cell>
-          <van-empty v-if="!groups.length" :description="active ? '暂无分组' : '暂无归档分组'" :image-size="60" />
+          <van-empty v-if="!groups.length" :description="active ? '暂无分组' : '暂无归档分组'" :image-size="60"><van-button v-if="active" size="small" round type="primary" plain @click="openGroup()">新建分组</van-button></van-empty>
         </div>
       </van-tab>
     </van-tabs>
@@ -925,8 +928,10 @@ onMounted(() => {
 .ox-chip { padding: 6px 12px; border-radius: 999px; background: #f2f3f5; color: #323233; font-size: 13px; cursor: pointer; }
 .ox-chip.on { background: #1989fa; color: #fff; }
 .ox-arch { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; }
-.cfg-top { display: flex; justify-content: flex-end; padding: 10px 16px 0; }
-.cfg-list { padding: 10px 0 80px; }
+.cfg-top { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px 0; }
+.cfg-top-label { font-size: 12px; color: #646566; }
+.cfg-sec-title { padding: 14px 18px 6px; font-size: 13px; font-weight: 600; color: #646566; }
+.cfg-list { padding: 10px 0 112px; }
 .org-cfg { margin-top: 10px; }
 .org-cfg :deep(.van-cell__label) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46vw; }
 .org-name { font-weight: 500; }

@@ -627,7 +627,8 @@ onMounted(() => {
     </van-nav-bar>
     <van-search v-model="q" placeholder="搜索姓名/描述/绑定邮箱" @update:model-value="onSearch" />
     <div class="switch-row">
-      <van-switch v-model="active" size="20px" active-label="在用" inactive-label="已归档" @change="() => loadPage(true)" />
+      <span class="switch-label">{{ active ? "在用成员" : "已归档成员" }}</span>
+      <van-switch v-model="active" size="20px" @change="() => loadPage(true)" />
       <span class="total-hint">共 {{ total }} 人</span>
       <van-tag plain size="large" :type="filterCount ? 'primary' : 'default'" class="filter-tag" @click="openFilter">
         <van-icon name="filter-o" />
@@ -680,7 +681,7 @@ onMounted(() => {
             <van-button square :type="m.active ? 'danger' : 'success'" :text="m.active ? '归档' : '恢复'" class="sq" @click="archiveMember(m)" />
           </template>
         </van-swipe-cell>
-        <van-empty v-if="finished && !members.length" :description="q ? '没有匹配的成员' : active ? '暂无在用成员' : '暂无归档成员'" />
+        <van-empty v-if="finished && !members.length" :description="q ? '没有匹配的成员' : active ? '暂无在用成员' : '暂无归档成员'"><van-button v-if="q" size="small" round plain type="primary" @click="q = ''; onSearch()">清除搜索</van-button></van-empty>
       </van-list>
     </van-pull-refresh>
 
@@ -885,15 +886,16 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.switch-row { display: flex; align-items: center; gap: 12px; padding: 6px 16px; }
+.switch-row { display: flex; align-items: center; gap: 8px; padding: 6px 16px; }
+.switch-label { font-size: 12px; color: #646566; white-space: nowrap; }
 .total-hint { font-size: 12px; color: #969799; }
 .filter-tag { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
-.member-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.member-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 6px; cursor: pointer; }
 .bal { flex-shrink: 0; font-size: 15px; font-weight: 600; color: #07c160; font-variant-numeric: tabular-nums; }
 .bal.neg { color: #ee0a24; }
 .bal-unit { font-size: 10px; font-weight: 400; color: #969799; margin-left: 1px; }
 .member-row:active { background: #f2f3f5; }
-.avatar { width: 42px; height: 42px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 18px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.avatar { width: 38px; height: 38px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 16px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .avatar.inactive { background: #c8c9cc; }
 .info { flex: 1; min-width: 0; }
 .name-line { display: flex; align-items: center; gap: 6px; }
