@@ -120,6 +120,7 @@ const form = reactive({
   templateId: "", // 空 = 自定义
   point: 0,
   content: "",
+  logDate: "", // 发生日期（YYYY-MM-DD）
 });
 
 function openCreate() {
@@ -128,6 +129,7 @@ function openCreate() {
   form.templateId = "";
   form.point = 1;
   form.content = "";
+  form.logDate = "";
   memberQ.value = "";
   showCreate.value = true;
   // 并行拉模板与成员列表（失败不阻断表单）
@@ -188,6 +190,7 @@ async function submit() {
         pointTemplateId: form.templateId || null,
         point: form.point,
         content: form.content.trim(),
+        ...(form.logDate && { logDate: form.logDate }),
       },
       files
     );
@@ -268,6 +271,9 @@ function previewFiles(row: PointRequest) {
 
         <div class="field-label">申请事由</div>
         <van-field v-model="form.content" type="textarea" rows="3" autosize maxlength="2000" show-word-limit placeholder="做了什么工作、为什么申请（必填）" />
+
+        <div class="field-label">发生日期（选填，不填则按入账时间记录）</div>
+        <van-field v-model="form.logDate" type="date" placeholder="选择发生日期" />
 
         <div class="field-label">附件（选填，最多 5 个）</div>
         <van-uploader v-model="upFiles" :max-count="5" accept="*" />

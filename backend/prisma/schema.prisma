@@ -533,6 +533,8 @@ model PointRequest {
   point               Int
   /// 申请事由
   content             String?   @db.Text
+  /// 业务发生日期（申请人指定的发生日期；空 = 申请提交日 / 审核落地时入账时间）
+  logDate             DateTime? @map("log_date")
   /// 审核备注（驳回原因 / 通过说明；审核人可补充）
   reviewContent       String?   @map("review_content")
   /// 实际发放分值（通过后回写；可与申请分值不同）

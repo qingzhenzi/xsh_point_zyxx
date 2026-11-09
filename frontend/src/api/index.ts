@@ -1066,6 +1066,8 @@ export const orgApi = {
       note?: string;
       pointTemplateId?: string;
       timeSlotId?: string;
+      /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 入账时间） */
+      logDate?: string | null;
     },
     files?: File[]
   ) => {
@@ -1180,12 +1182,18 @@ export const orgApi = {
    * 归档/恢复单条积分流水（事务，余额同步）。
    * 归档必须填写原因（archiveReason）；恢复时原因自动清空。
    * 余额 = 全部 active 流水之和；归档该笔退出计算，恢复重新计入。
+   * overrides（仅恢复时有效）：可选传入 point/pointTemplateId/timeSlotId/note 对分值、模板、时段、备注进行更正。
    */
-  archivePointLog: (id: string, active: boolean, reason?: string) =>
+  archivePointLog: (
+    id: string,
+    active: boolean,
+    reason?: string,
+    overrides?: { point?: number; pointTemplateId?: string; timeSlotId?: string; note?: string }
+  ) =>
     request<{ log: PointLog; balance: number }>({
       method: "PATCH",
       url: `/org/manage/point/log/${id}`,
-      data: active ? { active, restoreReason: reason } : { active, archiveReason: reason },
+      data: active ? { active, restoreReason: reason, ...overrides } : { active, archiveReason: reason },
     }),
   /** 批量归档/恢复流水（逐条独立；幂等跳过计成功；恢复原因作为各得分的最新备注） */
   batchArchivePointLog: (ids: string[], active: boolean, reason: string) =>
@@ -1866,6 +1874,8 @@ export interface PointRequest {
   pointTemplate?: { id: string; name: string } | null;
   /** 申请分值 */
   point: number;
+  /** 业务发生日期（申请人指定；空 = 入账时间） */
+  logDate: string | null;
   content: string | null;
   /** 审核意见 */
   reviewContent: string | null;
@@ -1891,6 +1901,8 @@ export interface PointRequestSubmitInput {
   content?: string;
   /** 暂存附件 id（JSON 提交时） */
   attachmentIds?: string[];
+  /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 入账时间） */
+  logDate?: string | null;
 }
 
 export const pointRequestApi = {

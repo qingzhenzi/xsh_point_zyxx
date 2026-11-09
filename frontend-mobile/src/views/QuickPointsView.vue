@@ -140,6 +140,7 @@ onMounted(() => {
 const submitting = ref(false);
 const note = ref("");
 const files = ref<File[]>([]);
+const logDate = ref("");
 
 async function doSubmit() {
   if (pointValue.value == null) return;
@@ -154,6 +155,7 @@ async function doSubmit() {
           ...(tplId.value && { pointTemplateId: tplId.value }),
           ...(slotId.value && { timeSlotId: slotId.value }),
           ...(note.value.trim() && { note: note.value.trim() }),
+          ...(logDate.value.trim() && { logDate: logDate.value.trim() }),
           action: "add",
         },
         files.value.length ? files.value : undefined
@@ -174,6 +176,7 @@ async function doSubmit() {
     slotId.value = "";
     customPoint.value = undefined;
     tplId.value = null;
+    logDate.value = "";
   } else {
     const msg = fail && fail.status === "rejected" ? ((fail.reason as Error)?.message ?? "未知错误") : "未知错误";
     showToast(`成功 ${okCount}/${pickedIds.value.length}，失败：${msg}`);
@@ -280,6 +283,7 @@ async function submit() {
       </div>
 
       <van-field v-model="note" label="备注" placeholder="备注（选填，将记入流水）" class="note-field" />
+      <van-field v-model="logDate" type="date" placeholder="发生日期（选填，不填则按入账时间记录）" class="note-field" />
 
       <div class="form-sec">时段（选填）</div>
       <div class="chips">
@@ -310,6 +314,7 @@ async function submit() {
           <span class="confirm-point" :class="{ minus: (pointValue ?? 0) < 0 }">{{ (pointValue ?? 0) > 0 ? "+" : "" }}{{ pointValue }}</span>
         </div>
         <div v-if="note.trim()" class="confirm-row"><span class="confirm-label">备注</span><span>{{ note }}</span></div>
+        <div v-if="logDate.trim()" class="confirm-row"><span class="confirm-label">发生日期</span><span>{{ logDate }}</span></div>
       </div>
       <div class="step-bar safe-bottom">
         <van-button round @click="step = 1">上一步</van-button>

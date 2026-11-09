@@ -168,7 +168,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           row.content?.trim() ? `申请说明：${row.content.trim()}` : "",
           reviewContent?.trim() ? `审核意见：${reviewContent.trim()}` : "",
         ].filter(Boolean).join("｜") || null,
-        logDate: row.createdAt,
+        logDate: row.logDate ?? row.createdAt,
         operator,
       });
       // 回写落地流水与实际发放分值（溯源）

@@ -27,6 +27,8 @@ const submitSchema = z.object({
   content: z.string().trim().max(2000, "事由最多 2000 字").optional(),
   /** 已独立上传的暂存附件 id 列表（先传后提） */
   attachmentIds: z.array(z.string()).max(10).optional(),
+  /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 申请提交日） */
+  logDate: z.string().optional(),
 });
 
 export async function POST(req: Request) {
@@ -54,7 +56,7 @@ export async function POST(req: Request) {
     }
     const parsed = submitSchema.safeParse(parsedBody);
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { orgId, pointTemplateId, point, content, targetOrgMemberId } = parsed.data;
+    const { orgId, pointTemplateId, point, content, targetOrgMemberId, logDate } = parsed.data;
     const stagingIds = parsed.data.attachmentIds ?? [];
 
     // 权限：绑定账号且有「积分申请」权限点（owner / superadmin 天然全有）
@@ -96,6 +98,14 @@ export async function POST(req: Request) {
       if (staged.length !== stagingIds.length) return fail("部分上传附件已失效或不存在，请重新上传", 400);
     }
 
+    // 业务发生日期：解析 ISO 日期字符串（如 2026-11-04），按当日 00:00 入库；空 = 入账时间
+    let requestLogDate: Date | null = null;
+    if (logDate) {
+      const d = new Date(`${logDate}T00:00:00`);
+      if (isNaN(d.getTime())) return fail("发生日期格式非法", 400);
+      requestLogDate = d;
+    }
+
     // 落库（附件失败不影响主记录：保存失败回滚附件文件）
     const savedFiles: string[] = [];
     try {
@@ -109,6 +119,7 @@ export async function POST(req: Request) {
           ...(tpl ? { pointTemplateId: tpl.id } : {}),
           point,
           content: content || null,
+          ...(requestLogDate && { logDate: requestLogDate }),
           ...(savedFiles.length || staged.length
             ? {
                 attachments: {

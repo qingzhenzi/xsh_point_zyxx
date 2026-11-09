@@ -11,7 +11,13 @@ const props = defineProps<{ orgId: string }>();
 const list = ref<PointLog[]>([]);
 const total = ref(0);
 const loading = ref(false);
+const loadingMore = ref(false);
 const recalcing = ref(false);
+
+/** 当前页码（用于“加载更多”追加） */
+let currentPage = 1;
+/** 是否还有更多数据 */
+const hasMore = ref(true);
 
 /** 按流水重算组织全部成员余额（修复历史余额与流水不一致） */
 async function recalcBalance() {
@@ -46,8 +52,7 @@ async function recalcBalance() {
 }
 const query = reactive({
   orgMemberId: "",
-  page: 1,
-  pageSize: 20,
+  pageSize: 50, // 首屏一次多加载一些，减少翻页次数
   type: "" as "" | "active" | "archive",
   timeSlotId: "",
 });
@@ -76,23 +81,45 @@ function buildParams() {
   };
 }
 
+/** 加载第一页（替换当前列表，用于初始化与筛选后刷新） */
 async function load() {
-  loading.value = true;
+  currentPage = 1;
+  hasMore.value = true;
+  list.value = [];
+  await loadPage(currentPage);
+}
+
+/** 加载指定页并追加到列表（“加载更多”用） */
+async function loadPage(page: number) {
+  loading.value = page === 1;
+  loadingMore.value = page > 1;
   try {
     const data = await orgApi.listPointLogs(props.orgId, {
       ...buildParams(),
-      page: query.page,
+      page,
       pageSize: query.pageSize,
     });
-    list.value = data.list;
+    if (page === 1) {
+      list.value = data.list;
+    } else {
+      list.value = [...list.value, ...data.list];
+    }
     total.value = data.total;
+    hasMore.value = list.value.length < data.total;
   } finally {
     loading.value = false;
+    loadingMore.value = false;
   }
 }
 
+/** 加载更多（追加下一页） */
+async function loadMore() {
+  if (loadingMore.value || !hasMore.value) return;
+  currentPage += 1;
+  await loadPage(currentPage);
+}
+
 function applyFilter() {
-  query.page = 1;
   load();
 }
 
@@ -101,7 +128,6 @@ function resetFilter() {
   query.type = "";
   query.timeSlotId = "";
   dateRange.value = null;
-  query.page = 1;
   load();
 }
 
@@ -381,13 +407,14 @@ defineExpose({ reload: load });
     </el-table>
 
     <div class="pager">
-      <el-pagination
-        layout="total, prev, pager, next"
-        :total="total"
-        :page-size="query.pageSize"
-        v-model:current-page="query.page"
-        @current-change="load"
-      />
+      <div v-if="list.length === 0 && total === 0" class="empty-hint">暂无流水</div>
+      <div v-else-if="hasMore.value" class="load-more-bar">
+        <el-button type="primary" :loading="loadingMore" @click="loadMore" icon="Plus">加载更多</el-button>
+        <span class="load-more-tip">共 {{ total }} 条 · 已显示 {{ list.length }} 条</span>
+      </div>
+      <div v-else class="load-more-bar loaded-all">
+        <span class="loaded-tip">已加载全部 {{ total }} 条</span>
+      </div>
     </div>
 
     <!-- 流水详情 -->
@@ -656,4 +683,9 @@ defineExpose({ reload: load });
 :deep(.archived-row) {
   opacity: 0.55;
 }
+.pager { display: flex; justify-content: center; gap: 12px; padding: 16px 0; }
+.load-more-bar { display: flex; align-items: center; gap: 10px; }
+.load-more-tip { color: var(--app-text-muted); font-size: 13px; }
+.loaded-tip { color: var(--app-text-muted); font-size: 13px; }
+.empty-hint { text-align: center; color: var(--app-text-muted); padding: 24px 0; font-size: 14px; }
 </style>

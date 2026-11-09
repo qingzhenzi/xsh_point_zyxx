@@ -3,7 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { ok, fail, handleError } from "@/lib/response";
 import { getPagination } from "@/lib/pagination";
 
-/** 成员端个人积分流水（仅自己的；仅未归档） */
+/** 成员端个人积分流水（仅自己的；type=active 未归档 / type=archive 仅归档 / type=all 全部） */
 export async function GET(req: Request) {
   try {
     const auth = await requireUser();
@@ -22,15 +22,18 @@ export async function GET(req: Request) {
     const { page, pageSize, skip, take } = getPagination(sp);
     const startDate = sp.get("startDate");
     const endDate = sp.get("endDate");
+    const type = sp.get("type"); // "active" | "archive" | "all"
     const createdAtFilter: { gte?: Date; lte?: Date } = {};
     if (startDate) createdAtFilter.gte = new Date(`${startDate}T00:00:00`);
     if (endDate) createdAtFilter.lte = new Date(`${endDate}T23:59:59.999`);
-    const where = {
+    const where: Record<string, unknown> = {
       orgId,
       orgMemberId: member.id,
-      active: true,
       ...(Object.keys(createdAtFilter).length && { createdAt: createdAtFilter }),
     };
+    if (type === "active") where.active = true;
+    else if (type === "archive") where.active = false;
+    // type=all：不过滤 active
     const [total, list] = await Promise.all([
       prisma.pointLog.count({ where }),
       prisma.pointLog.findMany({

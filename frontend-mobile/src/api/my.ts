@@ -20,6 +20,7 @@ export interface MySummary {
 export interface MyPointLog {
   id: string;
   point: number;
+  active: boolean;
   note: string | null;
   /** 业务发生日期（考勤=打卡日、日程=提交日、积分申请=申请日；空=入账时间） */
   logDate?: string | null;
@@ -45,8 +46,8 @@ export interface MyPointLogDetail extends MyPointLog {
 export const myApi = {
   /** 我的成员档案 + 余额/待办概要 */
   summary: (orgId: string) => request<MySummary>({ method: "GET", url: "/org/my", params: { orgId } }),
-  /** 我的积分流水（分页；支持时间范围筛选） */
-  pointLogs: (orgId: string, params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }) =>
+  /** 我的积分流水（分页；支持时间范围筛选；type=active 未归档 / type=archive 仅归档 / type=all 全部） */
+  pointLogs: (orgId: string, params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string; type?: "active" | "archive" | "all" }) =>
     request<Paged<MyPointLog>>({ method: "GET", url: "/org/my/point-logs", params: { orgId, ...params } }),
   /** 我的单条流水详情（含快照/附件；仅本人） */
   pointLogDetail: (id: string, orgId: string) =>

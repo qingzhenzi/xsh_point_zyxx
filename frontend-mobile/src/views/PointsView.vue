@@ -2,6 +2,7 @@
 import { onActivated, onMounted, ref, watch } from "vue";
 import { showToast } from "vant";
 import { myApi, type MyPointLog, type MyPointLogDetail, type MySummary } from "@app/api/my";
+import { orgApi, type PointTemplate, type TimeSlot } from "@/api";
 import { fmtDate } from "@app/utils/datetime";
 import DayGroups from "@app/components/DayGroups.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
@@ -64,6 +65,7 @@ async function loadPage(reset = false) {
         pageSize,
         ...(dateFrom.value && { startDate: dateFrom.value }),
         ...(dateTo.value && { endDate: dateTo.value }),
+        ...(logType.value !== "all" && { type: logType.value }),
       })
     );
     if (!L.is(s)) return; // 快速切日期/tab 时旧响应后到，丢弃
@@ -125,6 +127,64 @@ function openDetail(l: MyPointLog) {
     });
 }
 
+/* ---------- 恢复积分（可更正新的时间段、分值、模板、备注；完整留痕） ---------- */
+function openRestore(l: MyPointLog) {
+  detail.value = l;
+  showDetail.value = false;
+  restoreId.value = l.id;
+  restorePoint.value = l.point;
+  restoreTplId.value = l.pointTemplate?.id ?? null;
+  restoreSlotId.value = l.timeSlot?.id ?? "";
+  restoreLogDate.value = l.logDate ?? "";
+  restoreNote.value = l.note ?? "";
+  restoreReason.value = "";
+  dialogMode.value = l.active ? 'correct' : 'restore';
+  restoreShow.value = true;
+}
+
+async function doRestore() {
+  if (!restoreId.value || !ctx.orgId) return;
+  // 仅“恢复”（归档→激活）需要必填恢复原因；原地修正不强制
+  if (dialogMode.value === 'restore' && !restoreReason.value.trim()) return showToast("恢复原因必填");
+
+  const tpl = templates.value.find((t) => t.id === restoreTplId.value);
+  // 范围分模板校验
+  if (restoreTplId.value && tpl && tpl.minPoint != null && tpl.maxPoint != null) {
+    if (restorePoint.value < tpl.minPoint || restorePoint.value > tpl.maxPoint) {
+      return showToast(`分值需在 ${tpl.minPoint} ~ ${tpl.maxPoint} 之间`);
+    }
+  }
+
+  restoring.value = true;
+  try {
+    await orgApi.archivePointLog(
+      restoreId.value,
+      true,
+      restoreReason.value.trim() || undefined,
+      {
+        point: restorePoint.value,
+        ...(restoreTplId.value && { pointTemplateId: restoreTplId.value }),
+        ...(restoreSlotId.value && { timeSlotId: restoreSlotId.value }),
+        ...(restoreNote.value.trim() && { note: restoreNote.value.trim() }),
+        ...(restoreLogDate.value.trim() && { logDate: restoreLogDate.value.trim() }),
+      }
+    );
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: dialogMode.value === 'correct' ? "已修正" : "已恢复" });
+    restoreShow.value = false;
+    // 刷新列表（保持当前类型筛选）
+    loadPage(true);
+    // 重新拉取详情（如仍在详情页）
+    if (detail.value?.id === restoreId.value) {
+      detail.value = null;
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "操作失败");
+  } finally {
+    restoring.value = false;
+  }
+}
+
 async function onRefresh() {
   navigator.vibrate?.(10);
   await withRefresh(refreshing, async () => {
@@ -147,7 +207,27 @@ type RangeKey = "all" | "today" | "yesterday" | "7d" | "30d" | "thisMonth" | "cu
 const rangeKey = ref<RangeKey>("all");
 const dateFrom = ref("");
 const dateTo = ref("");
-const showDate = ref(false);
+const showDate = ref("");
+
+/** 流水类型筛选：active 未归档 / archive 归档 / all 全部 */
+const logType = ref<"active" | "archive" | "all">("active");
+
+/** 恢复对话框所需的选项数据 */
+const templates = ref<PointTemplate[]>([]);
+const slots = ref<TimeSlot[]>([]);
+const tplOptionsLoaded = ref(false);
+
+/** 恢复对话框状态 */
+const restoreShow = ref(false);
+const dialogMode = ref<'restore' | 'correct'>('restore'); // restore=归档→激活 / correct=原地修正
+const restoreId = ref("");
+const restorePoint = ref(0);
+const restoreTplId = ref<string | null>(null);
+const restoreSlotId = ref("");
+const restoreLogDate = ref("");
+const restoreNote = ref("");
+const restoreReason = ref("");
+const restoring = ref(false);
 
 function fmtDay(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -210,6 +290,15 @@ onMounted(() => {
   loadPage(true);
   resumeBoot = false;
   loadSummary(); // 网络拉新，不阻塞渲染
+  // 预加载模板与时段（供恢复对话框使用，失败不阻断）
+  if (ctx.orgId && !tplOptionsLoaded.value) {
+    Promise.all([
+      orgApi.listTemplates(ctx.orgId, { page: 1, pageSize: 100, active: true }).then((d) => (templates.value = d.list)),
+      orgApi.listTimeSlots(ctx.orgId, { page: 1, pageSize: 100, active: true }).then((d) => (slots.value = d.list)),
+    ])
+      .then(() => { tplOptionsLoaded.value = true; })
+      .catch(() => { tplOptionsLoaded.value = true; });
+  }
   document.addEventListener("visibilitychange", onVisible);
 });
 
@@ -294,6 +383,13 @@ function fmtDate(iso: string) {
         <span class="chip" :class="{ on: rangeKey === 'custom' }" @click="pickRange('custom')">自定义</span>
       </div>
 
+      <!-- 流水类型筛选：未归档 / 归档 / 全部 -->
+      <div class="chip-row type-chip-row">
+        <span class="chip" :class="{ on: logType === 'active' }" @click="logType = 'active'; loadPage(true)">未归档</span>
+        <span class="chip" :class="{ on: logType === 'archive' }" @click="logType = 'archive'; loadPage(true)">归档</span>
+        <span class="chip" :class="{ on: logType === 'all' }" @click="logType = 'all'; loadPage(true)">全部</span>
+      </div>
+
       <div v-if="loading && !logs.length && !finished" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
         <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
@@ -310,6 +406,7 @@ function fmtDate(iso: string) {
               <div class="log-main">
                 <div class="log-head">
                   <span class="log-title">{{ log.pointTemplate?.name ?? "积分变动" }}</span>
+                  <span v-if="!log.active" class="archive-tag">已归档</span>
                   <span class="log-time">{{ fmtDate(log.createdAt) }}</span>
                 </div>
                 <div class="log-note"><span v-if="log.timeSlot" class="slot-tag">{{ log.timeSlot.name }}</span>{{ log.note || "—" }}<span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></div>
@@ -358,7 +455,61 @@ function fmtDate(iso: string) {
             <PointAttaches :attachments="detail.attachments" />
           </van-cell-group>
         </template>
+        <!-- 归档流水可恢复；激活流水可原地修正（分值/模板/时段/日期/备注），完整留痕 -->
+        <div v-if="!detail.active" class="restore-bar">
+          <van-button type="primary" round block @click="openRestore(detail)">恢复该笔积分</van-button>
+        </div>
+        <div v-if="detail.active" class="restore-bar">
+          <van-button type="primary" round block @click="openRestore(detail)">修正该笔积分</van-button>
+        </div>
       </template>
+    </van-popup>
+
+    <!-- 恢复积分对话框（可更正新的时间段、分值、模板、备注；恢复原因必填，完整留痕） -->
+    <van-popup :show="restoreShow" position="bottom" round :style="{ maxHeight: '92vh' }" @update:show="(v: boolean) => (restoreShow = v)">
+      <div class="popup-head">
+        <span class="popup-title">{{ dialogMode === 'correct' ? '修正积分' : '恢复积分' }}</span>
+        <van-icon name="cross" size="20" @click="restoreShow = false" />
+      </div>
+      <div class="popup-body">
+        <div class="field-label">积分对象</div>
+        <div class="d-row">{{ detail?.snapshot?.memberName ?? "成员" }}</div>
+
+        <div class="field-label">分值（正数加分，负数扣分，0 分仅记录）</div>
+        <van-stepper v-model.number="restorePoint" step="1" :min="-999999" :max="999999" input-width="72px" button-size="30px" />
+
+        <div class="field-label">积分模板</div>
+        <div class="tpl-chips">
+          <span class="tpl-chip" :class="{ on: restoreTplId === null }" @click="restoreTplId = null">自定义</span>
+          <span v-for="t in templates" :key="t.id" class="tpl-chip" :class="{ on: restoreTplId === t.id }" @click="restoreTplId = t.id">
+            {{ t.name }}
+            <em class="tpl-pt">{{ t.minPoint == null && t.maxPoint == null ? t.point : `${t.minPoint ?? "−"}~${t.maxPoint ?? "+"}` }}</em>
+          </span>
+          <span v-if="!templates.length" class="tpl-empty">无可用模板</span>
+        </div>
+        <van-field v-if="restoreTplId === null" v-model.number="restorePoint" type="number" label="自定义分值" placeholder="正数发放 / 负数扣除" />
+        <van-field v-else-if="templates.find((t) => t.id === restoreTplId)?.minPoint != null || templates.find((t) => t.id === restoreTplId)?.maxPoint != null" v-model.number="restorePoint" type="number" label="分值" :placeholder="`默认 ${templates.find((t) => t.id === restoreTplId)?.point}`" />
+
+        <div class="field-label">时段（选填）</div>
+        <div class="chips">
+          <span class="chip" :class="{ on: !restoreSlotId }" @click="restoreSlotId = ''">不指定</span>
+          <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: restoreSlotId === s.id }" @click="restoreSlotId = s.id">{{ s.name }}</span>
+          <span v-if="!slots.length" class="chip-empty">暂无可用时段</span>
+        </div>
+
+        <div class="field-label">发生日期（选填，不填则保留原日期）</div>
+        <van-field v-model="restoreLogDate" type="date" placeholder="选择发生日期" />
+
+        <div class="field-label">备注（选填）</div>
+        <van-field v-model="restoreNote" type="textarea" rows="2" autosize placeholder="备注（将记入流水）" />
+
+        <div class="field-label">{{ dialogMode === 'correct' ? '修正说明（选填）' : '恢复原因（必填，将作为变更留痕）' }}</div>
+        <van-field v-model="restoreReason" type="textarea" rows="2" autosize :maxlength="100" show-word-limit :placeholder="dialogMode === 'correct' ? '说明修正理由（选填）' : '说明恢复理由，如「原扣分误操作已更正」'" />
+      </div>
+      <div class="popup-foot">
+        <van-button block round plain @click="restoreShow = false">取消</van-button>
+        <van-button block round type="primary" :loading="restoring" @click="doRestore">{{ dialogMode === 'correct' ? '确认修正' : '确认恢复' }}</van-button>
+      </div>
     </van-popup>
   </div>
 </template>
@@ -371,6 +522,7 @@ function fmtDate(iso: string) {
 .dt-point.minus { color: #ee0a24; }
 .log-line { cursor: pointer; }
 .slot-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; background: #e8f3ff; color: #1989fa; font-size: 11px; }
+.archive-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; background: #ffe5e5; color: #ee0a24; font-size: 11px; border: 1px solid #ffb3b3; }
 .chip-row { display: flex; gap: 8px; padding: 10px 28px 2px 12px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent); }
 .chip-row::-webkit-scrollbar { display: none; }
 .load-more { text-align: center; padding: 14px 0 18px; font-size: 13px; color: #1989fa; }
@@ -447,4 +599,34 @@ function fmtDate(iso: string) {
 .log-point.minus {
   color: #ee0a24;
 }
+
+/* 流水类型筛选行 */
+.type-chip-row { display: flex; gap: 8px; padding: 2px 28px 2px 12px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; margin-top: 4px; }
+.type-chip-row::-webkit-scrollbar { display: none; }
+
+/* 恢复按钮栏（归档详情弹层底部） */
+.restore-bar { padding: 12px 16px 4px; text-align: center; }
+
+/* 恢复对话框头部 */
+.popup-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; }
+.popup-title { font-weight: 600; font-size: 16px; }
+
+/* 恢复对话框主体 */
+.popup-body { overflow-y: auto; padding: 0 16px 12px; flex: 1; }
+.field-label { margin: 12px 0 6px; font-size: 13px; color: #646566; }
+.d-row { padding: 10px; background: #f7f8fa; border-radius: 8px; font-size: 13px; color: #323233; }
+
+/* 模板选择芯片 */
+.tpl-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.tpl-chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #dcdee0; border-radius: 8px; padding: 6px 10px; font-size: 13px; color: #323233; cursor: pointer; }
+.tpl-chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.tpl-chip em { font-style: normal; color: #969799; margin-left: 4px; font-size: 12px; }
+.tpl-empty { font-size: 12px; color: #c8c9cc; }
+
+/* 时段芯片 */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 6px; }
+.chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; cursor: pointer; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.chip-empty { font-size: 12px; color: #c8c9cc; }
+</style>
 </style>

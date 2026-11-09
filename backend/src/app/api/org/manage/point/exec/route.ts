@@ -17,6 +17,8 @@ const schema = z.object({
   note: z.string().optional(),
   pointTemplateId: z.string().optional(), // 关联积分模板（可选）
   timeSlotId: z.string().optional(), // 关联时段（可选）
+  /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 入账时间） */
+  logDate: z.string().optional(),
 });
 
 /**
@@ -53,7 +55,7 @@ export async function POST(req: Request) {
     const parsed = schema.safeParse(parsedBody);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, orgMemberId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
+    const { orgId, orgMemberId, action, point, note, pointTemplateId, timeSlotId, logDate } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.point.exec");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
@@ -79,6 +81,14 @@ export async function POST(req: Request) {
       const found = await prisma.timeSlot.findFirst({ where: { id: timeSlotId, orgId } });
       if (!found) return fail("时段不存在", 404);
       slot = { name: found.name, startTime: found.startTime, endTime: found.endTime };
+    }
+
+    // 业务发生日期：解析 ISO 日期字符串（如 2026-11-04），按当日 00:00 入库；空 = 入账时间
+    let logDateValue: Date | null = null;
+    if (logDate) {
+      const d = new Date(`${logDate}T00:00:00`);
+      if (isNaN(d.getTime())) return fail("发生日期格式非法", 400);
+      logDateValue = d;
     }
 
     const orgMember = await prisma.orgMember.findFirst({ where: { id: orgMemberId, orgId } });
@@ -150,6 +160,7 @@ export async function POST(req: Request) {
           point: delta,
           note,
           active: true,
+          ...(logDateValue && { logDate: logDateValue }),
           snapshot: snapshot as unknown as Prisma.InputJsonValue,
           ...(pointTemplateId && { pointTemplateId }),
           ...(timeSlotId && { timeSlotId }),
