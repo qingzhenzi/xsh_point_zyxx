@@ -52,7 +52,16 @@ async function load() {
 const showIssue = ref(false);
 const templates = ref<PointTemplate[]>([]);
 const slots = ref<TimeSlot[]>([]);
-const issueForm = ref({ tplId: "", point: undefined as number | undefined, note: "", slotId: "" });
+const issueForm = ref({ tplId: "", point: undefined as number | undefined, note: "", slotId: "", logDate: "" });
+/** 发生日期：项目统一 van-calendar（替代原生 type=date） */
+const showIssueCal = ref(false);
+const issueCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const issueCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onIssueDateConfirm(d: Date | Date[]) {
+  const x = d as Date;
+  issueForm.value.logDate = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  showIssueCal.value = false;
+}
 // 切到固定分模板时，分值自动对齐模板（避免残留其他模板/自定义分值，提交被服务端范围校验拒绝）
 watch(
   () => issueForm.value.tplId,
@@ -65,7 +74,7 @@ const issueFiles = ref<File[]>([]);
 const issueSaving = ref(false);
 
 async function openIssue() {
-  issueForm.value = { tplId: "", point: undefined, note: "", slotId: "" };
+  issueForm.value = { tplId: "", point: undefined, note: "", slotId: "", logDate: "" };
   issueFiles.value = [];
   if (!templates.value.length || !slots.value.length) {
     const [t, s] = await Promise.all([
@@ -105,6 +114,7 @@ async function doIssue() {
         note: issueForm.value.note.trim() || undefined,
         pointTemplateId: issueForm.value.tplId || undefined,
         timeSlotId: issueForm.value.slotId || undefined,
+        ...(issueForm.value.logDate && { logDate: issueForm.value.logDate }),
       },
       issueFiles.value.length ? issueFiles.value : undefined
     );
@@ -518,6 +528,11 @@ onMounted(() => {
         </div>
         <van-cell-group inset>
           <van-field v-model="issueForm.note" label="备注" placeholder="选填" maxlength="50" />
+          <van-field :model-value="issueForm.logDate" readonly is-link label="发生日期" placeholder="选填，不填按入账时间" @click="showIssueCal = true">
+            <template #button>
+              <van-icon v-if="issueForm.logDate" name="clear" class="date-clear" @click.stop="issueForm.logDate = ''" />
+            </template>
+          </van-field>
         </van-cell-group>
         <div class="form-sec">附件（选填）</div>
         <FilesUpload v-model="issueFiles" />
@@ -621,10 +636,23 @@ onMounted(() => {
       :confirm-type="archKind === 'log' && archMode === 'restore' ? 'primary' : 'danger'"
       @confirm="confirmArchive"
     />
+    <!-- 发生日期选择（项目统一 van-calendar） -->
+    <van-calendar
+      :show="showIssueCal"
+      type="single"
+      :min-date="issueCalMin"
+      :max-date="issueCalMax"
+      :allow-same-day="true"
+      title="选择发生日期"
+      color="#1989fa"
+      @confirm="onIssueDateConfirm"
+      @update:show="(v: boolean) => (showIssueCal = v)"
+    />
   </div>
 </template>
 
 <style scoped>
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .profile-card { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .avatar { width: 52px; height: 52px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 22px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .avatar.inactive { background: #c8c9cc; }

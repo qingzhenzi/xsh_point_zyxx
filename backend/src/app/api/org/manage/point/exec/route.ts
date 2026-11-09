@@ -8,6 +8,7 @@ import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { notifyPointLog } from "@/lib/notify";
 import { lockBalance } from "@/lib/pglock";
+import { roundPoint } from "@/lib/point";
 
 const schema = z.object({
   orgId: z.string().min(1),
@@ -133,7 +134,7 @@ export async function POST(req: Request) {
         _sum: { point: true },
         where: { orgMemberId, active: true },
       });
-      const balance = (sum._sum.point ?? 0) + delta;
+      const balance = roundPoint((sum._sum.point ?? 0) + delta);
       await tx.point.upsert({
         where: { orgMemberId },
         create: { orgId, orgMemberId, point: balance },
@@ -148,7 +149,7 @@ export async function POST(req: Request) {
           timeSlotName: slot.name,
           ...(slot.startTime && slot.endTime && { timeSlotRange: `${slot.startTime}~${slot.endTime}` }),
         }),
-        balanceBefore: balance - delta,
+        balanceBefore: roundPoint(balance - delta),
         balanceAfter: balance,
         operator: { id: auth.user.id, name: auth.user.name },
       };
@@ -207,6 +208,8 @@ export async function POST(req: Request) {
       note: note ?? null,
       templateName: tpl?.name ?? null,
       slotName: slot?.name ?? null,
+      logDate: logDateValue,
+      balanceBefore: roundPoint(result.balance - point),
       balanceAfter: result.balance,
       operatorName: auth.user.name,
     }).catch((err) => console.error("[notify] 积分变动邮件入队失败:", err));

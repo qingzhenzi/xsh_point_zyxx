@@ -535,6 +535,16 @@ const reviewForm = ref({
   /** 结评时段（多时段日程可选：本次覆盖哪些时段，各记一条状态事件） */
   slotIds: [] as string[],
 });
+/** 业务发生日期（选填；空 = 提交日） */
+const reviewLogDate = ref("");
+const showReviewCal = ref(false);
+const reviewCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const reviewCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onReviewDateConfirm(d: Date | Date[]) {
+  const x = d as Date;
+  reviewLogDate.value = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  showReviewCal.value = false;
+}
 const showReview = computed({
   get: () => reviewTargets.value.length > 0,
   set: (v: boolean) => {
@@ -574,11 +584,13 @@ function openReviewSingle(s: Schedule) {
   reviewTargets.value = [s];
   // 默认全选时段（存 timeSlotId，提交时逐成员映射到各自的时段记录）：多时段日程按时段结评，每个时段各记一条状态记录并独立发分
   reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: [...new Set((s.slots ?? []).map((x) => x.timeSlotId))] };
+  reviewLogDate.value = "";
 }
 function openBatchReview() {
   if (!selPending.value.length) return showToast("请先勾选进行中的成员");
   reviewTargets.value = selPending.value;
   reviewForm.value = { targetType: "done", point: undefined, content: "", slotIds: timeSlotUnion(selPending.value).map((s) => s.timeSlotId) };
+  reviewLogDate.value = "";
   showBatch.value = false;
 }
 async function doReview() {
@@ -589,7 +601,7 @@ async function doReview() {
   if (reviewForm.value.targetType !== "reject" && reviewForm.value.point != null) {
     // 与后端一致：分值必须是非 0 整数；留空按各成员模板默认分（批量时逐成员按其模板范围校验，超限跳过并提示）
     const p = reviewForm.value.point;
-    if (!Number.isInteger(p) || p === 0) return showToast("调整分值需为非 0 整数，或留空按模板默认分");
+    if (!Number.isFinite(p) || p === 0) return showToast("调整分值需为非 0 数字，或留空按模板默认分");
   }
   saving.value = true;
   let okN = 0;
@@ -631,6 +643,7 @@ async function doReview() {
         targetType: reviewForm.value.targetType as "done" | "failed",
         point: reviewForm.value.point ?? undefined,
         content: reviewForm.value.content.trim(),
+        ...(reviewLogDate.value && { logDate: reviewLogDate.value }),
         ...(timeSlotIds?.length && { timeSlotIds }),
       };
     };
@@ -822,7 +835,7 @@ async function doProxyBatch() {
   const f = proxyBatchForm.value;
   if (!proxyBatchTargets.value.length) return;
   if (!f.slotIds.length) return showToast("请至少选择一个时段");
-  if (f.point != null && (!Number.isInteger(f.point) || f.point === 0)) return showToast("期望分值需为非 0 整数，或留空按模板默认分");
+  if (f.point != null && (!Number.isFinite(f.point) || f.point === 0)) return showToast("期望分值需为非 0 数字，或留空按模板默认分");
   if (proxyBatchAllowPoint.value && f.point != null && proxyBatchTpl.value) {
     const { minPoint, maxPoint } = proxyBatchTpl.value;
     if ((minPoint != null && f.point < minPoint) || (maxPoint != null && f.point > maxPoint))
@@ -1506,6 +1519,11 @@ onMounted(async () => {
       </template>
       <van-cell-group v-if="reviewForm.targetType !== 'reject'" inset>
         <PointField v-model="reviewForm.point" optional label="调整分值" placeholder="留空 = 模板默认分" />
+        <van-field :model-value="reviewLogDate" readonly is-link label="发生日期" placeholder="选填，不填按提交日" @click="showReviewCal = true">
+          <template #button>
+            <van-icon v-if="reviewLogDate" name="clear" class="date-clear" @click.stop="reviewLogDate = ''" />
+          </template>
+        </van-field>
       </van-cell-group>
       <div v-if="reviewForm.targetType !== 'reject' && reviewTargets.length > 1" class="form-hint">调整分值对每名成员生效，需在各成员模板范围内，超限成员将跳过并提示</div>
       <van-cell-group inset>
@@ -1534,9 +1552,22 @@ onMounted(async () => {
       </div>
     </van-popup>
   </div>
+  <!-- 发生日期选择（项目统一 van-calendar） -->
+  <van-calendar
+    :show="showReviewCal"
+    type="single"
+    :min-date="reviewCalMin"
+    :max-date="reviewCalMax"
+    :allow-same-day="true"
+    title="选择发生日期"
+    color="#1989fa"
+    @confirm="onReviewDateConfirm"
+    @update:show="(v: boolean) => (showReviewCal = v)"
+  />
 </template>
 
 <style scoped>
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .sm-page { padding-bottom: 96px; }
 .filter-row { display: flex; align-items: center; gap: 8px; padding: 6px 16px 0; }
 .switch-label { font-size: 12px; color: #646566; white-space: nowrap; }

@@ -22,6 +22,8 @@ const reviewSchema = z.object({
   noPoint: z.boolean().optional(),
   /** 直审附件（先传后提：暂存附件 id，挂到自提自批/回写的申请事件上，成员端申请记录可见） */
   attachmentIds: z.array(z.string()).max(5).optional(),
+  /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 提交日即日程创建日） */
+  logDate: z.string().optional(),
 });
 
 /**
@@ -40,7 +42,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!auth.ok) return fail(auth.error, auth.status);
     const parsed = reviewSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { targetType, point, content, timeSlotIds, noPoint, attachmentIds = [] } = parsed.data;
+    const { targetType, point, content, timeSlotIds, noPoint, attachmentIds = [], logDate: logDateInput } = parsed.data;
+    let customLogDate: Date | null = null;
+    if (logDateInput) {
+      const d = new Date(`${logDateInput}T00:00:00`);
+      if (isNaN(d.getTime())) return fail("发生日期格式非法", 400);
+      customLogDate = d;
+    }
     const { id } = await params;
 
     const schedule = await prisma.schedule.findUnique({ where: { id }, include: { slots: { include: { timeSlot: { select: { name: true } } } } } });
@@ -126,7 +134,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       }
       const snapshot = await buildScheduleSnapshot(tx, schedule);
       // 流水备注附当时的日程备注与审核意见；业务日期 = 提交日
-      const logDate = schedule.createdAt;
+      const logDate = customLogDate ?? schedule.createdAt;
       const noteSuffix = [
         schedule.content?.trim() ? `备注：${schedule.content.trim()}` : "",
         content?.trim() ? `意见：${content.trim()}` : "",

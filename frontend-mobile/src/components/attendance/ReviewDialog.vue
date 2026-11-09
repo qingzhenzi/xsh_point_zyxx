@@ -23,6 +23,16 @@ const reviewTargetType = ref<"done" | "questioned">("done");
 const reviewTarget = ref<"in" | "out">("out");
 const reviewTemplateId = ref("");
 const reviewPoint = ref<number>();
+/** 业务发生日期（选填；空 = 考勤日期） */
+const reviewLogDate = ref("");
+const showReviewCal = ref(false);
+const reviewCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const reviewCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onReviewDateConfirm(d: Date | Date[]) {
+  const x = d as Date;
+  reviewLogDate.value = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  showReviewCal.value = false;
+}
 const reviewContent = ref("");
 const reviewSaving = ref(false);
 const templates = ref<{ id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[]>([]);
@@ -52,6 +62,7 @@ watch([reviewTarget, reviewTargetType], () => {
   const want = reviewTargetType.value === "done" ? props.setting?.outTemplateId : props.setting?.outQuestionedTemplateId;
   reviewTemplateId.value = want && templates.value.some((t) => t.id === want) ? want : "";
   reviewPoint.value = undefined;
+  reviewLogDate.value = "";
 });
 
 async function ensureTemplates() {
@@ -71,12 +82,14 @@ async function open(r: AttendanceRecord) {
   reviewTarget.value = "out";
   reviewContent.value = "";
   reviewPoint.value = undefined;
+  reviewLogDate.value = "";
   show.value = true;
   await ensureTemplates();
   // 模板默认取配置的「默认下班积分模板」；未配置则留空由审核人选择
   const defTpl = templates.value.find((t) => t.id === props.setting?.outTemplateId);
   reviewTemplateId.value = defTpl ? defTpl.id : "";
   reviewPoint.value = undefined;
+  reviewLogDate.value = "";
 }
 
 /** 批量审核（全员记录批量模式）：同一结论/模板应用到所有勾选的待审核记录 */
@@ -89,18 +102,21 @@ async function openBatch(items: AttendanceRecord[]) {
   reviewTargetType.value = "done";
   reviewContent.value = "";
   reviewPoint.value = undefined;
+  reviewLogDate.value = "";
   reviewTemplateId.value = "";
   show.value = true;
   await ensureTemplates();
   if (templates.value.length) {
     reviewTemplateId.value = templates.value[0].id;
     reviewPoint.value = undefined;
+  reviewLogDate.value = "";
   }
 }
 
 function onTplConfirm({ selectedOptions }: { selectedOptions: { value: string | number }[] }) {
   reviewTemplateId.value = String(selectedOptions[0]?.value ?? "");
   reviewPoint.value = undefined;
+  reviewLogDate.value = "";
   showTplPicker.value = false;
 }
 
@@ -135,6 +151,7 @@ async function submitReview() {
         targetType: reviewTargetType.value,
         ...(reviewWillIssue.value && reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
         ...(reviewWillIssue.value && reviewPoint.value != null && { point: reviewPoint.value }),
+        ...(reviewLogDate.value && { logDate: reviewLogDate.value }),
         ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
       });
       showToast({
@@ -149,6 +166,7 @@ async function submitReview() {
         target: reviewTarget.value,
         ...(reviewWillIssue.value && reviewTemplateId.value && { pointTemplateId: reviewTemplateId.value }),
         ...(reviewWillIssue.value && reviewPoint.value != null && { point: reviewPoint.value }),
+        ...(reviewLogDate.value && { logDate: reviewLogDate.value }),
         ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
       });
       showToast({ type: "success", message: "审核已提交" });
@@ -211,6 +229,11 @@ defineExpose({ open, openBatch });
             <template #label>固定分模板，分值不可调整</template>
             <span>{{ currentTemplate.point }} 分</span>
           </van-cell>
+          <van-cell v-if="reviewWillIssue" is-link title="发生日期" :value="reviewLogDate || '选填，不填按考勤日期'" @click="showReviewCal = true">
+            <template #right-icon>
+              <van-icon v-if="reviewLogDate" name="clear" class="date-clear" @click.stop="reviewLogDate = ''" />
+            </template>
+          </van-cell>
         </template>
         <van-cell v-else title="积分">
           <template #label>上班打卡审核仅标记状态，不产生积分流水</template>
@@ -226,6 +249,18 @@ defineExpose({ open, openBatch });
   <van-popup :show="showTplPicker" position="bottom" round>
     <van-picker :columns="tplColumns" :default-index="tplPickerIndex" @confirm="onTplConfirm" @cancel="showTplPicker = false" />
   </van-popup>
+  <!-- 发生日期选择（项目统一 van-calendar） -->
+  <van-calendar
+    :show="showReviewCal"
+    type="single"
+    :min-date="reviewCalMin"
+    :max-date="reviewCalMax"
+    :allow-same-day="true"
+    title="选择发生日期"
+    color="#1989fa"
+    @confirm="onReviewDateConfirm"
+    @update:show="(v: boolean) => (showReviewCal = v)"
+  />
 </template>
 
 <style src="./dialogs.css"></style>

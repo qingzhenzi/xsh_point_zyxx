@@ -5,6 +5,7 @@ import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { lockBalance } from "@/lib/pglock";
+import { roundPoint } from "@/lib/point";
 
 const schema = z.object({
   orgId: z.string().min(1),
@@ -53,7 +54,7 @@ export async function POST(req: Request) {
           _sum: { point: true },
           where: { orgMemberId: m.id, active: true },
         });
-        const value = fresh._sum.point ?? 0;
+        const value = roundPoint(fresh._sum.point ?? 0);
         await tx.point.upsert({
           where: { orgMemberId: m.id },
           create: { orgId, orgMemberId: m.id, point: value },

@@ -28,7 +28,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
         active: true,
         createdAt: true,
         note: true,
+        logDate: true,
         archiveReason: true,
+        snapshot: true,
         orgMember: { select: { name: true, active: true } },
         pointTemplate: { select: { name: true } },
         timeSlot: { select: { name: true, startTime: true, endTime: true } },
@@ -36,17 +38,29 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     });
     if (!log) return fail("流水不存在", 404);
 
+    // 公示事件（归档/恢复/修正留痕）：只暴露类型/内容/时间，不暴露操作人
+    const eventRows = await prisma.pointLogEvent.findMany({
+      where: { logId },
+      orderBy: { createdAt: "asc" },
+      select: { type: true, content: true, createdAt: true },
+    });
+
+    const snap = (log.snapshot ?? {}) as { balanceBefore?: unknown; balanceAfter?: unknown };
     return ok({
       point: log.point,
       active: log.active,
       createdAt: log.createdAt,
       note: log.note,
+      logDate: log.logDate,
       archiveReason: log.archiveReason,
+      balanceBefore: typeof snap.balanceBefore === "number" ? snap.balanceBefore : null,
+      balanceAfter: typeof snap.balanceAfter === "number" ? snap.balanceAfter : null,
       memberName: log.orgMember?.name ?? "已删除成员",
       memberActive: log.orgMember?.active ?? false,
       templateName: log.pointTemplate?.name ?? null,
       slotName: log.timeSlot?.name ?? null,
       slotTime: log.timeSlot ? `${log.timeSlot.startTime}-${log.timeSlot.endTime}` : null,
+      events: eventRows,
     });
   } catch (e) {
     return handleError(e, "org/public/[orgId]/log/[logId]");

@@ -320,12 +320,19 @@ interface LogDetailRow {
   point: number;
   createdAt: string;
   note: string | null;
+  /** 业务发生日期 */
+  logDate?: string | null;
+  /** 变动前后余额（历史快照） */
+  balanceBefore?: number | null;
+  balanceAfter?: number | null;
   active?: boolean;
   archiveReason?: string | null;
   memberName?: string;
   templateName: string | null;
   slotName: string | null;
   slotTime: string | null;
+  /** 公示事件留痕（归档/恢复/修正） */
+  events?: { type: string; content: string | null; createdAt: string }[];
 }
 const logDetail = ref<LogDetailRow | null>(null);
 const logDetailVisible = ref(false);
@@ -389,6 +396,14 @@ async function loadMemberLogs(page = 1) {
 
 function fmtPublicTime(d: string) {
   return new Date(d).toLocaleString("zh-CN", { hour12: false });
+}
+
+/** 本地日期 YYYY-MM-DD（业务发生日期；避免 UTC 偏移一天） */
+function fmtPubDay(d: string) {
+  const x = new Date(d);
+  if (isNaN(x.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
 }
 
 onMounted(() => {
@@ -510,6 +525,11 @@ onMounted(() => {
                 <span class="muted">{{ fmtPublicTime(row.createdAt) }}</span>
               </template>
             </el-table-column>
+            <el-table-column label="发生日期" width="110">
+              <template #default="{ row }">
+                <span :class="{ muted: !row.logDate }">{{ row.logDate ? fmtPubDay(row.logDate) : "-" }}</span>
+              </template>
+            </el-table-column>
             <el-table-column prop="memberName" label="成员" min-width="100" />
             <el-table-column label="变动" width="80" align="right">
               <template #default="{ row }">
@@ -581,6 +601,11 @@ onMounted(() => {
                 <span class="muted">{{ fmtPublicTime(row.createdAt) }}</span>
               </template>
             </el-table-column>
+            <el-table-column label="发生日期" width="110">
+              <template #default="{ row }">
+                <span :class="{ muted: !row.logDate }">{{ row.logDate ? fmtPubDay(row.logDate) : "-" }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="变动" width="80" align="right">
               <template #default="{ row }">
                 <span class="balance" :class="row.point >= 0 ? 'plus' : 'minus'">
@@ -643,6 +668,9 @@ onMounted(() => {
               <span class="k">成员</span><span>{{ logDetail.memberName }}</span>
             </template>
             <span class="k">时间</span><span>{{ fmtPublicTime(logDetail.createdAt) }}</span>
+            <template v-if="logDetail.logDate">
+              <span class="k">发生日期</span><span>{{ fmtPubDay(logDetail.logDate) }}</span>
+            </template>
             <span class="k">模板</span><span>{{ logDetail.templateName || "未用模板" }}</span>
             <span class="k">时段</span>
             <span>{{ logDetail.slotName ? `${logDetail.slotName}（${logDetail.slotTime ?? ""}）` : "未标记时段" }}</span>
@@ -650,12 +678,26 @@ onMounted(() => {
               <span class="k">状态</span>
               <span>{{ logDetail.active ? "计入余额" : "已归档（不计入余额）" }}</span>
             </template>
+            <template v-if="logDetail.balanceBefore != null && logDetail.balanceAfter != null">
+              <span class="k">变动前余额</span><span>{{ logDetail.balanceBefore }}</span>
+              <span class="k">变动后余额</span><span>{{ logDetail.balanceAfter }}</span>
+            </template>
             <template v-if="logDetail.note">
               <span class="k">原因备注</span><span class="log-detail-note">{{ logDetail.note }}</span>
             </template>
             <template v-if="!logDetail.active && logDetail.archiveReason">
               <span class="k">归档原因</span><span class="log-detail-note">{{ logDetail.archiveReason }}</span>
             </template>
+          </div>
+          <div v-if="logDetail.events?.length" class="log-events">
+            <div class="log-events-title">变动记录（公开留痕）</div>
+            <div v-for="(ev, i) in logDetail.events" :key="`${ev.createdAt}-${i}`" class="log-event-row">
+              <el-tag size="small" :type="ev.type === 'correct' ? 'warning' : ev.type === 'restore' ? 'success' : 'info'" effect="light">
+                {{ ev.type === "correct" ? "修正" : ev.type === "restore" ? "恢复" : "归档" }}
+              </el-tag>
+              <span class="log-event-content">{{ ev.content || "—" }}</span>
+              <span class="muted log-event-time">{{ fmtPublicTime(ev.createdAt) }}</span>
+            </div>
           </div>
         </div>
       </template>
@@ -970,6 +1012,33 @@ onMounted(() => {
 .log-detail-note {
   word-break: break-all;
   white-space: pre-wrap;
+}
+.log-events {
+  margin-top: 16px;
+  border-top: 1px solid #ebeef5;
+  padding-top: 12px;
+}
+.log-events-title {
+  font-size: 13px;
+  color: #909399;
+  margin-bottom: 8px;
+}
+.log-event-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 4px 0;
+}
+.log-event-content {
+  flex: 1;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.log-event-time {
+  flex: none;
+  font-size: 12px;
 }
 .rank-filter {
   display: flex;

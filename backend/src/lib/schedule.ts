@@ -4,6 +4,7 @@ import { prisma } from "./prisma";
 import { BizError } from "./response";
 import { notifyPointLogTx } from "./notify";
 import { lockBalance } from "./pglock";
+import { roundPoint } from "./point";
 
 type Client = Prisma.TransactionClient | PrismaClient;
 
@@ -353,7 +354,7 @@ export async function issueTemplatePoints(
     _sum: { point: true },
     where: { orgMemberId: args.orgMemberId, active: true },
   });
-  const balance = sumAgg._sum.point ?? 0;
+  const balance = roundPoint(sumAgg._sum.point ?? 0);
   const snapshot = {
     memberName: orgMember.name,
     groups: groupMembers.map((gm) => ({ name: gm.groupPreset.name, work: gm.workTemplate?.name ?? null })),
@@ -364,7 +365,7 @@ export async function issueTemplatePoints(
       ...(slot.startTime && slot.endTime && { timeSlotRange: `${slot.startTime}~${slot.endTime}` }),
     }),
     balanceBefore: balance,
-    balanceAfter: balance + delta,
+    balanceAfter: roundPoint(balance + delta),
     ...(args.operator && { operator: { id: args.operator.id ?? null, name: args.operator.name ?? null } }),
   };
   const log = await client.pointLog.create({
@@ -380,7 +381,7 @@ export async function issueTemplatePoints(
       ...(args.timeSlotId && { timeSlotId: args.timeSlotId }),
     },
   });
-  const newBalance = balance + delta;
+  const newBalance = roundPoint(balance + delta);
   await client.point.upsert({
     where: { orgMemberId: args.orgMemberId },
     create: { orgId: args.orgId, orgMemberId: args.orgMemberId, point: newBalance },
@@ -395,6 +396,8 @@ export async function issueTemplatePoints(
       note: args.note ?? null,
       templateName: tpl.name,
       slotName: slot?.name ?? null,
+      logDate: args.logDate ?? null,
+      balanceBefore: balance,
       balanceAfter: newBalance,
       operatorName: args.operator?.name ?? null,
     });

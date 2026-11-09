@@ -16,6 +16,7 @@ import { BizError } from "./response";
 import { getTaskTimezone } from "./settings";
 import { zonedParts } from "./tz";
 import { issueTemplatePoints } from "./schedule";
+import { roundPoint } from "./point";
 import { notifyPointLogAdjusted } from "./notify";
 import type { Prisma } from "@prisma/client";
 
@@ -357,6 +358,8 @@ export async function reviewAttendance(args: {
   content?: string | null;
   /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录） */
   target?: "in" | "out" | null;
+  /** 业务发生日期（空 = 考勤日期） */
+  logDate?: Date | null;
 }): Promise<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string; archivedPoint: number | null; balanceAfter: number | null }> {
   const record = await prisma.attendanceRecord.findUnique({
     where: { id: args.recordId },
@@ -415,7 +418,7 @@ export async function reviewAttendance(args: {
         templateId: args.pointTemplateId,
         amountOverride: args.point ?? null,
         note: logNote,
-        logDate: new Date(`${record.date}T00:00:00`),
+        logDate: args.logDate ?? new Date(`${record.date}T00:00:00`),
         timeSlotId: record.timeSlotId,
         operator: { id: args.operatorUserId, name: args.operatorName },
         // 发分不再单独入队积分变动邮件：审核结果邮件（notifyAttendanceReview）已含发分/归档/余额，避免一事两封
@@ -501,7 +504,7 @@ function archivePreviousPointLog(
 /** 重算成员积分余额（活跃流水合计） */
 async function recalcMemberBalance(tx: Prisma.TransactionClient, record: { orgId: string; orgMemberId: string }) {
   const sum = await tx.pointLog.aggregate({ _sum: { point: true }, where: { orgMemberId: record.orgMemberId, active: true } });
-  const balance = sum._sum.point ?? 0;
+  const balance = roundPoint(sum._sum.point ?? 0);
   await tx.point.upsert({
     where: { orgMemberId: record.orgMemberId },
     create: { orgId: record.orgId, orgMemberId: record.orgMemberId, point: balance },
@@ -663,14 +666,22 @@ export async function setAttendanceRecordActive(args: {
 
   // 归档/恢复伴随积分流水变动 → 通知成员绑定账号（受 pointChange 订阅控制；失败不阻断）
   if (res.pointArchived != null || res.pointRestored != null) {
-    const balance = await prisma.point.findUnique({ where: { orgMemberId: record.orgMemberId }, select: { point: true } });
+    const [balance, recDate] = await Promise.all([
+      prisma.point.findUnique({ where: { orgMemberId: record.orgMemberId }, select: { point: true } }),
+      prisma.attendanceRecord.findUnique({ where: { id: record.id }, select: { date: true } }),
+    ]);
+    const point = res.pointArchived ?? res.pointRestored ?? 0;
+    const balanceAfter = roundPoint(balance?.point ?? 0);
     notifyPointLogAdjusted({
       orgId: args.orgId,
       orgMemberId: record.orgMemberId,
-      point: res.pointArchived ?? res.pointRestored ?? 0,
+      point,
       archived: !args.active,
       archiveReason: args.active ? null : args.reason,
-      balanceAfter: balance?.point ?? 0,
+      restoreReason: args.active ? args.reason : null,
+      logDate: recDate?.date ? new Date(`${recDate.date}T00:00:00`) : null,
+      balanceBefore: args.active ? roundPoint(balanceAfter - point) : roundPoint(balanceAfter + point),
+      balanceAfter,
       operatorName: args.operatorName,
     }).catch(() => {});
   }

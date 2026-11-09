@@ -5,6 +5,7 @@ import { canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { lockBalance } from "@/lib/pglock";
+import { roundPoint } from "@/lib/point";
 import { notifyPointLogAdjusted } from "@/lib/notify";
 
 const batchSchema = z.object({
@@ -49,7 +50,13 @@ export async function POST(req: Request) {
     const results: { id: string; ok: boolean; skipped?: boolean; error?: string }[] = [];
     for (const id of uniqueIds) {
       try {
-        const log = await prisma.pointLog.findUnique({ where: { id } });
+        const log = await prisma.pointLog.findUnique({
+          where: { id },
+          include: {
+            pointTemplate: { select: { name: true } },
+            timeSlot: { select: { name: true } },
+          },
+        });
         if (!log) {
           results.push({ id, ok: false, error: "流水不存在" });
           continue;
@@ -83,7 +90,7 @@ export async function POST(req: Request) {
             _sum: { point: true },
             where: { orgMemberId: log.orgMemberId, active: true },
           });
-          const balance = sum._sum.point ?? 0;
+          const balance = roundPoint(sum._sum.point ?? 0);
           await tx.point.upsert({
             where: { orgMemberId: log.orgMemberId },
             create: { orgId: log.orgId, orgMemberId: log.orgMemberId, point: balance },
@@ -93,12 +100,19 @@ export async function POST(req: Request) {
         }, { timeout: 30_000, maxWait: 10_000 });
         results.push({ id, ok: true });
         // 逐条通知被操作成员绑定账号（受 pointChange 订阅控制，队列异步失败不阻断）
+        const beforeBalance = active ? roundPoint(balanceAfter - log.point) : roundPoint(balanceAfter + log.point);
         notifyPointLogAdjusted({
           orgId: log.orgId,
           orgMemberId: log.orgMemberId,
           point: log.point,
           archived: !active,
           archiveReason: active ? null : reason,
+          restoreReason: active ? reason : null,
+          templateName: log.pointTemplate?.name ?? null,
+          slotName: log.timeSlot?.name ?? null,
+          note: log.note,
+          logDate: log.logDate,
+          balanceBefore: beforeBalance,
           balanceAfter,
           operatorName: auth.user.name,
         }).catch(() => {});

@@ -23,3 +23,9 @@ export function buildPointLogWhere(sp: URLSearchParams) {
     ...(direction === "plus" ? { point: { gt: 0 } } : direction === "minus" ? { point: { lt: 0 } } : {}),
   };
 }
+
+/** 分值/余额浮点运算后统一保留 6 位小数，避免 0.1+0.2=0.30000000000000004 */
+export function roundPoint(n: number, dp = 6): number {
+  const f = 10 ** dp;
+  return Math.round((n + Number.EPSILON) * f) / f;
+}

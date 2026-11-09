@@ -151,27 +151,50 @@ export async function orgUserIdsWithPerm(orgId: string, permKey: string): Promis
 
 /* ---------------- 业务事件模板 ---------------- */
 
-/** 积分变动邮件文案（队列版/事务版共用） */
+/** 邮件里的本地日期（YYYY-MM-DD；避免 UTC 偏移一天） */
+function mailDate(d?: Date | string | null): string | null {
+  if (!d) return null;
+  const x = new Date(d);
+  if (isNaN(x.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+}
+
+/** 邮件尾部统一说明 */
+const MAIL_FOOTER = "此邮件由积分管理系统发送，可在「个人中心 → 通知订阅」中调整或关闭。";
+
+/** 积分变动邮件文案（队列版/事务版共用；完整展示分值、余额、发生日期、模板、时段、备注、操作人） */
 function pointMailContent(evt: {
   point: number;
   note: string | null;
   templateName?: string | null;
   slotName?: string | null;
+  logDate?: Date | string | null;
+  balanceBefore?: number | null;
   balanceAfter?: number | null;
   operatorName?: string | null;
   memberName: string;
 }) {
-  const src = evt.templateName ? `模板「${evt.templateName}」` : evt.note ? `备注：${evt.note}` : "手动调整";
-  const subject = `【积分变动】${evt.point > 0 ? "+" : ""}${evt.point} 分`;
-  const balanceLine = evt.balanceAfter == null ? "" : `当前余额：${evt.balanceAfter} 分\n`;
-  const text = `${evt.memberName} 您好：\n您的积分发生变动 ${evt.point > 0 ? "+" : ""}${evt.point} 分（${src}${evt.slotName ? ` · ${evt.slotName}` : ""}）。\n${balanceLine}${evt.operatorName ? `操作人：${evt.operatorName}` : ""}`;
+  const signed = `${evt.point > 0 ? "+" : ""}${evt.point}`;
+  const subject = `【积分变动】${signed} 分`;
+  const lines: string[] = [`${evt.memberName} 您好：`, `您的积分发生变动：${signed} 分`];
+  if (evt.balanceBefore != null) lines.push(`变动前余额：${evt.balanceBefore} 分`);
+  if (evt.balanceAfter != null) lines.push(`变动后余额：${evt.balanceAfter} 分`);
+  const ld = mailDate(evt.logDate);
+  if (ld) lines.push(`发生日期：${ld}`);
+  if (evt.templateName) lines.push(`积分模板：${evt.templateName}`);
+  if (evt.slotName) lines.push(`时段：${evt.slotName}`);
+  if (evt.note) lines.push(`备注：${evt.note}`);
+  if (evt.operatorName) lines.push(`操作人：${evt.operatorName}`);
+  lines.push("", MAIL_FOOTER);
+  const text = lines.join("\n");
   return { subject, text, html: mailHtml(subject, text) };
 }
 
 /** 事务内入队积分变动通知：mailJob 与积分流水同事务写入，保证一致（通知异常不阻断主流程） */
 export async function notifyPointLogTx(
   client: MailClient,
-  evt: { orgId: string; orgMemberId: string; point: number; note: string | null; templateName?: string | null; slotName?: string | null; balanceAfter?: number | null; operatorName?: string | null }
+  evt: { orgId: string; orgMemberId: string; point: number; note: string | null; templateName?: string | null; slotName?: string | null; logDate?: Date | string | null; balanceBefore?: number | null; balanceAfter?: number | null; operatorName?: string | null }
 ): Promise<void> {
   try {
     const member = await client.orgMember.findUnique({
@@ -203,7 +226,7 @@ export async function notifyPointLogTx(
 }
 
 /** 积分变动 → 被操作成员绑定的账号（事务外） */
-export async function notifyPointLog(evt: { orgMemberId: string; orgId: string; point: number; note: string | null; templateName?: string | null; slotName?: string | null; balanceAfter?: number | null; operatorName?: string | null }) {
+export async function notifyPointLog(evt: { orgMemberId: string; orgId: string; point: number; note: string | null; templateName?: string | null; slotName?: string | null; logDate?: Date | string | null; balanceBefore?: number | null; balanceAfter?: number | null; operatorName?: string | null }) {
   const member = await prisma.orgMember.findUnique({
     where: { id: evt.orgMemberId },
     select: { userId: true, name: true },
@@ -213,13 +236,24 @@ export async function notifyPointLog(evt: { orgMemberId: string; orgId: string; 
   return enqueueNotify({ kind: "point", userIds: [member.userId], subject, text, html, orgId: evt.orgId });
 }
 
-/** 积分流水归档/恢复 → 余额重算通知成员账号（kind=point） */
+/** 积分流水归档/恢复/修正 → 余额重算通知成员账号（kind=point；完整留痕信息） */
 export async function notifyPointLogAdjusted(evt: {
   orgId: string;
   orgMemberId: string;
   point: number;
   archived: boolean;
+  /** 原地修正（激活→激活） */
+  isCorrection?: boolean;
   archiveReason?: string | null;
+  restoreReason?: string | null;
+  correctionReason?: string | null;
+  /** 修正时的字段变更明细（分值/模板/时段/日期/备注） */
+  changes?: string[];
+  templateName?: string | null;
+  slotName?: string | null;
+  note?: string | null;
+  logDate?: Date | string | null;
+  balanceBefore?: number | null;
   balanceAfter: number;
   operatorName: string;
 }) {
@@ -228,8 +262,25 @@ export async function notifyPointLogAdjusted(evt: {
     select: { userId: true, name: true },
   });
   if (!member?.userId) return { queued: 0, skipped: 0 };
-  const subject = `【积分变动】流水被${evt.archived ? "归档" : "恢复"}，余额调整为 ${evt.balanceAfter} 分`;
-  const text = `${member.name} 您好：\n您的一笔积分流水（${evt.point > 0 ? "+" : ""}${evt.point} 分）已被管理员${evt.archived ? "归档（不再计入余额）" : "恢复（重新计入余额）"}${evt.archived && evt.archiveReason ? `。\n原因：${evt.archiveReason}` : ""}。\n当前余额：${evt.balanceAfter} 分\n操作人：${evt.operatorName}`;
+  const action = evt.isCorrection ? "修正" : evt.archived ? "归档" : "恢复";
+  const signed = `${evt.point > 0 ? "+" : ""}${evt.point}`;
+  const subject = `【积分变动】流水被${action}，余额调整为 ${evt.balanceAfter} 分`;
+  const lines: string[] = [
+    `${member.name} 您好：`,
+    `您的一笔积分流水（${signed} 分）已被管理员${action}${evt.archived ? "（不再计入余额）" : evt.isCorrection ? "（已原地更正）" : "（重新计入余额）"}。`,
+  ];
+  const reason = evt.archived ? evt.archiveReason : evt.isCorrection ? evt.correctionReason : evt.restoreReason;
+  if (reason) lines.push(`原因：${reason}`);
+  if (evt.isCorrection && evt.changes?.length) lines.push(`更正明细：${evt.changes.join("；")}`);
+  if (evt.balanceBefore != null) lines.push(`变动前余额：${evt.balanceBefore} 分`);
+  lines.push(`变动后余额：${evt.balanceAfter} 分`);
+  const ld = mailDate(evt.logDate);
+  if (ld) lines.push(`发生日期：${ld}`);
+  if (evt.templateName) lines.push(`积分模板：${evt.templateName}`);
+  if (evt.slotName) lines.push(`时段：${evt.slotName}`);
+  if (evt.note) lines.push(`备注：${evt.note}`);
+  lines.push(`操作人：${evt.operatorName}`, "", MAIL_FOOTER);
+  const text = lines.join("\n");
   return enqueueNotify({ kind: "point", userIds: [member.userId], subject, text, html: mailHtml(subject, text), orgId: evt.orgId });
 }
 

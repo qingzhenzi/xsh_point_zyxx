@@ -40,10 +40,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
         skip,
         take,
         select: {
+          id: true,
           point: true,
           createdAt: true,
           note: true,
           logDate: true,
+          /** 变动前后余额（仅取数字，不暴露操作人/内部信息） */
+          snapshot: true,
           orgMember: { select: { name: true } },
           pointTemplate: { select: { name: true } },
           timeSlot: { select: { name: true, startTime: true, endTime: true } },
@@ -51,20 +54,42 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
       }),
     ]);
 
+    // 公示事件（归档/恢复/修正留痕）：只暴露类型/内容/时间，不暴露操作人
+    const ids = list.map((l) => l.id);
+    const eventRows = ids.length
+      ? await prisma.pointLogEvent.findMany({
+          where: { logId: { in: ids } },
+          orderBy: { createdAt: "asc" },
+          select: { logId: true, type: true, content: true, createdAt: true },
+        })
+      : [];
+    const evMap = new Map<string, { type: string; content: string | null; createdAt: Date }[]>();
+    for (const ev of eventRows) {
+      const arr = evMap.get(ev.logId) ?? [];
+      arr.push({ type: ev.type, content: ev.content, createdAt: ev.createdAt });
+      evMap.set(ev.logId, arr);
+    }
+
     return ok({
       total,
       page,
       pageSize,
-      list: list.map((l) => ({
-        point: l.point,
-        createdAt: l.createdAt,
-        note: l.note,
-        logDate: l.logDate,
-        memberName: l.orgMember?.name ?? "已删除成员",
-        templateName: l.pointTemplate?.name ?? null,
-        slotName: l.timeSlot?.name ?? null,
-        slotTime: l.timeSlot ? `${l.timeSlot.startTime}-${l.timeSlot.endTime}` : null,
-      })),
+      list: list.map((l) => {
+        const snap = (l.snapshot ?? {}) as { balanceBefore?: unknown; balanceAfter?: unknown };
+        return {
+          point: l.point,
+          createdAt: l.createdAt,
+          note: l.note,
+          logDate: l.logDate,
+          balanceBefore: typeof snap.balanceBefore === "number" ? snap.balanceBefore : null,
+          balanceAfter: typeof snap.balanceAfter === "number" ? snap.balanceAfter : null,
+          memberName: l.orgMember?.name ?? "已删除成员",
+          templateName: l.pointTemplate?.name ?? null,
+          slotName: l.timeSlot?.name ?? null,
+          slotTime: l.timeSlot ? `${l.timeSlot.startTime}-${l.timeSlot.endTime}` : null,
+          events: evMap.get(l.id) ?? [],
+        };
+      }),
     });
   } catch (e) {
     return handleError(e, "org/public/[orgId]/logs");

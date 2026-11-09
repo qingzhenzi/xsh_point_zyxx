@@ -302,7 +302,7 @@ async function submit() {
   if (fileList.value.some((f) => f.status === "failed")) return showToast("有附件上传失败，请删除后重试");
   // 期望分值本地预校验（与后端一致：非 0 整数；范围分模板限 min/max）
   if (form.value.point != null) {
-    if (!Number.isInteger(form.value.point) || form.value.point === 0)
+    if (!Number.isFinite(form.value.point) || form.value.point === 0)
       return showToast("期望分值需为非 0 整数，或留空按模板默认分");
     if (activeTpl.value && !fixedTpl.value) {
       const { minPoint, maxPoint } = activeTpl.value;

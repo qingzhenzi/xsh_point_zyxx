@@ -26,7 +26,10 @@ http.interceptors.response.use(undefined, (err: unknown) => {
   const status = err instanceof ApiError ? err.status : e?.response?.status;
   if (status === 401) {
     const cur = router.currentRoute.value;
-    if (cur.path !== "/login" && !cur.path.startsWith("/public")) {
+    // 启动阶段 user/info 返回 401 时路由可能尚未解析（currentRoute 仍是 "/"），
+    // 若浏览器地址栏本身是公示页 /public/*，不能跳登录（访客本就未登录）。
+    const onPublicPage = cur.path.startsWith("/public") || window.location.pathname.startsWith("/public");
+    if (cur.path !== "/login" && !onPublicPage) {
       router.replace({ path: "/login", query: { redirect: cur.fullPath } });
     }
   }

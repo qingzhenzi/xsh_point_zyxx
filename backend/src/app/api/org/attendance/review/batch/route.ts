@@ -21,6 +21,8 @@ const batchSchema = z.object({
   content: z.string().trim().max(500).optional(),
   /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录）；上班不发分，下班完成才发分 */
   target: z.enum(["in", "out"]).optional(),
+  /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 考勤日期） */
+  logDate: z.string().optional(),
 });
 
 /**
@@ -38,7 +40,13 @@ export async function POST(req: Request) {
     const parsed = batchSchema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, recordIds, targetType, pointTemplateId, point, content, target } = parsed.data;
+    const { orgId, recordIds, targetType, pointTemplateId, point, content, target, logDate } = parsed.data;
+    let logDateValue: Date | null = null;
+    if (logDate) {
+      const d = new Date(`${logDate}T00:00:00`);
+      if (isNaN(d.getTime())) return fail("发生日期格式非法", 400);
+      logDateValue = d;
+    }
     const wr = await canWriteOrg(auth.user, orgId, "org.attendance.review");
     if (!wr.ok) return fail(wr.error, wr.status);
 
@@ -92,6 +100,7 @@ export async function POST(req: Request) {
           point: willIssue ? point : undefined,
           content,
           target: target ?? null,
+          logDate: logDateValue,
         });
         results.push({ recordId: id, ok: true, issuedPoint: r.issuedPoint });
         notifyAttendanceReview(rec.orgMember.userId, {

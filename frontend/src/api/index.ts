@@ -26,6 +26,12 @@ export interface LoginUser {
   prems: "superadmin" | "admin" | "user";
 }
 
+export interface PublicLogEventItem {
+  type: string;
+  content: string | null;
+  createdAt: string;
+}
+
 export interface PublicMemberLogsData {
   member: { name: string; description: string | null; active: boolean; balance: number };
   total: number;
@@ -36,10 +42,17 @@ export interface PublicMemberLogsData {
     active: boolean;
     createdAt: string;
     note: string | null;
+    /** 业务发生日期 */
+    logDate?: string | null;
+    /** 变动前后余额（历史快照；空 = 老数据无快照） */
+    balanceBefore?: number | null;
+    balanceAfter?: number | null;
     archiveReason: string | null;
     templateName: string | null;
     slotName: string | null;
     slotTime: string | null;
+    /** 公示事件留痕（归档/恢复/修正） */
+    events?: PublicLogEventItem[];
   }[];
 }
 
@@ -60,10 +73,15 @@ export interface PublicPointLogItem {
   note: string | null;
   /** 业务发生日期（考勤=打卡日、日程=提交日、积分申请=申请日） */
   logDate?: string | null;
+  /** 变动前后余额（历史快照；空 = 老数据无快照） */
+  balanceBefore?: number | null;
+  balanceAfter?: number | null;
   memberName: string;
   templateName: string | null;
   slotName: string | null;
   slotTime: string | null;
+  /** 公示事件留痕（归档/恢复/修正） */
+  events?: PublicLogEventItem[];
 }
 
 export interface PublicLogsData {
@@ -110,12 +128,16 @@ export interface PublicLogDetail {
   active: boolean;
   createdAt: string;
   note: string | null;
+  logDate?: string | null;
+  balanceBefore?: number | null;
+  balanceAfter?: number | null;
   archiveReason: string | null;
   memberName: string;
   memberActive: boolean;
   templateName: string | null;
   slotName: string | null;
   slotTime: string | null;
+  events?: PublicLogEventItem[];
 }
 
 /** 系统设置项视图 */
@@ -1099,6 +1121,8 @@ export const orgApi = {
       note?: string;
       pointTemplateId?: string;
       timeSlotId?: string;
+      /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 入账时间） */
+      logDate?: string | null;
     },
     files?: File[]
   ) => {
@@ -1404,6 +1428,8 @@ export const orgApi = {
         noPoint?: boolean;
         /** 直审附件（先传后提的暂存附件 id，挂到申请事件上，成员端申请记录可见） */
         attachmentIds?: string[];
+        /** 业务发生日期（YYYY-MM-DD；空 = 提交日） */
+        logDate?: string;
       }
     ) =>
       request<{
@@ -1437,7 +1463,7 @@ export const orgApi = {
     /** 审核：done 通过 / failed 驳回 / close 关闭 */
     review: (
       id: string,
-      data: { result: "done" | "failed" | "close"; point?: number; content?: string }
+      data: { result: "done" | "failed" | "close"; point?: number; content?: string; logDate?: string }
     ) =>
       request<{
         action: "done" | "failed" | "close";
@@ -2203,6 +2229,8 @@ export const attendanceApi = {
     point?: number;
     content?: string;
     target?: "in" | "out";
+    /** 业务发生日期（YYYY-MM-DD；空 = 考勤日期） */
+    logDate?: string;
   }) =>
     request<{ recordId: string; reviewStatus: string; issuedPoint: number | null; eventId: string; archivedPoint: number | null }>({
       method: "POST",
@@ -2214,6 +2242,8 @@ export const attendanceApi = {
     orgId: string;
     recordIds: string[];
     targetType: "done" | "questioned";
+    /** 业务发生日期（YYYY-MM-DD；空 = 考勤日期） */
+    logDate?: string;
     pointTemplateId?: string;
     point?: number;
     content?: string;

@@ -24,6 +24,8 @@ const reviewSchema = z.object({
   point: z.number().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 审核备注 */
   content: z.string().trim().max(500).optional(),
+  /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 提交日即日程创建日） */
+  logDate: z.string().optional(),
 });
 
 /**
@@ -38,7 +40,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!auth.ok) return fail(auth.error, auth.status);
     const parsed = reviewSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) return fail(zodMessage(parsed.error));
-    const { result, point, content } = parsed.data;
+    const { result, point, content, logDate: logDateInput } = parsed.data;
+    let customLogDate: Date | null = null;
+    if (logDateInput) {
+      const d = new Date(`${logDateInput}T00:00:00`);
+      if (isNaN(d.getTime())) return fail("发生日期格式非法", 400);
+      customLogDate = d;
+    }
     const { id } = await params;
 
     const request = await prisma.scheduleChangeRequest.findUnique({
@@ -212,7 +220,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       });
       let issued: { point: number } | null = null;
       // 流水备注附当时的日程备注与审核意见；业务日期 = 提交日
-      const logDate = schedule.createdAt;
+      const logDate = customLogDate ?? schedule.createdAt;
       const noteSuffix = [
         schedule.content?.trim() ? `备注：${schedule.content.trim()}` : "",
         content?.trim() ? `意见：${content.trim()}` : "",

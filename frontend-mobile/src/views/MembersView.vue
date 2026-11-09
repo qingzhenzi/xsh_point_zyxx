@@ -448,6 +448,16 @@ const issueCustom = ref<number | undefined>(undefined);
 const issueNote = ref("");
 const issueSlotId = ref("");
 const issueFiles = ref<File[]>([]);
+/** 业务发生日期（选填；空 = 入账时间） */
+const issueLogDate = ref("");
+const showIssueCal = ref(false);
+const issueCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const issueCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onIssueDateConfirm(d: Date | Date[]) {
+  const x = d as Date;
+  issueLogDate.value = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  showIssueCal.value = false;
+}
 const issuing = ref(false);
 
 const issueActiveTpl = computed(() => issueTpls.value.find((t) => t.id === issueTplId.value) ?? null);
@@ -465,6 +475,7 @@ async function openIssue() {
   if (!selectedIds.value.length) return showToast("请先选择成员");
   issueSlotId.value = "";
   issueFiles.value = [];
+  issueLogDate.value = "";
   showIssue.value = true;
   if (!issueTpls.value.length) {
     const [td, sd] = await Promise.all([
@@ -497,6 +508,7 @@ async function submitIssue() {
         point: issuePoint.value,
         ...(issueTplId.value && { pointTemplateId: issueTplId.value }),
         ...(issueSlotId.value && { timeSlotId: issueSlotId.value }),
+        ...(issueLogDate.value && { logDate: issueLogDate.value }),
         ...(note && { note }),
         action: "add",
       },
@@ -788,6 +800,19 @@ onMounted(() => {
         </div>
       </div>
       <van-field v-model="issueNote" label="备注" placeholder="备注（选填，将记入流水）" class="issue-note" />
+      <van-field
+        :model-value="issueLogDate"
+        readonly
+        is-link
+        label="发生日期"
+        placeholder="选填，不填按入账时间"
+        class="issue-note"
+        @click="showIssueCal = true"
+      >
+        <template #button>
+          <van-icon v-if="issueLogDate" name="clear" class="date-clear" @click.stop="issueLogDate = ''" />
+        </template>
+      </van-field>
       <div class="form-sec">时段（选填）</div>
       <div class="chips">
         <span class="chip" :class="{ on: !issueSlotId }" @click="issueSlotId = ''">不指定</span>
@@ -876,6 +901,19 @@ onMounted(() => {
       </div>
     </van-popup>
 
+    <!-- 发生日期选择（项目统一 van-calendar） -->
+    <van-calendar
+      :show="showIssueCal"
+      type="single"
+      :min-date="issueCalMin"
+      :max-date="issueCalMax"
+      :allow-same-day="true"
+      title="选择发生日期"
+      color="#1989fa"
+      @confirm="onIssueDateConfirm"
+      @update:show="(v: boolean) => (showIssueCal = v)"
+    />
+
     <!-- 归档原因（单个/批量共用；归档成员需填写原因） -->
     <ArchiveReasonDialog
       v-model:show="showArchReason"
@@ -887,6 +925,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .switch-row { display: flex; align-items: center; gap: 8px; padding: 6px 16px; }
 .switch-label { font-size: 12px; color: #646566; white-space: nowrap; }
 .total-hint { font-size: 12px; color: #969799; }

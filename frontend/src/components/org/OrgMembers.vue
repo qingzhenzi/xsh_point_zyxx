@@ -237,6 +237,8 @@ const pointForm = reactive({
   mode: "add" as "add" | "subtract",
   value: 1,
   note: "",
+  /** 业务发生日期（YYYY-MM-DD；空 = 按入账时间） */
+  logDate: "",
 });
 
 /* 发分附件（限制来自系统设置，拉取失败回退默认 5MB/5个） */
@@ -513,6 +515,7 @@ function openPoint(u: OrgMember) {
   pointForm.mode = "add";
   pointForm.value = 1;
   pointForm.note = "";
+  pointForm.logDate = "";
   selectedTemplateId.value = "";
   selectedSlotId.value = "";
   pointFileList.value = [];
@@ -531,6 +534,7 @@ function openBatchPoint() {
   pointForm.mode = "add";
   pointForm.value = 1;
   pointForm.note = "";
+  pointForm.logDate = "";
   pointFileList.value = [];
   selectedTemplateId.value = "";
   selectedSlotId.value = "";
@@ -568,6 +572,7 @@ async function submitPoint() {
     note: note || undefined,
     pointTemplateId: selectedTemplate.value?.id,
     timeSlotId: selectedSlotId.value || undefined,
+    ...(pointForm.logDate && { logDate: pointForm.logDate }),
   };
 
   if (batchMode.value) {
@@ -1102,6 +1107,16 @@ defineExpose({ reload: load });
           <el-select v-model="selectedSlotId" placeholder="不标记时段" clearable style="width: 100%">
             <el-option v-for="s in timeSlots" :key="s.id" :value="s.id" :label="slotLabel(s)" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="发生日期（选填）">
+          <el-date-picker
+            v-model="pointForm.logDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="不填按入账时间"
+            clearable
+            style="width: 100%"
+          />
         </el-form-item>
         <el-form-item label="备注">
           <el-input

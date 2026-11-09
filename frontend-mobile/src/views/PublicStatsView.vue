@@ -343,7 +343,7 @@ const SLOT_MAX = computed(() => Math.max(1, ...slotRank.value.map((s) => Math.ab
 const showLogs = ref(false);
 const logsMember = ref<{ id: string; name: string; balance: number } | null>(null);
 const logsMeta = ref<{ rank: number; totalActive: number; rangeNet: number } | null>(null);
-const logs = ref<{ point: number; active: boolean; createdAt: string; note: string | null; logDate?: string | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[]>([]);
+const logs = ref<{ point: number; active: boolean; createdAt: string; note: string | null; logDate?: string | null; balanceBefore?: number | null; balanceAfter?: number | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null; events?: { type: string; content: string | null; createdAt: string }[] }[]>([]);
 const logsPage = ref(1);
 const logsLoading = ref(false);
 const logsFinished = ref(false);
@@ -510,7 +510,20 @@ function clearRecRange() {
 /** 记录行点击 → 复用单条详情弹层（成员名来自记录行） */
 const detailName = ref<string | null>(null);
 function openRecDetail(l: PublicPointLogItem) {
-  logDetail.value = { point: l.point, active: true, createdAt: l.createdAt, note: l.note, logDate: l.logDate ?? null, archiveReason: null, templateName: l.templateName, slotName: l.slotName, slotTime: l.slotTime };
+  logDetail.value = {
+    point: l.point,
+    active: true,
+    createdAt: l.createdAt,
+    note: l.note,
+    logDate: l.logDate ?? null,
+    balanceBefore: l.balanceBefore ?? null,
+    balanceAfter: l.balanceAfter ?? null,
+    archiveReason: null,
+    templateName: l.templateName,
+    slotName: l.slotName,
+    slotTime: l.slotTime,
+    events: l.events ?? [],
+  };
   detailName.value = l.memberName;
   showLogDetail.value = true;
 }
@@ -787,12 +800,24 @@ onMounted(() => {
           <span class="k">模板</span><span>{{ logDetail.templateName || "未用模板" }}</span>
           <span class="k">时段</span><span>{{ logDetail.slotName ? `${logDetail.slotName}（${logDetail.slotTime ?? ""}）` : "未标记时段" }}</span>
           <span class="k">状态</span><span>{{ logDetail.active ? "计入余额" : "已归档（不计入余额）" }}</span>
+          <template v-if="logDetail.balanceBefore != null && logDetail.balanceAfter != null">
+            <span class="k">变动前余额</span><span>{{ logDetail.balanceBefore }}</span>
+            <span class="k">变动后余额</span><span>{{ logDetail.balanceAfter }}</span>
+          </template>
           <template v-if="logDetail.note">
             <span class="k">原因备注</span><span class="ld-note">{{ logDetail.note }}</span>
           </template>
           <template v-if="!logDetail.active && logDetail.archiveReason">
             <span class="k">归档原因</span><span class="ld-note">{{ logDetail.archiveReason }}</span>
           </template>
+        </div>
+        <div v-if="logDetail.events?.length" class="ld-events">
+          <div class="ld-events-title">变动记录（公开留痕）</div>
+          <div v-for="(ev, i) in logDetail.events" :key="`${ev.createdAt}-${i}`" class="ld-event-row">
+            <span class="ev-tag" :class="ev.type">{{ ev.type === "correct" ? "修正" : ev.type === "restore" ? "恢复" : "归档" }}</span>
+            <span class="ld-event-content">{{ ev.content || "—" }}</span>
+            <span class="ld-event-time">{{ new Date(ev.createdAt).toLocaleString() }}</span>
+          </div>
         </div>
       </div>
     </van-popup>
@@ -968,6 +993,14 @@ onMounted(() => {
 .ld-grid { display: grid; grid-template-columns: 72px 1fr; gap: 10px 12px; font-size: 14px; line-height: 1.5; }
 .ld-grid .k { color: #969799; }
 .ld-note { word-break: break-all; white-space: pre-wrap; }
+.ld-events { margin-top: 16px; border-top: 1px solid #ebedf0; padding-top: 12px; }
+.ld-events-title { font-size: 12px; color: #969799; margin-bottom: 6px; }
+.ld-event-row { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; line-height: 1.6; padding: 3px 0; }
+.ev-tag { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; background: #f0f9eb; color: #07c160; }
+.ev-tag.correct { background: #fdf6ec; color: #e6a23c; }
+.ev-tag.archive { background: #fef0f0; color: #ee0a24; }
+.ld-event-content { flex: 1; word-break: break-all; white-space: pre-wrap; }
+.ld-event-time { flex: none; font-size: 11px; color: #969799; }
 .log-point { font-weight: 700; font-size: 15px; color: #07c160; min-width: 44px; }
 .log-point.minus { color: #ee0a24; }
 .log-note { flex: 1; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

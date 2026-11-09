@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canWriteOrg } from "@/lib/org";
 import { lockBalance } from "@/lib/pglock";
+import { roundPoint } from "@/lib/point";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { notifyPointLogTx, notifyPointRequestResult } from "@/lib/notify";
@@ -52,14 +53,14 @@ async function issueRequestPoints(
     _sum: { point: true },
     where: { orgMemberId: args.orgMemberId, active: true },
   });
-  const balance = sumAgg._sum.point ?? 0;
+  const balance = roundPoint(sumAgg._sum.point ?? 0);
   const snapshot = {
     memberName: orgMember.name,
     source: "积分申请",
     requestId: args.requestId,
     ...(args.templateName ? { templateName: args.templateName } : {}),
     balanceBefore: balance,
-    balanceAfter: balance + args.point,
+    balanceAfter: roundPoint(balance + args.point),
     operator: { id: args.operator.id, name: args.operator.name },
   };
   const log = await client.pointLog.create({
@@ -77,7 +78,7 @@ async function issueRequestPoints(
       ...(args.templateId ? { pointTemplateId: args.templateId } : {}),
     },
   });
-  const newBalance = balance + args.point;
+  const newBalance = roundPoint(balance + args.point);
   await client.point.upsert({
     where: { orgMemberId: args.orgMemberId },
     create: { orgId: args.orgId, orgMemberId: args.orgMemberId, point: newBalance },
@@ -88,8 +89,10 @@ async function issueRequestPoints(
     orgId: args.orgId,
     orgMemberId: args.orgMemberId,
     point: args.point,
-    note: args.templateName ? `积分申请（${args.templateName}）` : "积分申请",
+    note: [args.templateName ? `积分申请（${args.templateName}）` : "积分申请", args.note].filter(Boolean).join("；"),
     templateName: args.templateName,
+    logDate: args.logDate ?? null,
+    balanceBefore: balance,
     balanceAfter: newBalance,
     operatorName: args.operator.name,
   });

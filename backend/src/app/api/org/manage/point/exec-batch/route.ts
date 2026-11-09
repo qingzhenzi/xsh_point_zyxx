@@ -8,6 +8,7 @@ import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { notifyPointLog } from "@/lib/notify";
 import { lockBalance } from "@/lib/pglock";
+import { roundPoint } from "@/lib/point";
 
 /** 单次批量上限（与批量创建成员一致） */
 const MAX_MEMBERS = 200;
@@ -21,6 +22,8 @@ const schema = z.object({
   note: z.string().optional(),
   pointTemplateId: z.string().optional(), // 关联积分模板（可选，全员同一模板）
   timeSlotId: z.string().optional(), // 关联时段（可选，全员同一时段）
+  /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 入账时间） */
+  logDate: z.string().optional(),
 });
 
 /**
@@ -56,7 +59,7 @@ export async function POST(req: Request) {
     const parsed = schema.safeParse(parsedBody);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
-    const { orgId, action, point, note, pointTemplateId, timeSlotId } = parsed.data;
+    const { orgId, action, point, note, pointTemplateId, timeSlotId, logDate } = parsed.data;
     const wr = await canWriteOrg(auth.user, orgId, "org.point.exec");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织
 
@@ -71,6 +74,14 @@ export async function POST(req: Request) {
       }
       seen.add(id);
       uniqueIds.push(id);
+    }
+
+    // 业务发生日期（可选）：与单发一致，格式非法直接拒绝
+    let logDateValue: Date | null = null;
+    if (logDate) {
+      const d = new Date(`${logDate}T00:00:00`);
+      if (isNaN(d.getTime())) return fail("发生日期格式非法", 400);
+      logDateValue = d;
     }
 
     // 关联字段归属校验（不属于该组织则拒绝，避免脏关联）
@@ -160,7 +171,7 @@ export async function POST(req: Request) {
       const results: { orgMemberId: string; name: string; balance: number; logId: string }[] = [];
       for (const id of targets) {
         const member = memberMap.get(id)!;
-        const balance = (sumMap.get(id) ?? 0) + delta;
+        const balance = roundPoint((sumMap.get(id) ?? 0) + delta);
         await tx.point.upsert({
           where: { orgMemberId: id },
           create: { orgId, orgMemberId: id, point: balance },
@@ -175,7 +186,7 @@ export async function POST(req: Request) {
             timeSlotName: slot.name,
             ...(slot.startTime && slot.endTime && { timeSlotRange: `${slot.startTime}~${slot.endTime}` }),
           }),
-          balanceBefore: balance - delta,
+          balanceBefore: roundPoint(balance - delta),
           balanceAfter: balance,
           batch: true,
           operator: { id: auth.user.id, name: auth.user.name },
@@ -188,6 +199,7 @@ export async function POST(req: Request) {
             note,
             active: true,
             snapshot: snapshot as unknown as Prisma.InputJsonValue,
+            ...(logDateValue && { logDate: logDateValue }),
             ...(pointTemplateId && { pointTemplateId }),
             ...(timeSlotId && { timeSlotId }),
           },
@@ -237,6 +249,8 @@ export async function POST(req: Request) {
         note: note ?? null,
         templateName: tpl?.name ?? null,
         slotName: slot?.name ?? null,
+        logDate: logDateValue,
+        balanceBefore: roundPoint(r.balance - point),
         balanceAfter: r.balance,
         operatorName: auth.user.name,
       }).catch((err) => console.error("[notify] 积分变动邮件入队失败:", err));

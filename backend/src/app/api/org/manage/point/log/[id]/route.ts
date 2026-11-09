@@ -6,6 +6,7 @@ import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { lockBalance } from "@/lib/pglock";
+import { roundPoint } from "@/lib/point";
 import { notifyPointLogAdjusted } from "@/lib/notify";
 
 /** 单条积分流水详情（含成员/模板/时段/附件） */
@@ -217,7 +218,7 @@ export async function PATCH(
         _sum: { point: true },
         where: { orgMemberId: log.orgMemberId, active: true },
       });
-      const balance = sum._sum.point ?? 0;
+      const balance = roundPoint(sum._sum.point ?? 0);
       await tx.point.upsert({
         where: { orgMemberId: log.orgMemberId },
         create: { orgId: log.orgId, orgMemberId: log.orgMemberId, point: balance },
@@ -228,7 +229,7 @@ export async function PATCH(
       if ((isCorrection || isRestore) && updated.snapshot && typeof updated.snapshot === "object") {
         const snap = {
           ...(updated.snapshot as Record<string, unknown>),
-          balanceBefore: balance - updated.point,
+          balanceBefore: roundPoint(balance - updated.point),
           balanceAfter: balance,
         };
         resultLog = await tx.pointLog.update({
@@ -266,12 +267,24 @@ export async function PATCH(
     });
 
     // 通知被操作成员绑定账号（归档/恢复/修正 → 余额变动；受 pointChange 订阅控制，队列异步失败不阻断）
+    const beforeBalance = active
+      ? roundPoint(result.balance - result.log.point)
+      : roundPoint(result.balance + result.log.point);
     notifyPointLogAdjusted({
       orgId: result.log.orgId,
       orgMemberId: log.orgMemberId,
       point: result.log.point,
       archived: !active,
+      isCorrection,
       archiveReason: active ? null : archiveReason ?? null,
+      restoreReason: active && !isCorrection ? restoreReason ?? null : null,
+      correctionReason: isCorrection ? restoreReason ?? null : null,
+      changes,
+      templateName: result.log.pointTemplate?.name ?? null,
+      slotName: result.log.timeSlot?.name ?? null,
+      note: result.log.note ?? null,
+      logDate: result.log.logDate ?? null,
+      balanceBefore: beforeBalance,
       balanceAfter: result.balance,
       operatorName: auth.user.name,
     }).catch(() => {});

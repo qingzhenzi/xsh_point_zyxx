@@ -150,6 +150,16 @@ const reviewTarget = ref<ScheduleChangeRequest | null>(null);
 const reviewMode = ref<"done" | "failed">("done");
 const reviewPoint = ref<number | undefined>(undefined);
 const reviewContent = ref("");
+/** 业务发生日期（选填；空 = 提交日） */
+const reviewLogDate = ref("");
+const showReviewCal = ref(false);
+const reviewCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const reviewCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onReviewDateConfirm(d: Date | Date[]) {
+  const x = d as Date;
+  reviewLogDate.value = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  showReviewCal.value = false;
+}
 const reviewing = ref(false);
 
 function openReview(cr: ScheduleChangeRequest, mode: "done" | "failed") {
@@ -157,6 +167,7 @@ function openReview(cr: ScheduleChangeRequest, mode: "done" | "failed") {
   reviewMode.value = mode;
   reviewPoint.value = mode === "done" ? (putEvent(cr)?.point ?? undefined) : undefined;
   reviewContent.value = "";
+  reviewLogDate.value = "";
 }
 
 const reviewTip = computed(() => {
@@ -192,6 +203,7 @@ async function confirmReview() {
       result: reviewMode.value,
       ...(reviewMode.value === "done" && reviewPoint.value != null && { point: reviewPoint.value }),
       ...(reviewContent.value.trim() && { content: reviewContent.value.trim() }),
+      ...(reviewMode.value === "done" && reviewLogDate.value && { logDate: reviewLogDate.value }),
     });
     navigator.vibrate?.(20);
     showToast({
@@ -462,6 +474,13 @@ function reviewFromDetail(mode: "done" | "failed") {
             placeholder="留空按模板默认分值"
           />
         </div>
+        <div v-if="reviewMode === 'done'" class="review-point">
+          <van-field :model-value="reviewLogDate" readonly is-link label="发生日期" placeholder="选填，不填按提交日" @click="showReviewCal = true">
+            <template #button>
+              <van-icon v-if="reviewLogDate" name="clear" class="date-clear" @click.stop="reviewLogDate = ''" />
+            </template>
+          </van-field>
+        </div>
         <van-field
           v-model="reviewContent"
           :label="reviewMode === 'failed' ? '驳回原因' : '审核说明'"
@@ -473,9 +492,22 @@ function reviewFromDetail(mode: "done" | "failed") {
       </div>
     </van-dialog>
   </div>
+  <!-- 发生日期选择（项目统一 van-calendar） -->
+  <van-calendar
+    :show="showReviewCal"
+    type="single"
+    :min-date="reviewCalMin"
+    :max-date="reviewCalMax"
+    :allow-same-day="true"
+    title="选择发生日期"
+    color="#1989fa"
+    @confirm="onReviewDateConfirm"
+    @update:show="(v: boolean) => (showReviewCal = v)"
+  />
 </template>
 
 <style scoped>
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .tab-chips { display: flex; gap: 12px; align-items: center; padding: 10px 12px 2px; }
 .chip { padding: 6px 16px; border-radius: 14px; cursor: pointer; }
 .req-card { position: relative; }

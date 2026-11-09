@@ -126,9 +126,23 @@ const showCrReview = ref(false);
 usePopupBack(showCrReview);
 const reviewCr = ref<ScheduleChangeRequest | null>(null);
 const crForm = reactive({ result: "done" as "done" | "failed" | "close", point: undefined as number | undefined, content: "" });
+/** 业务发生日期（选填；空 = 提交日） */
+const crLogDate = ref("");
+const reviewLogDate = ref("");
+const showCrCal = ref(false);
+const showReviewCal = ref(false);
+const manageCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const manageCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onManageDateConfirm(target: "cr" | "review", d: Date | Date[]) {
+  const x = d as Date;
+  const v = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  if (target === "cr") { crLogDate.value = v; showCrCal.value = false; }
+  else { reviewLogDate.value = v; showReviewCal.value = false; }
+}
 function openCrReview(cr: ScheduleChangeRequest) {
   reviewCr.value = cr;
   Object.assign(crForm, { result: "done", point: undefined, content: "" });
+  crLogDate.value = "";
   showCrReview.value = true;
 }
 async function doCrReview() {
@@ -137,13 +151,14 @@ async function doCrReview() {
   if (crForm.result === "failed" && !crForm.content.trim()) return showToast("驳回需填写原因，方便成员补充材料");
   if (crForm.result === "done" && crForm.point != null) {
     const p = crForm.point;
-    if (!Number.isInteger(p) || p === 0) return showToast("发放分值需为非 0 整数，或留空按模板默认分");
+    if (!Number.isFinite(p) || p === 0) return showToast("发放分值需为非 0 数字，或留空按模板默认分");
   }
   saving.value = true;
   try {
     await orgApi.scheduleRequest.review(cr.id, {
       result: crForm.result,
       ...(crForm.result === "done" && crForm.point != null && { point: crForm.point }),
+      ...(crForm.result === "done" && crLogDate.value && { logDate: crLogDate.value }),
       ...(crForm.content.trim() && { content: crForm.content.trim() }),
     });
     navigator.vibrate?.(20);
@@ -169,6 +184,7 @@ const reviewForm = reactive({
 function openReview() {
   if (!detail.value || !isPending.value) return;
   Object.assign(reviewForm, { targetType: "done", point: undefined, content: "", slotIds: slots.value.map((s) => s.id) });
+  reviewLogDate.value = "";
   showReview.value = true;
 }
 const reviewAllPicked = computed(() => slots.value.length > 0 && reviewForm.slotIds.length === slots.value.length);
@@ -186,7 +202,7 @@ async function doReview() {
   if (reviewForm.targetType !== "reject" && !reviewForm.content.trim()) return showToast("请填写结评原因");
   if (reviewForm.targetType !== "reject" && reviewForm.point != null) {
     const p = reviewForm.point;
-    if (!Number.isInteger(p) || p === 0) return showToast("调整分值需为非 0 整数，或留空按模板默认分");
+    if (!Number.isFinite(p) || p === 0) return showToast("调整分值需为非 0 数字，或留空按模板默认分");
   }
   // 多时段日程一律按时段结评：每个所选时段各记一条状态记录并独立发分（已发放的自动跳过），
   // 全部时段处理完毕后日程自动完成；整条结评不会标记时段发放，会残留“时段未发放”状态
@@ -208,6 +224,7 @@ async function doReview() {
         targetType: reviewForm.targetType,
         ...(reviewForm.point != null && { point: reviewForm.point }),
         content: reviewForm.content.trim(),
+        ...(reviewLogDate.value && { logDate: reviewLogDate.value }),
         ...(slotMode && { timeSlotIds: reviewForm.slotIds }),
       });
       const skippedN = r.skippedSlotNames?.length ?? 0;
@@ -333,7 +350,7 @@ async function doProxySubmit() {
   if (fileList.value.some((f) => f.status === "uploading")) return showToast("附件上传中，请稍候");
   if (fileList.value.some((f) => f.status === "failed")) return showToast("有附件上传失败，请删除后重试");
   if (proxyForm.value.point != null) {
-    if (!Number.isInteger(proxyForm.value.point) || proxyForm.value.point === 0)
+    if (!Number.isFinite(proxyForm.value.point) || proxyForm.value.point === 0)
       return showToast("期望分值需为非 0 整数，或留空按模板默认分");
     if (activeTpl.value && !fixedTpl.value) {
       const { minPoint, maxPoint } = activeTpl.value;
@@ -639,6 +656,11 @@ async function doRestore() {
           {{ crForm.result === "done" ? "按申请人主张落地：主张完成发奖励分，主张失败发负奖励分" : crForm.result === "failed" ? "驳回本次提交，申请保持受理中，成员可补充后重新提交" : "关闭申请，成员此后不可再就该日程提交（日程状态不变）" }}
         </div>
         <PointField v-if="crForm.result === 'done'" v-model="crForm.point" optional label="发放分值" placeholder="留空 = 模板默认分" />
+        <van-field v-if="crForm.result === 'done'" :model-value="crLogDate" readonly is-link label="发生日期" placeholder="选填，不填按提交日" @click="showCrCal = true">
+          <template #button>
+            <van-icon v-if="crLogDate" name="clear" class="date-clear" @click.stop="crLogDate = ''" />
+          </template>
+        </van-field>
         <van-field
           v-model="crForm.content"
           label="审核意见"
@@ -695,6 +717,11 @@ async function doRestore() {
           <div class="form-hint">每个所选时段各记一条状态记录并独立发分；全部时段处理完毕后日程自动完成</div>
         </template>
         <PointField v-if="reviewForm.targetType !== 'reject'" v-model="reviewForm.point" optional label="调整分值" placeholder="留空 = 模板默认分" />
+        <van-field v-if="reviewForm.targetType !== 'reject'" :model-value="reviewLogDate" readonly is-link label="发生日期" placeholder="选填，不填按提交日" @click="showReviewCal = true">
+          <template #button>
+            <van-icon v-if="reviewLogDate" name="clear" class="date-clear" @click.stop="reviewLogDate = ''" />
+          </template>
+        </van-field>
         <van-field
           v-model="reviewForm.content"
           label="结评原因"
@@ -797,9 +824,33 @@ async function doRestore() {
       </div>
     </van-popup>
   </div>
+  <!-- 发生日期选择（项目统一 van-calendar） -->
+  <van-calendar
+    :show="showCrCal"
+    type="single"
+    :min-date="manageCalMin"
+    :max-date="manageCalMax"
+    :allow-same-day="true"
+    title="选择发生日期"
+    color="#1989fa"
+    @confirm="(d: Date | Date[]) => onManageDateConfirm('cr', d)"
+    @update:show="(v: boolean) => (showCrCal = v)"
+  />
+  <van-calendar
+    :show="showReviewCal"
+    type="single"
+    :min-date="manageCalMin"
+    :max-date="manageCalMax"
+    :allow-same-day="true"
+    title="选择发生日期"
+    color="#1989fa"
+    @confirm="(d: Date | Date[]) => onManageDateConfirm('review', d)"
+    @update:show="(v: boolean) => (showReviewCal = v)"
+  />
 </template>
 
 <style scoped>
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .row-between { display: flex; justify-content: space-between; align-items: center; }
 .tag-line { display: flex; gap: 6px; align-items: center; }
 .muted { font-size: 12px; color: #c8c9cc; }
