@@ -125,7 +125,7 @@ async function doIssue() {
     // 记住本次使用的时段/发生日期，方便连续发分时复用
     saveAwardLast(ctx.orgId, { slotId: issueForm.value.slotId, logDate: issueForm.value.logDate });
     navigator.vibrate?.(20);
-    showToast({ type: "success", message: "发放成功" });
+    showToast({ type: "success", message: `发放成功${issueForm.value.logDate ? `（流水归入 ${issueForm.value.logDate}）` : ""}` });
     showIssue.value = false;
     load();
     if (logsLoaded.value) loadLogs(true);
@@ -534,6 +534,7 @@ onMounted(() => {
         </div>
         <van-cell-group inset>
           <van-field v-model="issueForm.note" label="备注" placeholder="选填" maxlength="50" />
+          <div class="logdate-hint">发生日期决定流水归入哪一天（不填按入账时间）</div>
           <van-field :model-value="issueForm.logDate" readonly is-link label="发生日期" placeholder="选填，不填按入账时间" @click="showIssueCal = true">
             <template #button>
               <van-icon v-if="issueForm.logDate" name="clear" class="date-clear" @click.stop="issueForm.logDate = ''" />
@@ -658,6 +659,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.logdate-hint { font-size: 12px; color: #969799; padding: 8px 16px 0; }
 .date-clear { color: #c8c9cc; font-size: 16px; }
 .profile-card { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .avatar { width: 52px; height: 52px; border-radius: 50%; background: #1989fa; color: #fff; font-size: 22px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }

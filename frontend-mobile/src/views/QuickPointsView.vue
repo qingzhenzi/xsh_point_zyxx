@@ -186,7 +186,10 @@ async function doSubmit() {
   const fail = results.find((r) => r.status === "rejected");
   if (okCount === pickedIds.value.length) {
     navigator.vibrate?.(30);
-    showToast({ type: "success", message: `已为 ${okCount} 名成员${(pointValue.value ?? 0) >= 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value ?? 0)} 分` });
+    showToast({
+      type: "success",
+      message: `已为 ${okCount} 名成员${(pointValue.value ?? 0) >= 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value ?? 0)} 分${logDate.value ? `（流水归入 ${logDate.value}）` : ""}`,
+    });
     // 记住本次使用的时段/发生日期，方便连续发分时复用（用户可手动清空）
     saveAwardLast(ctx.orgId, { slotId: slotId.value, logDate: logDate.value });
     // 重置流程（保留时段/发生日期缓存）
@@ -302,6 +305,7 @@ async function submit() {
       </div>
 
       <van-field v-model="note" label="备注" placeholder="备注（选填，将记入流水）" class="note-field" />
+      <div class="logdate-hint">发生日期决定流水归入哪一天（不填按入账时间）</div>
       <van-field :model-value="logDate" readonly is-link placeholder="发生日期（选填，不填则按入账时间记录）" class="note-field" @click="showLogDateCal = true">
         <template #button>
           <van-icon v-if="logDate" name="clear" class="date-clear" @click.stop="logDate = ''" />
@@ -361,6 +365,7 @@ async function submit() {
 </template>
 
 <style scoped>
+.logdate-hint { font-size: 12px; color: #969799; padding: 8px 16px 0; }
 .date-clear { color: #c8c9cc; font-size: 16px; }
 .step-desc { font-size: 11px; font-weight: 400; }
 .member-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }

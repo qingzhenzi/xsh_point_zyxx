@@ -528,7 +528,10 @@ async function submitIssue() {
     const skipCount = res.skipped.length;
     if (!skipCount) {
       navigator.vibrate?.(30);
-      showToast({ type: "success", message: `已为 ${okCount} 名成员${issuePoint.value > 0 ? "发放" : "扣除"} ${Math.abs(issuePoint.value)} 分` });
+      showToast({
+        type: "success",
+        message: `已为 ${okCount} 名成员${issuePoint.value > 0 ? "发放" : "扣除"} ${Math.abs(issuePoint.value)} 分${issueLogDate.value ? `（流水归入 ${issueLogDate.value}）` : ""}`,
+      });
     } else if (okCount) {
       showToast(`成功 ${okCount} 人，跳过 ${skipCount} 人（已归档/不存在），已保留勾选`);
     } else {
@@ -807,6 +810,7 @@ onMounted(() => {
         </div>
       </div>
       <van-field v-model="issueNote" label="备注" placeholder="备注（选填，将记入流水）" class="issue-note" />
+      <div class="logdate-hint">发生日期决定流水归入哪一天（不填按入账时间）</div>
       <van-field
         :model-value="issueLogDate"
         readonly
@@ -932,6 +936,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.logdate-hint { font-size: 12px; color: #969799; padding: 8px 16px 0; }
 .date-clear { color: #c8c9cc; font-size: 16px; }
 .switch-row { display: flex; align-items: center; gap: 8px; padding: 6px 16px; }
 .switch-label { font-size: 12px; color: #646566; white-space: nowrap; }
