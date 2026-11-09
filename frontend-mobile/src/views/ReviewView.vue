@@ -8,6 +8,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import { useSafeBack } from "@app/composables/navigation";
+import PointField from "@app/components/PointField.vue";
 import { useLatest, withRefresh } from "@app/composables/latest";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 
@@ -454,11 +455,10 @@ function reviewFromDetail(mode: "done" | "failed") {
           </div>
         </div>
         <div v-if="reviewMode === 'done'" class="review-point">
-          <van-field
-            v-model.number="reviewPoint"
+          <PointField
+            v-model="reviewPoint"
+            optional
             label="发放分值"
-            type="number"
-            step="any"
             placeholder="留空按模板默认分值"
           />
         </div>

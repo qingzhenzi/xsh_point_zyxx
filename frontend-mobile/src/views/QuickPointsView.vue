@@ -5,6 +5,7 @@ import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type PointTemplate, type TimeSlot } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
+import PointField from "@app/components/PointField.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { useLatest, withRefresh } from "@app/composables/latest";
 
@@ -264,7 +265,7 @@ async function submit() {
           <div class="tpl-name">自定义分值</div>
           <div class="tpl-desc">不挂模板，直接发放</div>
         </div>
-        <van-field v-if="tplId === null" v-model.number="customPoint" type="number" step="any" label="分值" placeholder="正数发放 / 负数扣除" class="tpl-point-input" />
+        <PointField v-if="tplId === null" v-model="customPoint" optional label="分值" placeholder="正数发放 / 负数扣除" class="tpl-point-input" />
       </div>
 
       <div
@@ -282,11 +283,10 @@ async function submit() {
             <template v-if="t.description"> · {{ t.description }}</template>
           </div>
         </div>
-        <van-field
+        <PointField
           v-if="tplId === t.id && isRangeTpl"
-          v-model.number="customPoint"
-          type="number"
-          step="any"
+          v-model="customPoint"
+          optional
           label="分值"
           :placeholder="`默认 ${t.point}`"
           class="tpl-point-input"

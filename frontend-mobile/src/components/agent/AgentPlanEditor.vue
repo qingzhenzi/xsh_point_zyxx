@@ -62,6 +62,9 @@ const editing = computed(
     props.plan.kind === "schedule.batchSubmit"
 );
 
+/** 分值输入草稿（字符串），避免输入 "0." 时被数字回写吃掉小数点 */
+const pointDrafts = ref<Record<number, string>>({});
+
 function clonePlan(): Draft {
   const p = props.plan;
   if (p.kind === "point.adjust") {
@@ -135,6 +138,7 @@ watch(
   (v) => {
     if (v) {
       draft.value = clonePlan();
+      pointDrafts.value = {};
       memberSearch.value = "";
       showMemberPick.value = false;
       showTplPick.value = false;
@@ -209,6 +213,7 @@ function addMember() {
     openMemberPick(draft.value.members.length - 1);
     return;
   }
+  pointDrafts.value = {};
   draft.value.entries.push({ memberId: "", memberName: "", point: 1, confidence: 1 });
   openMemberPick(draft.value.entries.length - 1);
 }
@@ -220,6 +225,7 @@ function removeEntry(i: number) {
     return;
   }
   if (draft.value.entries.length <= 1) return;
+  pointDrafts.value = {};
   draft.value.entries.splice(i, 1);
 }
 
@@ -233,16 +239,41 @@ function setDate(offset: number) {
 function stepPoint(i: number, delta: number) {
   const e = draft.value.entries[i];
   if (!e) return;
+  delete pointDrafts.value[i];
   const next = Math.round((e.point + delta) * 100) / 100;
   if (next < -1000 || next > 1000) return;
   e.point = next;
 }
 
+/** 过滤非法字符，只保留一个负号与一个小数点（保留 "0." 这种中间态） */
+function sanitizePoint(raw: unknown) {
+  let t = String(raw ?? "").replace(/[^\d.-]/g, "");
+  const neg = t.startsWith("-");
+  t = t.replace(/-/g, "");
+  const dot = t.indexOf(".");
+  if (dot >= 0) t = t.slice(0, dot + 1) + t.slice(dot + 1).replace(/\./g, "");
+  return (neg ? "-" : "") + t;
+}
+
 function onPointInput(i: number, raw: unknown) {
   const e = draft.value.entries[i];
   if (!e) return;
-  const n = Number(String(raw ?? "").replace(/[^\d.-]/g, ""));
-  e.point = Number.isFinite(n) ? n : 0;
+  const t = sanitizePoint(raw);
+  pointDrafts.value[i] = t;
+  if (t === "" || t === "-" || t === "." || t === "-.") return;
+  const n = Number(t);
+  if (Number.isFinite(n)) e.point = n;
+}
+
+function onPointBlur(i: number) {
+  const e = draft.value.entries[i];
+  if (!e) return;
+  const t = pointDrafts.value[i];
+  delete pointDrafts.value[i];
+  if (t != null) {
+    const n = Number(t);
+    e.point = Number.isFinite(n) ? n : 0;
+  }
 }
 
 function openTplPick() {
@@ -379,8 +410,9 @@ function close() {
                   type="number"
                   step="any"
                   inputmode="decimal"
-                  :value="e.point"
+                  :value="pointDrafts[i] ?? e.point"
                   @input="onPointInput(i, ($event.target as HTMLInputElement).value)"
+                  @blur="onPointBlur(i)"
                 />
                 <button type="button" class="step-btn" aria-label="加分" @click="stepPoint(i, 1)">＋</button>
               </div>

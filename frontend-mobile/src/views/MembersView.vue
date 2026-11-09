@@ -6,6 +6,7 @@ import { showConfirmDialog, showToast, type ActionSheetAction } from "vant";
 import { orgApi, type GroupPreset, type OrgMember, type PointTemplate, type TimeSlot, type WorkTemplate } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
+import PointField from "@app/components/PointField.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { withRefresh } from "@app/composables/latest";
@@ -749,11 +750,10 @@ onMounted(() => {
             <div class="tpl-name">自定义分值</div>
             <div class="tpl-desc">不挂模板，直接发放</div>
           </div>
-          <van-field
+          <PointField
             v-if="issueTplId === null"
-            v-model.number="issueCustom"
-            type="number"
-            step="any"
+            v-model="issueCustom"
+            optional
             label="分值"
             placeholder="正发/负扣"
             class="tpl-point-input"
@@ -775,11 +775,10 @@ onMounted(() => {
               <template v-if="t.description"> · {{ t.description }}</template>
             </div>
           </div>
-          <van-field
+          <PointField
             v-if="issueTplId === t.id && issueIsRange"
-            v-model.number="issueCustom"
-            type="number"
-            step="any"
+            v-model="issueCustom"
+            optional
             label="分值"
             :placeholder="`默认 ${t.point}`"
             class="tpl-point-input"
@@ -836,8 +835,8 @@ onMounted(() => {
           <span class="chip" :class="{ on: !filters.workTemplateId }" @click="filters.workTemplateId = ''">全部工作</span>
           <span v-for="w in works" :key="w.id" class="chip" :class="{ on: filters.workTemplateId === w.id }" @click="filters.workTemplateId = w.id">{{ w.name }}</span>
         </div>
-        <van-field v-model.number="filters.minPoint" label="积分 ≥" type="number" placeholder="下限" />
-        <van-field v-model.number="filters.maxPoint" label="积分 ≤" type="number" placeholder="上限（可负）" />
+        <PointField v-model="filters.minPoint" optional label="积分 ≥" placeholder="下限" />
+        <PointField v-model="filters.maxPoint" optional label="积分 ≤" placeholder="上限（可负）" />
         <van-field label="排序">
           <template #input>
             <div class="chips" style="padding: 0">

@@ -6,6 +6,7 @@ import { orgApi, type PointTemplate, type TimeSlot } from "@/api";
 import { fmtDate } from "@app/utils/datetime";
 import DayGroups from "@app/components/DayGroups.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
+import PointField from "@app/components/PointField.vue";
 import { logDayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { createResume, hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
@@ -485,7 +486,7 @@ function fmtDate(iso: string) {
         <div class="d-row">{{ detail?.snapshot?.memberName ?? "成员" }}</div>
 
         <div class="field-label">分值（正数加分，负数扣分，0 分仅记录）</div>
-        <van-field v-model.number="restorePoint" type="number" step="any" :min="-999999" :max="999999" input-width="72px" placeholder="正=加分 负=扣分" />
+        <PointField v-model="restorePoint" placeholder="正=加分 负=扣分" />
 
         <div class="field-label">积分模板</div>
         <div class="tpl-chips">
@@ -496,8 +497,8 @@ function fmtDate(iso: string) {
           </span>
           <span v-if="!templates.length" class="tpl-empty">无可用模板</span>
         </div>
-        <van-field v-if="restoreTplId === null" v-model.number="restorePoint" type="number" label="自定义分值" placeholder="正数发放 / 负数扣除" />
-        <van-field v-else-if="templates.find((t) => t.id === restoreTplId)?.minPoint != null || templates.find((t) => t.id === restoreTplId)?.maxPoint != null" v-model.number="restorePoint" type="number" label="分值" :placeholder="`默认 ${templates.find((t) => t.id === restoreTplId)?.point}`" />
+        <PointField v-if="restoreTplId === null" v-model="restorePoint" label="自定义分值" placeholder="正数发放 / 负数扣除" />
+        <PointField v-else-if="templates.find((t) => t.id === restoreTplId)?.minPoint != null || templates.find((t) => t.id === restoreTplId)?.maxPoint != null" v-model="restorePoint" label="分值" :placeholder="`默认 ${templates.find((t) => t.id === restoreTplId)?.point}`" />
 
         <div class="field-label">时段（选填）</div>
         <div class="chips">

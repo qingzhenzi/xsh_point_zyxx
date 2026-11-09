@@ -7,6 +7,7 @@ import { orgApi, type ScheduledTask, type ScheduledTaskRun, type TimeSlot, type 
 import { useOrgCtx } from "@app/stores/orgctx";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
+import PointField from "@app/components/PointField.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { useLatest, withRefresh } from "@app/composables/latest";
 
@@ -580,7 +581,7 @@ onMounted(async () => {
         <template v-if="form.actionType === 'point'">
           <div class="form-sec">实际分（选填）</div>
           <van-cell-group inset>
-            <van-field v-model.number="form.point" label="实际分" type="number" step="any" placeholder="留空 = 模板默认分" />
+            <PointField v-model="form.point" optional label="实际分" placeholder="留空 = 模板默认分" />
           </van-cell-group>
           <div class="form-hint">范围模板需在模板范围内，执行时按每名成员实际所选模板校验；0 分 = 仅记录</div>
         </template>

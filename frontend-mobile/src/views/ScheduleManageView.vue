@@ -21,6 +21,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import { fmtDateTime } from "@app/utils/datetime";
 import TargetPicker, { type PoolItem } from "@app/components/TargetPicker.vue";
 import MemberMultiPicker from "@app/components/MemberMultiPicker.vue";
+import PointField from "@app/components/PointField.vue";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
 import { useLatest, withRefresh } from "@app/composables/latest";
 import { hydrateObj, trackSync, writeCache } from "@app/utils/dataCache";
@@ -1328,7 +1329,7 @@ onMounted(async () => {
         <van-cell-group inset>
           <van-field v-model="proxyBatchForm.title" label="标题" placeholder="申请标题（选填）" maxlength="60" />
           <van-field v-model="proxyBatchForm.content" label="说明" type="textarea" rows="2" autosize placeholder="补充说明（选填），建议注明代提交原因" maxlength="500" />
-          <van-field v-if="proxyBatchAllowPoint" v-model.number="proxyBatchForm.point" label="期望分值" type="number" step="any" placeholder="留空按模板默认分值；可填负数（范围内）" />
+          <PointField v-if="proxyBatchAllowPoint" v-model="proxyBatchForm.point" optional label="期望分值" placeholder="留空按模板默认分值；可填负数（范围内）" />
         </van-cell-group>
         <div class="form-hint">预计提交 {{ proxyBatchTargets.length }} × {{ proxyBatchForm.slotIds.length }} = {{ proxyBatchJobCount }} 条申请；提交后可在本弹层勾选后批量结评</div>
         <div style="height: 12px" />
@@ -1504,7 +1505,7 @@ onMounted(async () => {
         <div class="form-hint">每个所选时段各记一条状态记录并独立发分（按各成员模板）；全部时段处理完毕后日程自动完成</div>
       </template>
       <van-cell-group v-if="reviewForm.targetType !== 'reject'" inset>
-        <van-field v-model.number="reviewForm.point" label="调整分值" type="number" step="any" placeholder="留空 = 模板默认分" />
+        <PointField v-model="reviewForm.point" optional label="调整分值" placeholder="留空 = 模板默认分" />
       </van-cell-group>
       <div v-if="reviewForm.targetType !== 'reject' && reviewTargets.length > 1" class="form-hint">调整分值对每名成员生效，需在各成员模板范围内，超限成员将跳过并提示</div>
       <van-cell-group inset>

@@ -6,6 +6,7 @@ import { showToast, showConfirmDialog } from "vant";
 import { orgApi, type PointLog, type PointTemplate, type TimeSlot, type OrgMember } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import PointAttaches from "@app/components/PointAttaches.vue";
+import PointField from "@app/components/PointField.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { logDayKey } from "@app/utils/day";
@@ -694,7 +695,7 @@ onMounted(async () => {
         <div class="correct-member">{{ adjustLog?.orgMember?.name ?? adjustLog?.snapshot?.memberName ?? "" }}</div>
 
         <div class="field-label">分值（正数加分，负数扣分，0 分仅记录）</div>
-        <van-field v-model.number="adjustPoint" type="number" step="any" placeholder="正=加分 负=扣分" />
+        <PointField v-model="adjustPoint" placeholder="正=加分 负=扣分" />
 
         <div class="field-label">积分模板</div>
         <div class="tpl-chips">

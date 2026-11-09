@@ -7,6 +7,7 @@ import { orgApi, systemApi, type PointTemplate, type PointLog, type TimeSlot, ty
 import { fmtDate } from "@app/utils/datetime";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
+import PointField from "@app/components/PointField.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import TrendBars from "@app/components/TrendBars.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
@@ -507,7 +508,7 @@ onMounted(() => {
               </van-radio-group>
             </template>
           </van-field>
-          <van-field v-model.number="issueForm.point" label="分值" type="number" step="any" :placeholder="issueForm.tplId ? `默认 ${tplMeta(issueForm.tplId)?.point}` : '正=奖励 负=扣除'" />
+          <PointField v-model="issueForm.point" optional label="分值" :placeholder="issueForm.tplId ? `默认 ${tplMeta(issueForm.tplId)?.point}` : '正=奖励 负=扣除'" />
         </van-cell-group>
         <div class="form-sec">时段（选填）</div>
         <div class="chips">

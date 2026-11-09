@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showImagePreview, showToast } from "vant";
 import { useSafeBack, usePopupBack } from "@app/composables/navigation";
+import PointField from "@app/components/PointField.vue";
 
 const onBack = useSafeBack("/schedule");
 import { orgApi, systemApi, uploadAttachment, deleteStagingAttachment, type Schedule, type ScheduleEvent, type ScheduleSlotInfo, type ScheduleChangeRequest } from "@/api";
@@ -568,7 +569,7 @@ async function confirmSubmit() {
           placeholder="补充说明（选填）"
           maxlength="500"
         />
-        <van-field v-if="allowCustomPoint" v-model.number="form.point" label="期望分值" type="number" step="any" placeholder="留空按模板默认分值；可填负数（范围内）" />
+        <PointField v-if="allowCustomPoint" v-model="form.point" optional label="期望分值" placeholder="留空按模板默认分值；可填负数（范围内）" />
 
         <!-- 附件 -->
         <div class="field-label">附件（最多 {{ Math.min(3, upLimits.maxCount) }} 个，单个 ≤{{ upLimits.maxSizeMb }}MB）</div>
