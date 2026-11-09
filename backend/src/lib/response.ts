@@ -28,9 +28,31 @@ export function ok<T>(data: T, status = 200) {
 /** 统一失败响应（同样 no-store：错误响应绝不能被浏览器/CDN/SW 缓存，否则权限恢复后仍持续报错） */
 export function fail(message: string, status = 400, extra?: Record<string, unknown>) {
   noteRequest(status);
+  // 绝不透传底层技术细节：若消息包含数据库/Prisma/Zod 等内部关键字，统一返回通用提示
+  const safeMsg = isInternalErrorMsg(message) ? "请求参数有误，请检查后重试" : message;
   return NextResponse.json(
-    { ok: false, error: message, ...extra },
+    { ok: false, error: safeMsg, ...extra },
     { status, headers: { "cache-control": "no-store" } },
+  );
+}
+
+/** 判断错误消息是否包含底层技术细节，应屏蔽后返回通用提示 */
+function isInternalErrorMsg(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("expected int") ||
+    lower.includes("received number") ||
+    lower.includes("invalid type") ||
+    lower.includes("unique constraint") ||
+    lower.includes("foreign key constraint") ||
+    lower.includes("prisma") ||
+    lower.includes("sql") ||
+    lower.includes("constraint failed") ||
+    lower.includes("at position") ||
+    lower.includes("identifier") ||
+    lower.includes("column") ||
+    lower.includes("table") ||
+    lower.includes("database")
   );
 }
 
@@ -59,17 +81,21 @@ export class BizError extends Error {
 /** 从 zod 解析失败的 error 里取出可读信息（避免暴露技术细节） */
 export function zodMessage(e: unknown): string {
   if (e && typeof e === "object" && "issues" in e) {
-    const issues = (e as { issues: { path: (string | number)[]; message: string }[] }).issues;
+    const issues = (e as { issues: { path: (string | number)[]; code?: string; message: string }[] }).issues;
     if (issues?.length) {
       const first = issues[0];
       const field = first.path.join(".");
+      const code = first.code;
       const msg = first.message;
-      // 常见类型错误转为友好中文提示，不暴露 "expected int / received number" 等技术细节
-      if (msg.includes("expected int")) return `${field || "该字段"} 必须为数字`;
-      if (msg.includes("Invalid type")) return `${field || "该字段"} 类型不正确`;
-      if (msg.includes("too small")) return `${field || "该字段"} 过小`;
-      if (msg.includes("too big")) return `${field || "该字段"} 过大`;
-      return `${field || "该字段"}：${msg}`;
+      // 按 Zod 错误码返回友好中文提示，绝不透传原始技术消息
+      if (code === "invalid_type") return `${field || "该字段"} 类型不正确`;
+      if (code === "too_small") return `${field || "该字段"} 过小`;
+      if (code === "too_big") return `${field || "该字段"} 过大`;
+      if (code === "invalid_string") return `${field || "该字段"} 格式不正确`;
+      if (code === "invalid_date") return `${field || "该字段"} 日期不正确`;
+      if (msg.includes("expected int") || msg.includes("received number")) return `${field || "该字段"} 必须为数字`;
+      // 其他未知码统一返回通用提示，不暴露原始消息
+      return `${field || "该字段"} 校验不通过`;
     }
   }
   return "参数校验失败";
