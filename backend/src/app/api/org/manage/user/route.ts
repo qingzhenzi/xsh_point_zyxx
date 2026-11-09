@@ -22,7 +22,20 @@ export async function GET(req: Request) {
     if (!(await canReadOrg(auth.user, orgId, ["org.member.manage", "org.member.export"]))) return fail("无权操作该组织", 403);
 
     const { page, pageSize, skip, take } = getPagination(searchParams);
-    const { where, orderBy } = buildOrgMemberWhere(searchParams);
+
+    // 粘贴整句/名单搜索：把「查询文本中包含的成员姓名」也作为命中条件（反向匹配）。
+    // 仅姓名长度 ≥2 才参与，避免单字误命中过多；上限 200 防止超长文本拼出巨大 IN。
+    const q = (searchParams.get("q") || "").trim();
+    let mentionedIds: string[] = [];
+    if (q) {
+      const all = await prisma.orgMember.findMany({ where: { orgId }, select: { id: true, name: true } });
+      mentionedIds = all
+        .filter((m) => m.name.trim().length >= 2 && q.includes(m.name.trim()))
+        .map((m) => m.id)
+        .slice(0, 200);
+    }
+
+    const { where, orderBy } = buildOrgMemberWhere(searchParams, mentionedIds);
 
     const [total, list] = await Promise.all([
       prisma.orgMember.count({ where }),

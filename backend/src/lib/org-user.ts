@@ -11,7 +11,7 @@
  */
 import { splitKeywords } from "./keywords";
 
-export function buildOrgMemberWhere(sp: URLSearchParams) {
+export function buildOrgMemberWhere(sp: URLSearchParams, mentionedIds: string[] = []) {
   const orgId = sp.get("orgId") || "";
   const q = sp.get("q")?.trim();
   const active = sp.get("active");
@@ -26,17 +26,16 @@ export function buildOrgMemberWhere(sp: URLSearchParams) {
   const and: Record<string, unknown>[] = [];
 
   if (q) {
-    // 多关键字（空格分隔）OR 模糊：任一关键字命中姓名/描述/绑定邮箱即命中
+    // 多关键字（空格/标点分隔）OR 模糊：任一关键字命中姓名/描述/绑定邮箱即命中；
+    // mentionedIds = 查询文本中直接包含的成员姓名（整句/名单粘贴场景，反向匹配），一并作为 OR 条件
     const kws = splitKeywords(q);
-    if (kws.length) {
-      and.push({
-        OR: kws.flatMap((kw) => [
-          { name: { contains: kw } },
-          { description: { contains: kw } },
-          { user: { email: { contains: kw } } },
-        ]),
-      });
-    }
+    const ors: Record<string, unknown>[] = kws.flatMap((kw) => [
+      { name: { contains: kw } },
+      { description: { contains: kw } },
+      { user: { email: { contains: kw } } },
+    ]);
+    for (const id of mentionedIds) ors.push({ id });
+    if (ors.length) and.push({ OR: ors });
   }
   if (active === "false") and.push({ active: false });
   else if (active !== "all") and.push({ active: true }); // 默认仅未归档
