@@ -78,7 +78,13 @@ export async function PATCH(
     if (!parsed.success) return fail(zodMessage(parsed.error));
 
     const { id } = await params;
-    const log = await prisma.pointLog.findUnique({ where: { id } });
+    const log = await prisma.pointLog.findUnique({
+      where: { id },
+      include: {
+        pointTemplate: { select: { id: true, name: true, point: true } },
+        timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+      },
+    });
     if (!log) return fail("流水不存在", 404);
     const wr = await canWriteOrg(auth.user, log.orgId, "org.point.log");
     if (!wr.ok) return fail(wr.error, wr.status); // 无权操作该组织流水
