@@ -1,6 +1,29 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { authApi, type User } from "@/api";
+import { ApiError } from "@/api/http";
+
+/** 本地身份缓存：弱网/离线启动时先用上次登录的用户身份渲染，避免被误判为“已退出登录” */
+const USER_CACHE_KEY = "auth:user";
+
+function readCachedUser(): User | null {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as User;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(u: User | null) {
+  try {
+    if (u) localStorage.setItem(USER_CACHE_KEY, JSON.stringify(u));
+    else localStorage.removeItem(USER_CACHE_KEY);
+  } catch {
+    /* localStorage 不可用（隐私模式等）时忽略缓存 */
+  }
+}
 
 const RANK = { user: 1, admin: 2, superadmin: 3 } as const;
 export type Role = keyof typeof RANK;
@@ -12,19 +35,35 @@ export const ROLE_TEXT: Record<Role, string> = {
 };
 
 export const useAuthStore = defineStore("auth", () => {
-  const user = ref<User | null>(null);
+  /** 启动先用本地缓存身份（若上次登录过），随后由 user/info 校验覆盖 */
+  const user = ref<User | null>(readCachedUser());
   const loaded = ref(false);
+  /** true = 本次 user/info 未成功校验（离线/弱网/服务端异常），当前身份来自本地缓存 */
+  const stale = ref(false);
 
   const isAdmin = computed(() => hasRole("admin"));
   const isSuperadmin = computed(() => hasRole("superadmin"));
 
   async function fetchInfo(): Promise<User | null> {
     try {
-      user.value = await authApi.info();
+      const u = await authApi.info();
+      user.value = u;
+      stale.value = false;
+      writeCachedUser(u);
+      return u;
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : (e as { status?: number } | null)?.status;
+      if (status === 401) {
+        // 明确的未登录/会话失效：清掉本地身份缓存，交给路由守卫跳登录
+        user.value = null;
+        stale.value = false;
+        writeCachedUser(null);
+        return null;
+      }
+      // 离线 / 弱网 / 超时 / 5xx：不能当作“已退出登录”
+      user.value = user.value ?? readCachedUser();
+      stale.value = !!user.value;
       return user.value;
-    } catch {
-      user.value = null;
-      return null;
     } finally {
       loaded.value = true;
     }
@@ -64,7 +103,9 @@ export const useAuthStore = defineStore("auth", () => {
 
   function clear() {
     user.value = null;
+    stale.value = false;
+    writeCachedUser(null);
   }
 
-  return { user, loaded, isAdmin, isSuperadmin, fetchInfo, hasRole, hasPerm, canManageUsers, canCreateOrg, canManageUser, clear };
+  return { user, loaded, stale, isAdmin, isSuperadmin, fetchInfo, hasRole, hasPerm, canManageUsers, canCreateOrg, canManageUser, clear };
 });

@@ -8,6 +8,7 @@ import { registerSW } from "@app/pwa/register";
 import { showUpgradeOverlay } from "@app/pwa/upgradeOverlay";
 import { showToast } from "vant";
 import { http, ApiError } from "@/api/http";
+import { useAuthStore } from "@/stores/auth";
 import { installViewportVars } from "@app/composables/viewport";
 import "@app/styles/global.css";
 import "vant/lib/index.css";
@@ -30,6 +31,12 @@ http.interceptors.response.use(undefined, (err: unknown) => {
     // 若浏览器地址栏本身是公示页 /public/*，不能跳登录（访客本就未登录）。
     const onPublicPage = cur.path.startsWith("/public") || window.location.pathname.startsWith("/public");
     if (cur.path !== "/login" && !onPublicPage) {
+      // 明确的 401（会话失效）才清本地身份缓存；弱网/离线不会走到这里
+      try {
+        useAuthStore().clear();
+      } catch {
+        /* pinia 尚未就绪 */
+      }
       router.replace({ path: "/login", query: { redirect: cur.fullPath } });
     }
   }
