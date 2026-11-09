@@ -48,7 +48,7 @@ const patchSchema = z.object({
   /** 恢复原因（恢复时必填，1~100 字；包装后追加到流水备注，不覆盖原备注） */
   restoreReason: z.string().trim().min(1).max(100).optional(),
   /** 恢复时可选的新分值（不传 = 保留原分值） */
-  point: z.number().int().optional(),
+  point: z.number().optional(),
   /** 恢复时可选的新积分模板 id（不传 = 保留原模板） */
   pointTemplateId: z.string().optional(),
   /** 恢复时可选的新时段 id（不传 = 保留原时段） */

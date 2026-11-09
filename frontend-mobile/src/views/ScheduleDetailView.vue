@@ -568,7 +568,7 @@ async function confirmSubmit() {
           placeholder="补充说明（选填）"
           maxlength="500"
         />
-        <van-field v-if="allowCustomPoint" v-model.number="form.point" label="期望分值" type="number" placeholder="留空按模板默认分值；可填负数（范围内）" />
+        <van-field v-if="allowCustomPoint" v-model.number="form.point" label="期望分值" type="number" step="any" placeholder="留空按模板默认分值；可填负数（范围内）" />
 
         <!-- 附件 -->
         <div class="field-label">附件（最多 {{ Math.min(3, upLimits.maxCount) }} 个，单个 ≤{{ upLimits.maxSizeMb }}MB）</div>

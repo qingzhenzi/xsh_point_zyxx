@@ -637,7 +637,7 @@ async function doRestore() {
         <div class="form-hint">
           {{ crForm.result === "done" ? "按申请人主张落地：主张完成发奖励分，主张失败发负奖励分" : crForm.result === "failed" ? "驳回本次提交，申请保持受理中，成员可补充后重新提交" : "关闭申请，成员此后不可再就该日程提交（日程状态不变）" }}
         </div>
-        <van-field v-if="crForm.result === 'done'" v-model.number="crForm.point" label="发放分值" type="number" placeholder="留空 = 模板默认分" />
+        <van-field v-if="crForm.result === 'done'" v-model.number="crForm.point" label="发放分值" type="number" step="any" placeholder="留空 = 模板默认分" />
         <van-field
           v-model="crForm.content"
           label="审核意见"
@@ -693,7 +693,7 @@ async function doRestore() {
           </div>
           <div class="form-hint">每个所选时段各记一条状态记录并独立发分；全部时段处理完毕后日程自动完成</div>
         </template>
-        <van-field v-if="reviewForm.targetType !== 'reject'" v-model.number="reviewForm.point" label="调整分值" type="number" placeholder="留空 = 模板默认分" />
+        <van-field v-if="reviewForm.targetType !== 'reject'" v-model.number="reviewForm.point" label="调整分值" type="number" step="any" placeholder="留空 = 模板默认分" />
         <van-field
           v-model="reviewForm.content"
           label="结评原因"
@@ -747,7 +747,7 @@ async function doRestore() {
         </div>
         <van-field v-model="proxyForm.title" label="标题" placeholder="申请标题（选填）" maxlength="60" />
         <van-field v-model="proxyForm.content" label="说明" type="textarea" rows="2" autosize placeholder="补充说明（选填），建议注明代提交原因" maxlength="500" />
-        <van-field v-if="allowCustomPoint" v-model.number="proxyForm.point" label="期望分值" type="number" placeholder="留空按模板默认分值；可填负数（范围内）" />
+        <van-field v-if="allowCustomPoint" v-model.number="proxyForm.point" label="期望分值" type="number" step="any" placeholder="留空按模板默认分值；可填负数（范围内）" />
         <!-- 附件 -->
         <div class="form-sec">附件（最多 {{ Math.min(3, upLimits.maxCount) }} 个，单个 ≤{{ upLimits.maxSizeMb }}MB）</div>
         <div class="up-area">

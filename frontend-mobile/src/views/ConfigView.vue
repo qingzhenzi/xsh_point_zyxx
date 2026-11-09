@@ -847,9 +847,9 @@ onMounted(() => {
       <div class="popup-title">{{ tplForm.id ? "编辑积分模板" : "新建积分模板" }}</div>
       <van-cell-group inset>
         <van-field v-model="tplForm.name" label="名称" placeholder="如：课堂表现" maxlength="30" />
-        <van-field v-model.number="tplForm.point" label="默认分值" type="number" placeholder="正=奖励 负=扣分" />
-        <van-field v-model.number="tplForm.minPoint" label="下限" type="number" placeholder="选填，填后为范围模板" />
-        <van-field v-model.number="tplForm.maxPoint" label="上限" type="number" placeholder="选填" />
+        <van-field v-model.number="tplForm.point" label="默认分值" type="number" step="any" placeholder="正=奖励 负=扣分" />
+        <van-field v-model.number="tplForm.minPoint" label="下限" type="number" step="any" placeholder="选填，填后为范围模板" />
+        <van-field v-model.number="tplForm.maxPoint" label="上限" type="number" step="any" placeholder="选填" />
         <van-field v-model="tplForm.description" label="说明" placeholder="选填" maxlength="100" />
       </van-cell-group>
       <div class="chips-sec">关联工作（选填，再次点击取消）</div>

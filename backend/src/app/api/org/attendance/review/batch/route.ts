@@ -16,7 +16,7 @@ const batchSchema = z.object({
   /** 积分模板（done 必填；questioned 选填；批量固定分/范围分规则同单条审核） */
   pointTemplateId: z.string().optional(),
   /** 覆盖模板分值 */
-  point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
+  point: z.number().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 审核意见（逐条写入流水备注） */
   content: z.string().trim().max(500).optional(),
   /** 审核针对的打卡：in 上班 / out 下班（缺省 = 整条记录）；上班不发分，下班完成才发分 */

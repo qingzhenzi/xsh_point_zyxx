@@ -253,7 +253,7 @@ async function submit() {
           <div class="tpl-name">自定义分值</div>
           <div class="tpl-desc">不挂模板，直接发放</div>
         </div>
-        <van-field v-if="tplId === null" v-model.number="customPoint" type="number" label="分值" placeholder="正数发放 / 负数扣除" class="tpl-point-input" />
+        <van-field v-if="tplId === null" v-model.number="customPoint" type="number" step="any" label="分值" placeholder="正数发放 / 负数扣除" class="tpl-point-input" />
       </div>
 
       <div
@@ -275,6 +275,7 @@ async function submit() {
           v-if="tplId === t.id && isRangeTpl"
           v-model.number="customPoint"
           type="number"
+          step="any"
           label="分值"
           :placeholder="`默认 ${t.point}`"
           class="tpl-point-input"

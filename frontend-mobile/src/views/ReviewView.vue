@@ -458,6 +458,7 @@ function reviewFromDetail(mode: "done" | "failed") {
             v-model.number="reviewPoint"
             label="发放分值"
             type="number"
+            step="any"
             placeholder="留空按模板默认分值"
           />
         </div>

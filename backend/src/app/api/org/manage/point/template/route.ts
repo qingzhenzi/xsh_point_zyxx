@@ -41,9 +41,9 @@ export async function GET(req: Request) {
 const createSchema = z.object({
   orgId: z.string().min(1),
   name: z.string().min(1, "请输入模板名称"),
-  point: z.number().int(),
-  minPoint: z.number().int().nullable().optional(),
-  maxPoint: z.number().int().nullable().optional(),
+  point: z.number(),
+  minPoint: z.number().nullable().optional(),
+  maxPoint: z.number().nullable().optional(),
   description: z.string().nullish(),
   workTemplateId: z.string().nullable().optional(),
   active: z.boolean().default(true),

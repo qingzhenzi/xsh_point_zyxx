@@ -12,7 +12,7 @@ const reviewSchema = z.object({
   /** 管理者直接标记的结论：done 完成 / failed 失败 */
   targetType: z.enum(["done", "failed"]),
   /** 覆盖模板分值（需在模板 min/max 范围内）；缺省按模板分值 */
-  point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
+  point: z.number().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 结评原因：直接完成/标记失败均必填；写入状态事件 statusNote、申请审核意见 reviewContent
    *  与积分流水备注「意见：…」，成员端时间线/积分记录均可见 */
   content: z.string().trim().min(1, "直接结评需填写原因").max(500),

@@ -17,7 +17,7 @@ const submitSchema = z.object({
   title: z.string().trim().max(100).optional(),
   content: z.string().trim().max(2000).optional(),
   /** 期望发放分值（仅作参考；需在模板 min/max 范围内；实际发放 = 模板默认或审核人覆盖） */
-  point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
+  point: z.number().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 已独立上传的暂存附件 id 列表（先传后提；与 multipart files 二选一或混用） */
   attachmentIds: z.array(z.string()).max(10).optional(),
 });

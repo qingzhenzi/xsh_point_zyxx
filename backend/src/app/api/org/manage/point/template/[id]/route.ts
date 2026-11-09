@@ -7,9 +7,9 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
-  point: z.number().int().optional(),
-  minPoint: z.number().int().nullable().optional(),
-  maxPoint: z.number().int().nullable().optional(),
+  point: z.number().optional(),
+  minPoint: z.number().nullable().optional(),
+  maxPoint: z.number().nullable().optional(),
   description: z.string().nullable().optional(),
   workTemplateId: z.string().nullable().optional(),
   active: z.boolean().optional(),

@@ -507,7 +507,7 @@ onMounted(() => {
               </van-radio-group>
             </template>
           </van-field>
-          <van-field v-model.number="issueForm.point" label="分值" type="number" :placeholder="issueForm.tplId ? `默认 ${tplMeta(issueForm.tplId)?.point}` : '正=奖励 负=扣除'" />
+          <van-field v-model.number="issueForm.point" label="分值" type="number" step="any" :placeholder="issueForm.tplId ? `默认 ${tplMeta(issueForm.tplId)?.point}` : '正=奖励 负=扣除'" />
         </van-cell-group>
         <div class="form-sec">时段（选填）</div>
         <div class="chips">

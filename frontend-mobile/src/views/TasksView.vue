@@ -580,7 +580,7 @@ onMounted(async () => {
         <template v-if="form.actionType === 'point'">
           <div class="form-sec">实际分（选填）</div>
           <van-cell-group inset>
-            <van-field v-model.number="form.point" label="实际分" type="digit" placeholder="留空 = 模板默认分" />
+            <van-field v-model.number="form.point" label="实际分" type="number" step="any" placeholder="留空 = 模板默认分" />
           </van-cell-group>
           <div class="form-hint">范围模板需在模板范围内，执行时按每名成员实际所选模板校验；0 分 = 仅记录</div>
         </template>

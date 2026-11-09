@@ -476,7 +476,7 @@ function fmtDate(iso: string) {
         <div class="d-row">{{ detail?.snapshot?.memberName ?? "成员" }}</div>
 
         <div class="field-label">分值（正数加分，负数扣分，0 分仅记录）</div>
-        <van-stepper v-model.number="restorePoint" step="1" :min="-999999" :max="999999" input-width="72px" button-size="30px" />
+        <van-field v-model.number="restorePoint" type="number" step="any" :min="-999999" :max="999999" input-width="72px" placeholder="正=加分 负=扣分" />
 
         <div class="field-label">积分模板</div>
         <div class="tpl-chips">

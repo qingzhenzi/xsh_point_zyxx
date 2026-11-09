@@ -21,7 +21,7 @@ const reviewSchema = z.object({
   /** 审核结论：done 通过（按 putActive 落地）/ failed 驳回（保持 open，可重新提交）/ close 关闭 */
   result: z.enum(["done", "failed", "close"]),
   /** 通过且 putActive=done 时的发放分值覆盖（走模板范围校验） */
-  point: z.number().int().refine((v) => v !== 0, "积分不能为 0").optional(),
+  point: z.number().refine((v) => v !== 0, "积分不能为 0").optional(),
   /** 审核备注 */
   content: z.string().trim().max(500).optional(),
 });
