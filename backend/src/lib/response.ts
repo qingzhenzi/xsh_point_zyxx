@@ -56,14 +56,20 @@ export class BizError extends Error {
   }
 }
 
-/** 从 zod 解析失败的 error 里取出可读信息 */
+/** 从 zod 解析失败的 error 里取出可读信息（避免暴露技术细节） */
 export function zodMessage(e: unknown): string {
   if (e && typeof e === "object" && "issues" in e) {
     const issues = (e as { issues: { path: (string | number)[]; message: string }[] }).issues;
     if (issues?.length) {
       const first = issues[0];
       const field = first.path.join(".");
-      return `${field}: ${first.message}`;
+      const msg = first.message;
+      // 常见类型错误转为友好中文提示，不暴露 "expected int / received number" 等技术细节
+      if (msg.includes("expected int")) return `${field || "该字段"} 必须为数字`;
+      if (msg.includes("Invalid type")) return `${field || "该字段"} 类型不正确`;
+      if (msg.includes("too small")) return `${field || "该字段"} 过小`;
+      if (msg.includes("too big")) return `${field || "该字段"} 过大`;
+      return `${field || "该字段"}：${msg}`;
     }
   }
   return "参数校验失败";

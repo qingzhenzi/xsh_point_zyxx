@@ -22,7 +22,7 @@ const submitSchema = z.object({
   pointTemplateId: z.string().optional().nullable(),
   /** 申请分值（>0；有模板时受模板约束） */
   /** 申请分值：整数，0 也可（仅记录不加分）；选了模板时须在模板 min/max 范围内 */
-  point: z.number().int().min(-100000, "分值不能低于 -100000").max(100000, "分值不能超过 100000"),
+  point: z.number().min(-100000, "分值不能低于 -100000").max(100000, "分值不能超过 100000"),
   /** 申请事由 */
   content: z.string().trim().max(2000, "事由最多 2000 字").optional(),
   /** 已独立上传的暂存附件 id 列表（先传后提） */
