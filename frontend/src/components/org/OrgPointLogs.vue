@@ -14,6 +14,71 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const recalcing = ref(false);
 
+/* ---------- 原地修正（激活流水可更正分值/模板/时段/日期/备注，完整留痕） ---------- */
+const correctionVisible = ref(false);
+const correcting = ref(false);
+const correctionId = ref("");
+const correctionPoint = ref(0);
+const correctionTplId = ref("");
+const correctionSlotId = ref("");
+const correctionLogDate = ref("");
+const correctionNote = ref("");
+const correctionReason = ref("");
+const correctionTemplates = ref<{ id: string; name: string; point: number; minPoint: number | null; maxPoint: number | null }[]>([]);
+
+/** 加载积分模板（修正时选择模板用） */
+async function loadTemplates() {
+  const data = await orgApi.listTemplates(props.orgId, { page: 1, pageSize: 100 }).catch(() => null);
+  correctionTemplates.value = data?.list ?? [];
+}
+
+/** 打开修正对话框（仅激活流水可用） */
+function openCorrection(row: PointLog) {
+  correctionId.value = row.id;
+  correctionPoint.value = row.point;
+  correctionTplId.value = row.pointTemplate?.id ?? "";
+  correctionSlotId.value = row.timeSlot?.id ?? "";
+  correctionLogDate.value = row.logDate ?? "";
+  correctionNote.value = row.note ?? "";
+  correctionReason.value = "";
+  correctionVisible.value = true;
+}
+
+async function doCorrection() {
+  if (!correctionId.value) return;
+
+  const tpl = correctionTemplates.value.find((t) => t.id === correctionTplId.value);
+  if (correctionTplId.value && tpl && tpl.minPoint != null && tpl.maxPoint != null) {
+    if (correctionPoint.value < tpl.minPoint || correctionPoint.value > tpl.maxPoint) {
+      ElMessage.error(`分值需在 ${tpl.minPoint} ~ ${tpl.maxPoint} 之间`);
+      return;
+    }
+  }
+
+  correcting.value = true;
+  try {
+    await orgApi.archivePointLog(
+      correctionId.value,
+      true,
+      correctionReason.value.trim() || undefined,
+      {
+        point: correctionPoint.value,
+        ...(correctionTplId.value && { pointTemplateId: correctionTplId.value }),
+        ...(correctionSlotId.value && { timeSlotId: correctionSlotId.value }),
+        ...(correctionNote.value.trim() && { note: correctionNote.value.trim() }),
+        ...(correctionLogDate.value.trim() && { logDate: correctionLogDate.value.trim() }),
+      }
+    );
+    ElMessage.success("已修正");
+    correctionVisible.value = false;
+    load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : "修正失败");
+  } finally {
+    correcting.value = false;
+  }
+}
+
 /** 当前页码（用于“加载更多”追加） */
 let currentPage = 1;
 /** 是否还有更多数据 */
@@ -301,6 +366,7 @@ function previewAttachment(id: string) {
 onMounted(() => {
   load();
   loadTimeSlots();
+  loadTemplates();
 });
 /* 供父组件在 tab 切换时刷新数据（跨 tab 操作保证一致性） */
 defineExpose({ reload: load });
@@ -400,6 +466,7 @@ defineExpose({ reload: load });
       <el-table-column label="操作" width="140" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" plain :icon="View" @click="openDetail(row)">详情</el-button>
+          <el-button v-if="row.active" size="small" type="primary" plain @click="openCorrection(row)">修正</el-button>
           <el-button v-if="row.active" size="small" type="warning" plain @click="toggleArchive(row)">归档</el-button>
           <el-button v-else size="small" type="success" plain @click="toggleArchive(row)">恢复</el-button>
         </template>
@@ -549,6 +616,60 @@ defineExpose({ reload: load });
       </div>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 原地修正对话框（激活流水可更正分值/模板/时段/日期/备注，完整留痕） -->
+    <el-dialog v-model="correctionVisible" title="修正积分流水" width="560px">
+      <div class="detail-body">
+        <el-form label-width="110px" label-position="left">
+          <el-form-item label="分值">
+            <el-input-number
+              v-model.number="correctionPoint"
+              :min="-999999"
+              :max="999999"
+              precision="2"
+              placeholder="正=加分，负=扣分"
+            />
+          </el-form-item>
+          <el-form-item label="积分模板">
+            <el-select v-model="correctionTplId" placeholder="保持当前模板" filterable>
+              <el-option label="保持当前" value="" />
+              <el-option
+                v-for="t in correctionTemplates"
+                :key="t.id"
+                :value="t.id"
+                :label="`${t.name}（${t.point} 分）`"
+                :disabled="!t.active"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="时段">
+            <el-select v-model="correctionSlotId" placeholder="保持当前时段" filterable>
+              <el-option label="保持当前" value="" />
+              <el-option v-for="s in timeSlots" :key="s.id" :value="s.id" :label="slotLabel(s)" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="发生日期">
+            <el-date-picker
+              v-model="correctionLogDate"
+              type="date"
+              value-format="yyyy-MM-dd"
+              placeholder="保持当前日期"
+            />
+          </el-form-item>
+          <el-form-item label="备注（选填）">
+            <el-input v-model="correctionNote" type="textarea" rows="2" maxlength="100" show-word-limit />
+          </el-form-item>
+          <el-form-item label="修正说明（选填）">
+            <el-input v-model="correctionReason" type="textarea" rows="2" maxlength="100" show-word-limit
+              placeholder="说明修正理由，将作为变更留痕" />
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <el-button @click="correctionVisible = false">取消</el-button>
+        <el-button type="primary" :loading="correcting" @click="doCorrection">确认修正</el-button>
       </template>
     </el-dialog>
   </div>
