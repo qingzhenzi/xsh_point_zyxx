@@ -9,7 +9,7 @@ import PointAttaches from "@app/components/PointAttaches.vue";
 import PointField from "@app/components/PointField.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
-import { logDayKey } from "@app/utils/day";
+import { dayKey, logDayKey } from "@app/utils/day";
 import { fmtDate } from "@app/utils/datetime";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
 import { useSafeBack } from "@app/composables/navigation";
@@ -43,6 +43,16 @@ const qSlotId = ref("");
 const qTplId = ref("");
 const qDirection = ref<"" | "plus" | "minus">("");
 const qType = ref<"" | "active" | "archive">("");
+/** 时间口径 + 排序：业务日期/入账日期 × 最新/最早 */
+const timeMode = ref<"business-desc" | "business-asc" | "entry-desc" | "entry-asc">("business-desc");
+const timeOptions = [
+  { text: "业务日↓", value: "business-desc" },
+  { text: "业务日↑", value: "business-asc" },
+  { text: "入账日↓", value: "entry-desc" },
+  { text: "入账日↑", value: "entry-asc" },
+];
+const timeGroup = computed(() => (timeMode.value.startsWith("entry") ? "entry" : "business"));
+const timeOrder = computed<"asc" | "desc">(() => (timeMode.value.endsWith("-asc") ? "asc" : "desc"));
 const dateFrom = ref("");
 const hasFilter = computed(() => !!(qMemberId.value || qSlotId.value || qTplId.value || qDirection.value || qType.value || dateFrom.value || dateTo.value));
 function resetAll() {
@@ -175,6 +185,7 @@ function query() {
     ...(qType.value && { type: qType.value }),
     ...(dateFrom.value && { startDate: dateFrom.value }),
     ...(dateTo.value && { endDate: dateTo.value }),
+    order: timeOrder.value,
   };
 }
 
@@ -248,8 +259,11 @@ function onRefresh() {
 /* ---------- 按天折叠（同公示页：天卡片，仅一天有记录时默认展开） ---------- */
 const logGroupsActive = ref<string[]>([]);
 function soloDayActive() {
-  const days = [...new Set(list.value.map(logDayKey))].sort();
-  logGroupsActive.value = days.length ? [days[days.length - 1]] : [];
+  const keyOf = (l: (typeof list.value)[number]) => (timeGroup.value === "entry" ? dayKey(l.createdAt) : logDayKey(l));
+  const days = [...new Set(list.value.map(keyOf))].sort();
+  if (!days.length) return (logGroupsActive.value = []);
+  // 默认展开“最新/最早”的那一天，与排序口径一致
+  logGroupsActive.value = [timeOrder.value === "asc" ? days[0] : days[days.length - 1]];
 }
 
 /* ---------- 详情 ---------- */
@@ -491,7 +505,16 @@ function goMember(l: PointLog) {
 
 /** 是否默认视图（无任何筛选）：仅默认视图结果入缓存 */
 function isDefaultView() {
-  return !qMemberId.value && !qSlotId.value && !qTplId.value && !qDirection.value && !qType.value && !dateFrom.value && !dateTo.value;
+  return (
+    !qMemberId.value &&
+    !qSlotId.value &&
+    !qTplId.value &&
+    !qDirection.value &&
+    !qType.value &&
+    !dateFrom.value &&
+    !dateTo.value &&
+    timeMode.value === "business-desc"
+  );
 }
 
 onMounted(async () => {
@@ -534,6 +557,7 @@ onMounted(async () => {
         <van-dropdown-item v-model="qType" :options="typeOptions" @change="reload" />
         <van-dropdown-item v-model="qSlotId" :options="slotOptions" @change="reload" />
         <van-dropdown-item v-model="qTplId" :options="tplOptions" @change="reload" />
+        <van-dropdown-item v-model="timeMode" :options="timeOptions" @change="reload" />
       </van-dropdown-menu>
       <div class="f-row" @click="showDate = true">
         <van-icon name="calendar-o" />
@@ -545,7 +569,7 @@ onMounted(async () => {
     <!-- 列表（按天折叠，同公示页） -->
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh" :style="batchMode ? 'padding-bottom: 72px' : ''">
       <van-list :loading="loading" :finished="finished" finished-text="没有更多了">
-        <DayGroups v-model:active="logGroupsActive" :logs="list">
+        <DayGroups v-model:active="logGroupsActive" :logs="list" :by="timeGroup" :order="timeOrder">
           <template #row="{ log }">
             <van-swipe-cell :key="log.id" class="dg-swipe">
               <div class="log-row" @click="batchMode ? toggleBatchRow(log) : openDetail(log)">

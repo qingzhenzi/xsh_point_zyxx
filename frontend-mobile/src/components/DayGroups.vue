@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 通用按天折叠流水列表：传入已分页累计的流水数组，按本地日期分组为可折叠天卡片（仅出现有流水的天） */
 import { computed } from "vue";
-import { dayLabel, logDayKey } from "@app/utils/day";
+import { dayKey, dayLabel, logDayKey } from "@app/utils/day";
 
 export interface DayGroupLog {
   createdAt: string;
@@ -19,19 +19,25 @@ const props = defineProps<{
   active: string[];
   /** 天卡片头部右侧是否显示「N 笔 · 净分」 */
   showMeta?: boolean;
+  /** 分组口径：business 业务发生日期（默认）/ entry 入账日期（createdAt） */
+  by?: "business" | "entry";
+  /** 天分组排序：desc 最新在前（默认）/ asc 最早在前 */
+  order?: "asc" | "desc";
 }>();
 const emit = defineEmits<{ (e: "update:active", v: string[]): void }>();
 
 const groups = computed(() => {
   const map = new Map<string, DayGroupLog[]>();
   for (const l of props.logs) {
-    const k = logDayKey(l);
+    // 入账口径：按 createdAt 分组（查最新入账时不受业务发生日期影响）
+    const k = props.by === "entry" ? dayKey(l.createdAt) : logDayKey(l);
     const arr = map.get(k);
     if (arr) arr.push(l);
     else map.set(k, [l]);
   }
+  const dir = props.order === "asc" ? -1 : 1;
   return [...map.entries()]
-    .sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0)) // 业务日期倒序（补记也按发生日排列）
+    .sort((a, b) => (a[0] < b[0] ? dir : a[0] > b[0] ? -dir : 0))
     .map(([key, list]) => ({
     key,
     label: dayLabel(key),

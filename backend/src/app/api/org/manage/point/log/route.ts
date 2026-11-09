@@ -21,6 +21,8 @@ export async function GET(req: Request) {
 
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const where = buildPointLogWhere(searchParams);
+    // 入账时间排序（默认最新在前）；与业务发生日期分组解耦，便于查最新入账
+    const order = searchParams.get("order") === "asc" ? "asc" : "desc";
 
     const [total, list] = await Promise.all([
       prisma.pointLog.count({ where }),
@@ -34,7 +36,7 @@ export async function GET(req: Request) {
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } },
         },
-        orderBy: { createdAt: "desc" },
+        orderBy: { createdAt: order },
         skip,
         take,
       }),

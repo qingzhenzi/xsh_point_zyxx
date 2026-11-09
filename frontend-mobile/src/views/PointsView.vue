@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onActivated, onMounted, ref, watch } from "vue";
+import { computed, onActivated, onMounted, ref, watch } from "vue";
 import { showToast } from "vant";
 import { myApi, type MyPointLog, type MyPointLogDetail, type MySummary } from "@app/api/my";
 import { orgApi, type PointTemplate, type TimeSlot } from "@/api";
@@ -7,7 +7,7 @@ import { fmtDate } from "@app/utils/datetime";
 import DayGroups from "@app/components/DayGroups.vue";
 import PointAttaches from "@app/components/PointAttaches.vue";
 import PointField from "@app/components/PointField.vue";
-import { logDayKey } from "@app/utils/day";
+import { dayKey, logDayKey } from "@app/utils/day";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { createResume, hydrateList, hydrateObj, saveList, trackSync, writeCache } from "@app/utils/dataCache";
 import { useLatest, withRefresh } from "@app/composables/latest";
@@ -33,8 +33,10 @@ const refreshing = ref(false);
 /** 按天折叠展开状态；重置后仅一天有记录时默认展开 */
 const logGroupsActive = ref<string[]>([]);
 function soloDayActive() {
-  const days = [...new Set(logs.value.map(logDayKey))].sort();
-  logGroupsActive.value = days.length ? [days[days.length - 1]] : [];
+  const keyOf = (l: (typeof logs.value)[number]) => (timeGroup.value === "entry" ? dayKey(l.createdAt) : logDayKey(l));
+  const days = [...new Set(logs.value.map(keyOf))].sort();
+  if (!days.length) return (logGroupsActive.value = []);
+  logGroupsActive.value = [timeOrder.value === "asc" ? days[0] : days[days.length - 1]];
 }
 
 /** 缓存兕底：冷启动/离线先渲染上次数据，角标提示新鲜度 */
@@ -67,6 +69,7 @@ async function loadPage(reset = false) {
         ...(dateFrom.value && { startDate: dateFrom.value }),
         ...(dateTo.value && { endDate: dateTo.value }),
         ...(logType.value !== "all" && { type: logType.value }),
+        order: timeOrder.value,
       })
     );
     if (!L.is(s)) return; // 快速切日期/tab 时旧响应后到，丢弃
@@ -77,7 +80,7 @@ async function loadPage(reset = false) {
       finished.value = r.finished;
       page.value = r.page;
       if (r.go) {
-        if (!dateFrom.value && !dateTo.value) saveList(`pts:logs:${orgId}`, r.list, total.value, false, r.page);
+        if (!dateFrom.value && !dateTo.value && timeMode.value === "business-desc") saveList(`pts:logs:${orgId}`, r.list, total.value, false, r.page);
         void loadPage();
         return;
       }
@@ -90,7 +93,7 @@ async function loadPage(reset = false) {
       if (reset) soloDayActive();
     }
     // 只缓存默认视图（不带日期筛选），筛选结果不入缓存；含续页累计与真实进度页码
-    if (!dateFrom.value && !dateTo.value) saveList(`pts:logs:${orgId}`, logs.value, total.value, finished.value, page.value);
+    if (!dateFrom.value && !dateTo.value && timeMode.value === "business-desc") saveList(`pts:logs:${orgId}`, logs.value, total.value, finished.value, page.value);
     lastLoadAt = Date.now();
     hadCache.value = false;
   } catch (e) {
@@ -212,6 +215,19 @@ const showDate = ref("");
 
 /** 流水类型筛选：active 未归档 / archive 归档 / all 全部 */
 const logType = ref<"active" | "archive" | "all">("active");
+
+/** 时间口径 + 排序：业务日期/入账日期 × 最新/最早（入账口径便于查刚发的最新流水） */
+const timeMode = ref<"business-desc" | "business-asc" | "entry-desc" | "entry-asc">("business-desc");
+const timeGroup = computed(() => (timeMode.value.startsWith("entry") ? "entry" : "business"));
+const timeOrder = computed<"asc" | "desc">(() => (timeMode.value.endsWith("-asc") ? "asc" : "desc"));
+function setTimeGroup(g: "business" | "entry") {
+  timeMode.value = `${g}-${timeOrder.value}` as typeof timeMode.value;
+  loadPage(true);
+}
+function toggleTimeOrder() {
+  timeMode.value = `${timeGroup.value}-${timeOrder.value === "desc" ? "asc" : "desc"}` as typeof timeMode.value;
+  loadPage(true);
+}
 
 /** 恢复对话框所需的选项数据 */
 const templates = ref<PointTemplate[]>([]);
@@ -399,6 +415,11 @@ function fmtDate(iso: string) {
         <span class="chip" :class="{ on: logType === 'archive' }" @click="logType = 'archive'; loadPage(true)">归档</span>
         <span class="chip" :class="{ on: logType === 'all' }" @click="logType = 'all'; loadPage(true)">全部</span>
       </div>
+      <div class="chip-row type-chip-row">
+        <span class="chip" :class="{ on: timeGroup === 'business' }" @click="setTimeGroup('business')">按业务日</span>
+        <span class="chip" :class="{ on: timeGroup === 'entry' }" @click="setTimeGroup('entry')">按入账日</span>
+        <span class="chip" @click="toggleTimeOrder">{{ timeOrder === 'desc' ? '最新在前 ↓' : '最早在前 ↑' }}</span>
+      </div>
 
       <div v-if="loading && !logs.length && !finished" class="sk-skeleton" aria-hidden="true">
       <div v-for="n in 5" :key="n" class="sk-row">
@@ -410,7 +431,7 @@ function fmtDate(iso: string) {
       </div>
     </div>
     <van-list v-show="!loading || logs.length" :loading="loading" :finished="finished" finished-text="没有更多了">
-        <DayGroups v-model:active="logGroupsActive" :logs="logs">
+        <DayGroups v-model:active="logGroupsActive" :logs="logs" :by="timeGroup" :order="timeOrder">
           <template #row="{ log }">
             <div class="log-line" @click="openDetail(log)">
               <div class="log-main">

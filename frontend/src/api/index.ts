@@ -1188,7 +1188,7 @@ export const orgApi = {
 
   listPointLogs: (
     orgId: string,
-    params?: PointLogQuery & { page?: number; pageSize?: number }
+    params?: PointLogQuery & { page?: number; pageSize?: number; /** 入账时间排序 */ order?: "asc" | "desc" }
   ) =>
     request<Paged<PointLog>>({
       method: "GET",

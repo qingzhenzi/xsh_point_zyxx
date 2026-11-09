@@ -23,6 +23,7 @@ export async function GET(req: Request) {
     const startDate = sp.get("startDate");
     const endDate = sp.get("endDate");
     const type = sp.get("type"); // "active" | "archive" | "all"
+    const order = sp.get("order") === "asc" ? "asc" : "desc";
     const createdAtFilter: { gte?: Date; lte?: Date } = {};
     if (startDate) createdAtFilter.gte = new Date(`${startDate}T00:00:00`);
     if (endDate) createdAtFilter.lte = new Date(`${endDate}T23:59:59.999`);
@@ -38,7 +39,7 @@ export async function GET(req: Request) {
       prisma.pointLog.count({ where }),
       prisma.pointLog.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy: { createdAt: order },
         skip,
         take,
         include: {
