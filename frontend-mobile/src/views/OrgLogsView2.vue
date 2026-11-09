@@ -411,62 +411,75 @@ async function confirmArchive(reason: string) {
   }
 }
 
-/* ---------- 原地修正（激活流水可更正分值/模板/时段/日期/备注；完整留痕） ---------- */
-const showCorrect = ref(false);
-const correctLog = ref<PointLog | null>(null);
-const correctPoint = ref(0);
-const correctTplId = ref<string | null>(null);
-const correctSlotId = ref("");
-const correctLogDate = ref("");
-const correctNote = ref("");
-const correctReason = ref("");
-const correcting = ref(false);
+/* ---------- 修正/恢复（修正：激活流水原地更正；恢复：归档流水恢复并可更正分值/模板/时段/日期/备注；完整留痕） ---------- */
+const showAdjust = ref(false);
+/** correct 原地修正（激活）/ restore 恢复（归档→激活） */
+const adjustMode = ref<"correct" | "restore">("correct");
+const adjustLog = ref<PointLog | null>(null);
+const adjustPoint = ref(0);
+const adjustTplId = ref<string | null>(null);
+const adjustSlotId = ref("");
+const adjustLogDate = ref("");
+const adjustNote = ref("");
+const adjustReason = ref("");
+const adjusting = ref(false);
 
-function openCorrection(l: PointLog) {
-  if (!l.active) return showToast("已归档流水请先恢复再修正");
+/** 发生日期：用项目统一的 van-calendar 选择（替代原生 type=date） */
+const showAdjustCal = ref(false);
+const adjustCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const adjustCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onAdjustDateConfirm(d: Date | Date[]) {
+  adjustLogDate.value = fmtDay(d as Date);
+  showAdjustCal.value = false;
+}
+
+function openAdjust(l: PointLog) {
   // 详情拉取可能已补充关联对象；优先用 detail
   const d = detail.value?.id === l.id ? detail.value : l;
-  correctLog.value = d;
-  correctPoint.value = d.point;
-  correctTplId.value = d.pointTemplate?.id ?? null;
-  correctSlotId.value = d.timeSlot?.id ?? "";
-  correctLogDate.value = d.logDate ? String(d.logDate).slice(0, 10) : "";
-  correctNote.value = d.note ?? "";
-  correctReason.value = "";
+  adjustMode.value = d.active ? "correct" : "restore";
+  adjustLog.value = d;
+  adjustPoint.value = d.point;
+  adjustTplId.value = d.pointTemplate?.id ?? null;
+  adjustSlotId.value = d.timeSlot?.id ?? "";
+  adjustLogDate.value = d.logDate ? fmtDate(d.logDate) : "";
+  adjustNote.value = d.note ?? "";
+  adjustReason.value = "";
   showDetail.value = false;
-  showCorrect.value = true;
+  showAdjust.value = true;
   navigator.vibrate?.(8);
 }
 
-async function doCorrection() {
-  const l = correctLog.value;
+async function doAdjust() {
+  const l = adjustLog.value;
   if (!l) return;
-  if (!Number.isFinite(correctPoint.value)) return showToast("请输入有效分值");
-  const tpl = tpls.value.find((t) => t.id === correctTplId.value);
-  if (tpl && correctPoint.value !== 0 && (tpl.minPoint != null || tpl.maxPoint != null)) {
-    if (tpl.minPoint != null && correctPoint.value < tpl.minPoint) return showToast(`分值需不低于 ${tpl.minPoint}`);
-    if (tpl.maxPoint != null && correctPoint.value > tpl.maxPoint) return showToast(`分值需不超过 ${tpl.maxPoint}`);
+  // 恢复（归档→激活）必须填原因；原地修正选填
+  if (adjustMode.value === "restore" && !adjustReason.value.trim()) return showToast("恢复原因必填");
+  if (!Number.isFinite(adjustPoint.value)) return showToast("请输入有效分值");
+  const tpl = tpls.value.find((t) => t.id === adjustTplId.value);
+  if (tpl && adjustPoint.value !== 0 && (tpl.minPoint != null || tpl.maxPoint != null)) {
+    if (tpl.minPoint != null && adjustPoint.value < tpl.minPoint) return showToast(`分值需不低于 ${tpl.minPoint}`);
+    if (tpl.maxPoint != null && adjustPoint.value > tpl.maxPoint) return showToast(`分值需不超过 ${tpl.maxPoint}`);
   }
-  correcting.value = true;
+  adjusting.value = true;
   try {
-    const r = await orgApi.archivePointLog(l.id, true, correctReason.value.trim() || undefined, {
-      point: correctPoint.value,
-      ...(correctTplId.value && { pointTemplateId: correctTplId.value }),
-      ...(correctSlotId.value && { timeSlotId: correctSlotId.value }),
-      ...(correctNote.value.trim() && { note: correctNote.value.trim() }),
-      ...(correctLogDate.value.trim() && { logDate: correctLogDate.value.trim() }),
+    const r = await orgApi.archivePointLog(l.id, true, adjustReason.value.trim() || undefined, {
+      point: adjustPoint.value,
+      ...(adjustTplId.value && { pointTemplateId: adjustTplId.value }),
+      ...(adjustSlotId.value && { timeSlotId: adjustSlotId.value }),
+      ...(adjustNote.value.trim() && { note: adjustNote.value.trim() }),
+      ...(adjustLogDate.value.trim() && { logDate: adjustLogDate.value.trim() }),
     });
     navigator.vibrate?.(15);
-    showToast({ type: "success", message: "已修正" });
-    correctLog.value = null;
-    showCorrect.value = false;
+    showToast({ type: "success", message: adjustMode.value === "correct" ? "已修正" : "已恢复" });
+    adjustLog.value = null;
+    showAdjust.value = false;
     // 详情若仍停留在该流水，用返回结果同步（避免再次请求）
     if (detail.value?.id === l.id) detail.value = r.log;
     reload();
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "修正失败");
+    showToast(e instanceof Error ? e.message : adjustMode.value === "correct" ? "修正失败" : "恢复失败");
   } finally {
-    correcting.value = false;
+    adjusting.value = false;
   }
 }
 
@@ -556,7 +569,7 @@ onMounted(async () => {
                 </div>
               </div>
               <template #right>
-                <van-button v-if="!batchMode" square :type="log.active ? 'danger' : 'success'" :text="log.active ? '归档' : '恢复'" class="sq" @click="toggleArchive(log)" />
+                <van-button v-if="!batchMode" square :type="log.active ? 'danger' : 'success'" :text="log.active ? '归档' : '恢复'" class="sq" @click="log.active ? toggleArchive(log) : openAdjust(log)" />
               </template>
             </van-swipe-cell>
           </template>
@@ -660,8 +673,13 @@ onMounted(async () => {
           </van-cell-group>
         </template>
         <div class="popup-foot safe-bottom">
-          <van-button v-if="detail.active" block round type="primary" @click="openCorrection(detail)">修正此流水</van-button>
-          <van-button block round :type="detail.active ? 'danger' : 'success'" @click="toggleArchive(detail)">
+          <van-button v-if="detail.active" block round type="primary" @click="openAdjust(detail)">修正此流水</van-button>
+          <van-button
+            block
+            round
+            :type="detail.active ? 'danger' : 'success'"
+            @click="detail.active ? toggleArchive(detail) : openAdjust(detail)"
+          >
             {{ detail.active ? "归档此流水" : "恢复此流水" }}
           </van-button>
         </div>
@@ -669,19 +687,19 @@ onMounted(async () => {
     </van-popup>
 
     <!-- 修正流水（激活流水原地更正分值/模板/时段/日期/备注；完整留痕） -->
-    <van-popup :show="showCorrect" position="bottom" round :style="{ maxHeight: '92vh' }" @update:show="(v: boolean) => (showCorrect = v)">
-      <div class="popup-title">修正流水</div>
+    <van-popup :show="showAdjust" position="bottom" round :style="{ maxHeight: '92vh' }" @update:show="(v: boolean) => (showAdjust = v)">
+      <div class="popup-title">{{ adjustMode === "correct" ? "修正流水" : "恢复流水" }}</div>
       <div class="correct-body">
         <div class="field-label">成员</div>
-        <div class="correct-member">{{ correctLog?.orgMember?.name ?? correctLog?.snapshot?.memberName ?? "" }}</div>
+        <div class="correct-member">{{ adjustLog?.orgMember?.name ?? adjustLog?.snapshot?.memberName ?? "" }}</div>
 
         <div class="field-label">分值（正数加分，负数扣分，0 分仅记录）</div>
-        <van-field v-model.number="correctPoint" type="number" step="any" placeholder="正=加分 负=扣分" />
+        <van-field v-model.number="adjustPoint" type="number" step="any" placeholder="正=加分 负=扣分" />
 
         <div class="field-label">积分模板</div>
         <div class="tpl-chips">
-          <span class="tpl-chip" :class="{ on: correctTplId === null }" @click="correctTplId = null">保持当前</span>
-          <span v-for="t in tpls" :key="t.id" class="tpl-chip" :class="{ on: correctTplId === t.id }" @click="correctTplId = t.id">
+          <span class="tpl-chip" :class="{ on: adjustTplId === null }" @click="adjustTplId = null">保持当前</span>
+          <span v-for="t in tpls" :key="t.id" class="tpl-chip" :class="{ on: adjustTplId === t.id }" @click="adjustTplId = t.id">
             {{ t.name }}
             <em class="tpl-pt">{{ t.minPoint == null && t.maxPoint == null ? t.point : `${t.minPoint ?? "−"}~${t.maxPoint ?? "+"}` }}</em>
           </span>
@@ -689,24 +707,49 @@ onMounted(async () => {
 
         <div class="field-label">时段（选填）</div>
         <div class="chips">
-          <span class="chip" :class="{ on: !correctSlotId }" @click="correctSlotId = ''">保持当前</span>
-          <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: correctSlotId === s.id }" @click="correctSlotId = s.id">{{ s.name }}</span>
+          <span class="chip" :class="{ on: !adjustSlotId }" @click="adjustSlotId = ''">保持当前</span>
+          <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: adjustSlotId === s.id }" @click="adjustSlotId = s.id">{{ s.name }}</span>
         </div>
 
         <div class="field-label">发生日期（选填，不填则保留原日期）</div>
-        <van-field v-model="correctLogDate" type="date" placeholder="选择发生日期" />
+        <van-field :model-value="adjustLogDate" readonly is-link placeholder="保持原日期" @click="showAdjustCal = true">
+          <template #button>
+            <van-icon v-if="adjustLogDate" name="clear" class="date-clear" @click.stop="adjustLogDate = ''" />
+          </template>
+        </van-field>
 
         <div class="field-label">备注（选填）</div>
-        <van-field v-model="correctNote" type="textarea" rows="2" autosize placeholder="备注（将记入流水）" />
+        <van-field v-model="adjustNote" type="textarea" rows="2" autosize placeholder="备注（将记入流水）" />
 
-        <div class="field-label">修正说明（选填，将作为变更留痕）</div>
-        <van-field v-model="correctReason" type="textarea" rows="2" autosize :maxlength="100" show-word-limit placeholder="说明修正理由" />
+        <div class="field-label">{{ adjustMode === "correct" ? "修正说明（选填，将作为变更留痕）" : "恢复原因（必填，将作为变更留痕）" }}</div>
+        <van-field
+          v-model="adjustReason"
+          type="textarea"
+          rows="2"
+          autosize
+          :maxlength="100"
+          show-word-limit
+          :placeholder="adjustMode === 'correct' ? '说明修正理由' : '说明恢复理由，如「原扣分误操作已更正」'"
+        />
       </div>
       <div class="popup-foot safe-bottom">
-        <van-button block round plain @click="showCorrect = false">取消</van-button>
-        <van-button block round type="primary" :loading="correcting" @click="doCorrection">确认修正</van-button>
+        <van-button block round plain @click="showAdjust = false">取消</van-button>
+        <van-button block round type="primary" :loading="adjusting" @click="doAdjust">{{ adjustMode === "correct" ? "确认修正" : "确认恢复" }}</van-button>
       </div>
     </van-popup>
+
+    <!-- 发生日期选择（项目统一 van-calendar，替代原生 type=date） -->
+    <van-calendar
+      :show="showAdjustCal"
+      type="single"
+      :min-date="adjustCalMin"
+      :max-date="adjustCalMax"
+      :allow-same-day="true"
+      title="选择发生日期"
+      color="#1989fa"
+      @confirm="onAdjustDateConfirm"
+      @update:show="(v: boolean) => (showAdjustCal = v)"
+    />
   </div>
 </template>
 
@@ -799,6 +842,7 @@ onMounted(async () => {
 .correct-body { overflow-y: auto; padding: 0 16px 12px; }
 .field-label { margin: 12px 0 6px; font-size: 13px; color: #646566; }
 .correct-member { padding: 10px; background: #f7f8fa; border-radius: 8px; font-size: 13px; color: #323233; }
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .tpl-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .tpl-chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #dcdee0; border-radius: 8px; padding: 6px 10px; font-size: 13px; color: #323233; cursor: pointer; }
 .tpl-chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }

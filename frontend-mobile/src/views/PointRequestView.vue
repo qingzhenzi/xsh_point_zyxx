@@ -112,6 +112,17 @@ const templates = ref<PointTemplate[]>([]);
 const members = ref<{ id: string; name: string }[]>([]);
 const memberQ = ref("");
 const showMemberPick = ref(false);
+
+/** 发生日期：项目统一 van-calendar（替代原生 type=date） */
+const showLogDateCal = ref(false);
+const logDateCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const logDateCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onLogDateConfirm(d: Date | Date[]) {
+  const x = d as Date;
+  form.logDate = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  showLogDateCal.value = false;
+}
+
 usePopupBack(showMemberPick); // 全屏选人弹层：侧滑/返回键只关弹层（必须在声明后调用，否则运行时 TDZ 报错白屏）
 
 const form = reactive({
@@ -273,7 +284,11 @@ function previewFiles(row: PointRequest) {
         <van-field v-model="form.content" type="textarea" rows="3" autosize maxlength="2000" show-word-limit placeholder="做了什么工作、为什么申请（必填）" />
 
         <div class="field-label">发生日期（选填，不填则按入账时间记录）</div>
-        <van-field v-model="form.logDate" type="date" placeholder="选择发生日期" />
+        <van-field :model-value="form.logDate" readonly is-link placeholder="选择发生日期" @click="showLogDateCal = true">
+          <template #button>
+            <van-icon v-if="form.logDate" name="clear" class="date-clear" @click.stop="form.logDate = ''" />
+          </template>
+        </van-field>
 
         <div class="field-label">附件（选填，最多 5 个）</div>
         <van-uploader v-model="upFiles" :max-count="5" accept="*" />
@@ -302,10 +317,24 @@ function previewFiles(row: PointRequest) {
         <div v-else-if="!memberHits.some((r) => r.hit)" class="tpl-empty">没有匹配「{{ memberQ }}」的成员，其余成员在下方</div>
       </div>
     </van-popup>
+
+    <!-- 发生日期选择（项目统一 van-calendar） -->
+    <van-calendar
+      :show="showLogDateCal"
+      type="single"
+      :min-date="logDateCalMin"
+      :max-date="logDateCalMax"
+      :allow-same-day="true"
+      title="选择发生日期"
+      color="#1989fa"
+      @confirm="onLogDateConfirm"
+      @update:show="(v: boolean) => (showLogDateCal = v)"
+    />
   </div>
 </template>
 
 <style scoped>
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .page {
   min-height: 100vh;
   min-height: 100dvh;

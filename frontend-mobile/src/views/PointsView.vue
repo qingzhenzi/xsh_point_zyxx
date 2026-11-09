@@ -135,7 +135,7 @@ function openRestore(l: MyPointLog) {
   restorePoint.value = l.point;
   restoreTplId.value = l.pointTemplate?.id ?? null;
   restoreSlotId.value = l.timeSlot?.id ?? "";
-  restoreLogDate.value = l.logDate ?? "";
+  restoreLogDate.value = l.logDate ? fmtDate(l.logDate) : "";
   restoreNote.value = l.note ?? "";
   restoreReason.value = "";
   dialogMode.value = l.active ? 'correct' : 'restore';
@@ -228,6 +228,15 @@ const restoreLogDate = ref("");
 const restoreNote = ref("");
 const restoreReason = ref("");
 const restoring = ref(false);
+
+/** 发生日期：项目统一 van-calendar（替代原生 type=date） */
+const showRestoreCal = ref(false);
+const restoreCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const restoreCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onRestoreDateConfirm(d: Date | Date[]) {
+  restoreLogDate.value = fmtDay(d as Date);
+  showRestoreCal.value = false;
+}
 
 function fmtDay(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -498,7 +507,11 @@ function fmtDate(iso: string) {
         </div>
 
         <div class="field-label">发生日期（选填，不填则保留原日期）</div>
-        <van-field v-model="restoreLogDate" type="date" placeholder="选择发生日期" />
+        <van-field :model-value="restoreLogDate" readonly is-link placeholder="保持原日期" @click="showRestoreCal = true">
+          <template #button>
+            <van-icon v-if="restoreLogDate" name="clear" class="date-clear" @click.stop="restoreLogDate = ''" />
+          </template>
+        </van-field>
 
         <div class="field-label">备注（选填）</div>
         <van-field v-model="restoreNote" type="textarea" rows="2" autosize placeholder="备注（将记入流水）" />
@@ -511,12 +524,26 @@ function fmtDate(iso: string) {
         <van-button block round type="primary" :loading="restoring" @click="doRestore">{{ dialogMode === 'correct' ? '确认修正' : '确认恢复' }}</van-button>
       </div>
     </van-popup>
+
+    <!-- 发生日期选择（项目统一 van-calendar，替代原生 type=date） -->
+    <van-calendar
+      :show="showRestoreCal"
+      type="single"
+      :min-date="restoreCalMin"
+      :max-date="restoreCalMax"
+      :allow-same-day="true"
+      title="选择发生日期"
+      color="#1989fa"
+      @confirm="onRestoreDateConfirm"
+      @update:show="(v: boolean) => (showRestoreCal = v)"
+    />
   </div>
 </template>
 
 <style scoped>
 .points-page { padding-bottom: calc(112px + var(--safe-bottom)); }
 .popup-title { text-align: center; font-weight: 600; padding: 16px 0 10px; color: #323233; }
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .form-sec { font-size: 13px; font-weight: 600; color: #646566; padding: 14px 18px 8px; }
 .dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }
 .dt-point.minus { color: #ee0a24; }

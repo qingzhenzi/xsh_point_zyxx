@@ -38,7 +38,7 @@ function openCorrection(row: PointLog) {
   correctionPoint.value = row.point;
   correctionTplId.value = row.pointTemplate?.id ?? "";
   correctionSlotId.value = row.timeSlot?.id ?? "";
-  correctionLogDate.value = row.logDate ?? "";
+  correctionLogDate.value = row.logDate ? fmtDayLocal(row.logDate) : "";
   correctionNote.value = row.note ?? "";
   correctionReason.value = "";
   correctionVisible.value = true;
@@ -205,6 +205,14 @@ function exportCsv() {
 
 function fmtTime(d: string) {
   return new Date(d).toLocaleString("zh-CN", { hour12: false });
+}
+
+/** 本地日期 YYYY-MM-DD（业务发生日期；避免 toISOString 时区偏移一天） */
+function fmtDayLocal(d: string) {
+  const x = new Date(d);
+  if (isNaN(x.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
 }
 
 /* ---------- 流水详情 ---------- */

@@ -142,6 +142,17 @@ const note = ref("");
 const files = ref<File[]>([]);
 const logDate = ref("");
 
+/** 发生日期：项目统一 van-calendar（替代原生 type=date） */
+const showLogDateCal = ref(false);
+const logDateCalMin = new Date(new Date().getFullYear() - 5, 0, 1);
+const logDateCalMax = new Date(new Date().getFullYear() + 1, 11, 31);
+function onLogDateConfirm(d: Date | Date[]) {
+  const x = d as Date;
+  logDate.value = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  showLogDateCal.value = false;
+}
+
+
 async function doSubmit() {
   if (pointValue.value == null) return;
   submitting.value = true;
@@ -284,7 +295,11 @@ async function submit() {
       </div>
 
       <van-field v-model="note" label="备注" placeholder="备注（选填，将记入流水）" class="note-field" />
-      <van-field v-model="logDate" type="date" placeholder="发生日期（选填，不填则按入账时间记录）" class="note-field" />
+      <van-field :model-value="logDate" readonly is-link placeholder="发生日期（选填，不填则按入账时间记录）" class="note-field" @click="showLogDateCal = true">
+        <template #button>
+          <van-icon v-if="logDate" name="clear" class="date-clear" @click.stop="logDate = ''" />
+        </template>
+      </van-field>
 
       <div class="form-sec">时段（选填）</div>
       <div class="chips">
@@ -322,10 +337,24 @@ async function submit() {
         <van-button type="primary" round :loading="submitting" @click="submit">确认{{ (pointValue ?? 0) >= 0 ? "发放" : "扣除" }}</van-button>
       </div>
     </div>
+
+    <!-- 发生日期选择（项目统一 van-calendar） -->
+    <van-calendar
+      :show="showLogDateCal"
+      type="single"
+      :min-date="logDateCalMin"
+      :max-date="logDateCalMax"
+      :allow-same-day="true"
+      title="选择发生日期"
+      color="#1989fa"
+      @confirm="onLogDateConfirm"
+      @update:show="(v: boolean) => (showLogDateCal = v)"
+    />
   </div>
 </template>
 
 <style scoped>
+.date-clear { color: #c8c9cc; font-size: 16px; }
 .step-desc { font-size: 11px; font-weight: 400; }
 .member-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .member-row.picked { border: 1px solid #1989fa; background: #f0f8ff; }
