@@ -272,18 +272,18 @@ defineExpose({ reload: load });
         <template v-if="form.scoreMode === 'range'">
           <el-form-item label="分数范围">
             <div class="range-row">
-              <el-input-number v-model="form.minPoint" :min="-100000" :max="100000" />
+              <el-input-number v-model="form.minPoint" :min="-100000" :max="100000" :step="0.1" />
               <span class="range-sep">~</span>
-              <el-input-number v-model="form.maxPoint" :min="-100000" :max="100000" />
+              <el-input-number v-model="form.maxPoint" :min="-100000" :max="100000" :step="0.1" />
             </div>
           </el-form-item>
           <el-form-item label="默认分值">
-            <el-input-number v-model="form.point" :min="-100000" :max="100000" style="width: 160px" />
+            <el-input-number v-model="form.point" :min="-100000" :max="100000" :step="0.1" style="width: 160px" />
             <div class="mode-tip">需在范围内，选择模板时预填该值（仍可调整）</div>
           </el-form-item>
         </template>
         <el-form-item v-else label="积分值">
-          <el-input-number v-model="form.point" :min="-100000" :max="100000" style="width: 160px" />
+          <el-input-number v-model="form.point" :min="-100000" :max="100000" :step="0.1" style="width: 160px" />
         </el-form-item>
         <el-alert type="info" :closable="false" :title="rangeHint()" style="margin-bottom: 16px" />
         <el-form-item label="描述">

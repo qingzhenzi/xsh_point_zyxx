@@ -373,9 +373,9 @@ model PointTemplate {
   id             String   @id @default(cuid())
   orgId          String   @map("org_id")
   name           String
-  point          Int
-  minPoint       Int?     @map("min_point")
-  maxPoint       Int?     @map("max_point")
+  point          Float
+  minPoint       Float?   @map("min_point")
+  maxPoint       Float?   @map("max_point")
   description    String?
   workTemplateId String?  @map("work_template_id")
   active         Boolean  @default(true)
@@ -399,7 +399,7 @@ model Point {
   id          String   @id @default(cuid())
   orgId       String   @map("org_id")
   orgMemberId String   @unique @map("org_member_id")
-  point       Int      @default(0)
+  point       Float    @default(0)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -414,7 +414,7 @@ model PointLog {
   id              String   @id @default(cuid())
   orgId           String   @map("org_id")
   orgMemberId     String   @map("org_member_id")
-  point           Int
+  point           Float
   note            String?
   /// 业务发生日期（考勤=打卡日、日程=提交日、积分申请=申请日；空 = 入账时间即发生时间）
   logDate         DateTime? @map("log_date")
@@ -530,7 +530,7 @@ model PointRequest {
   /// 申请模板（空 = 自定义申请）
   pointTemplateId     String?   @map("point_template_id")
   /// 申请分值（有模板时须在 min/max 范围内；固定分模板须与模板一致）
-  point               Int
+  point               Float
   /// 申请事由
   content             String?   @db.Text
   /// 业务发生日期（申请人指定的发生日期；空 = 申请提交日 / 审核落地时入账时间）
@@ -538,7 +538,7 @@ model PointRequest {
   /// 审核备注（驳回原因 / 通过说明；审核人可补充）
   reviewContent       String?   @map("review_content")
   /// 实际发放分值（通过后回写；可与申请分值不同）
-  issuedPoint         Int?      @map("issued_point")
+  issuedPoint         Float?    @map("issued_point")
   /// 落地流水（通过后回写，可溯源；一条申请至多一条流水）
   pointLogId          String?   @unique @map("point_log_id")
   /// 审核人（组织成员身份）
@@ -782,9 +782,9 @@ model ScheduleChangeEvent {
   /// 审核备注
   reviewContent   String?  @map("review_content")
   /// 发放积分数（覆盖模板分值，需在模板 min/max 范围内；空 = 按模板）
-  point           Int?
+  point           Float?
   /// 实际发放积分数（审核通过/直审落地时回写；空 = 未涉及积分发放）
-  issuedPoint     Int?     @map("issued_point")
+  issuedPoint     Float?   @map("issued_point")
   active          Boolean  @default(true)
   archiveReason   String?  @map("archive_reason")
   /// 提交人/审核人（快照，不建外键）
@@ -871,7 +871,7 @@ model ScheduledTask {
   pointTemplateId     String?   @map("point_template_id")
   failPointTemplateId String?   @map("fail_point_template_id")
   /// actionType=point：实际发放分值（空 = 模板默认分；执行时按所选模板范围强校验）
-  point               Int?      @map("point")
+  point               Float?    @map("point")
   /// 生成日程的过期时长（触发后 N 小时过期；空 = 不过期）
   expireHours         Int?      @map("expire_hours")
   /// actionType=schedule：触发生成的日程统一写入的代打卡授权（org_member_id 列表；执行时失效成员静默跳过）
@@ -1103,7 +1103,7 @@ model AttendanceEvent {
   /// 原因/说明（打卡原因、审核意见）
   content   String?
   /// 审核发放积分（review 事件；空 = 未发分）
-  issuedPoint Int?   @map("issued_point")
+  issuedPoint Float? @map("issued_point")
   pointLogId  String? @map("point_log_id")
   /// 操作人（用户账号 + 成员档案 + 姓名快照；代打卡 = 操作者成员，目标成员在记录上）
   operatorUserId   String? @map("operator_user_id")

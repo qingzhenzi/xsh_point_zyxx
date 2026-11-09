@@ -411,6 +411,65 @@ async function confirmArchive(reason: string) {
   }
 }
 
+/* ---------- 原地修正（激活流水可更正分值/模板/时段/日期/备注；完整留痕） ---------- */
+const showCorrect = ref(false);
+const correctLog = ref<PointLog | null>(null);
+const correctPoint = ref(0);
+const correctTplId = ref<string | null>(null);
+const correctSlotId = ref("");
+const correctLogDate = ref("");
+const correctNote = ref("");
+const correctReason = ref("");
+const correcting = ref(false);
+
+function openCorrection(l: PointLog) {
+  if (!l.active) return showToast("已归档流水请先恢复再修正");
+  // 详情拉取可能已补充关联对象；优先用 detail
+  const d = detail.value?.id === l.id ? detail.value : l;
+  correctLog.value = d;
+  correctPoint.value = d.point;
+  correctTplId.value = d.pointTemplate?.id ?? null;
+  correctSlotId.value = d.timeSlot?.id ?? "";
+  correctLogDate.value = d.logDate ? String(d.logDate).slice(0, 10) : "";
+  correctNote.value = d.note ?? "";
+  correctReason.value = "";
+  showDetail.value = false;
+  showCorrect.value = true;
+  navigator.vibrate?.(8);
+}
+
+async function doCorrection() {
+  const l = correctLog.value;
+  if (!l) return;
+  if (!Number.isFinite(correctPoint.value)) return showToast("请输入有效分值");
+  const tpl = tpls.value.find((t) => t.id === correctTplId.value);
+  if (tpl && correctPoint.value !== 0 && (tpl.minPoint != null || tpl.maxPoint != null)) {
+    if (tpl.minPoint != null && correctPoint.value < tpl.minPoint) return showToast(`分值需不低于 ${tpl.minPoint}`);
+    if (tpl.maxPoint != null && correctPoint.value > tpl.maxPoint) return showToast(`分值需不超过 ${tpl.maxPoint}`);
+  }
+  correcting.value = true;
+  try {
+    const r = await orgApi.archivePointLog(l.id, true, correctReason.value.trim() || undefined, {
+      point: correctPoint.value,
+      ...(correctTplId.value && { pointTemplateId: correctTplId.value }),
+      ...(correctSlotId.value && { timeSlotId: correctSlotId.value }),
+      ...(correctNote.value.trim() && { note: correctNote.value.trim() }),
+      ...(correctLogDate.value.trim() && { logDate: correctLogDate.value.trim() }),
+    });
+    navigator.vibrate?.(15);
+    showToast({ type: "success", message: "已修正" });
+    correctLog.value = null;
+    showCorrect.value = false;
+    // 详情若仍停留在该流水，用返回结果同步（避免再次请求）
+    if (detail.value?.id === l.id) detail.value = r.log;
+    reload();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "修正失败");
+  } finally {
+    correcting.value = false;
+  }
+}
+
 function goMember(l: PointLog) {
   if (!l.orgMemberId) return;
   router.push(`/members/${l.orgMemberId}`);
@@ -601,11 +660,52 @@ onMounted(async () => {
           </van-cell-group>
         </template>
         <div class="popup-foot safe-bottom">
+          <van-button v-if="detail.active" block round type="primary" @click="openCorrection(detail)">修正此流水</van-button>
           <van-button block round :type="detail.active ? 'danger' : 'success'" @click="toggleArchive(detail)">
             {{ detail.active ? "归档此流水" : "恢复此流水" }}
           </van-button>
         </div>
       </template>
+    </van-popup>
+
+    <!-- 修正流水（激活流水原地更正分值/模板/时段/日期/备注；完整留痕） -->
+    <van-popup :show="showCorrect" position="bottom" round :style="{ maxHeight: '92vh' }" @update:show="(v: boolean) => (showCorrect = v)">
+      <div class="popup-title">修正流水</div>
+      <div class="correct-body">
+        <div class="field-label">成员</div>
+        <div class="correct-member">{{ correctLog?.orgMember?.name ?? correctLog?.snapshot?.memberName ?? "" }}</div>
+
+        <div class="field-label">分值（正数加分，负数扣分，0 分仅记录）</div>
+        <van-field v-model.number="correctPoint" type="number" step="any" placeholder="正=加分 负=扣分" />
+
+        <div class="field-label">积分模板</div>
+        <div class="tpl-chips">
+          <span class="tpl-chip" :class="{ on: correctTplId === null }" @click="correctTplId = null">保持当前</span>
+          <span v-for="t in tpls" :key="t.id" class="tpl-chip" :class="{ on: correctTplId === t.id }" @click="correctTplId = t.id">
+            {{ t.name }}
+            <em class="tpl-pt">{{ t.minPoint == null && t.maxPoint == null ? t.point : `${t.minPoint ?? "−"}~${t.maxPoint ?? "+"}` }}</em>
+          </span>
+        </div>
+
+        <div class="field-label">时段（选填）</div>
+        <div class="chips">
+          <span class="chip" :class="{ on: !correctSlotId }" @click="correctSlotId = ''">保持当前</span>
+          <span v-for="s in slots" :key="s.id" class="chip" :class="{ on: correctSlotId === s.id }" @click="correctSlotId = s.id">{{ s.name }}</span>
+        </div>
+
+        <div class="field-label">发生日期（选填，不填则保留原日期）</div>
+        <van-field v-model="correctLogDate" type="date" placeholder="选择发生日期" />
+
+        <div class="field-label">备注（选填）</div>
+        <van-field v-model="correctNote" type="textarea" rows="2" autosize placeholder="备注（将记入流水）" />
+
+        <div class="field-label">修正说明（选填，将作为变更留痕）</div>
+        <van-field v-model="correctReason" type="textarea" rows="2" autosize :maxlength="100" show-word-limit placeholder="说明修正理由" />
+      </div>
+      <div class="popup-foot safe-bottom">
+        <van-button block round plain @click="showCorrect = false">取消</van-button>
+        <van-button block round type="primary" :loading="correcting" @click="doCorrection">确认修正</van-button>
+      </div>
     </van-popup>
   </div>
 </template>
@@ -694,4 +794,16 @@ onMounted(async () => {
 .pick-item .dim { color: #969799; }
 .dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }
 .dt-point.minus { color: #ee0a24; }
+
+/* ---- 修正流水弹层 ---- */
+.correct-body { overflow-y: auto; padding: 0 16px 12px; }
+.field-label { margin: 12px 0 6px; font-size: 13px; color: #646566; }
+.correct-member { padding: 10px; background: #f7f8fa; border-radius: 8px; font-size: 13px; color: #323233; }
+.tpl-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.tpl-chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #dcdee0; border-radius: 8px; padding: 6px 10px; font-size: 13px; color: #323233; cursor: pointer; }
+.tpl-chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.tpl-chip em { font-style: normal; color: #969799; margin-left: 4px; font-size: 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 6px; }
+.chip { padding: 7px 13px; border-radius: 16px; background: #fff; border: 1px solid #ebedf0; font-size: 13px; color: #323233; cursor: pointer; }
+.chip.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
 </style>

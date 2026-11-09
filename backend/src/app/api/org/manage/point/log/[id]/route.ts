@@ -223,7 +223,26 @@ export async function PATCH(
         create: { orgId: log.orgId, orgMemberId: log.orgMemberId, point: balance },
         update: { point: balance },
       });
-      return { log: updated, balance };
+      // 修正/恢复改了该笔分值后，同步快照里的“变动前/后余额”，避免详情页展示旧余额与新分值不一致
+      let resultLog = updated;
+      if ((isCorrection || isRestore) && updated.snapshot && typeof updated.snapshot === "object") {
+        const snap = {
+          ...(updated.snapshot as Record<string, unknown>),
+          balanceBefore: balance - updated.point,
+          balanceAfter: balance,
+        };
+        resultLog = await tx.pointLog.update({
+          where: { id },
+          data: { snapshot: snap },
+          include: {
+            orgMember: { select: { id: true, name: true } },
+            pointTemplate: { select: { id: true, name: true, point: true } },
+            timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
+            attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } },
+          },
+        });
+      }
+      return { log: resultLog, balance };
     }, { timeout: 30_000, maxWait: 10_000 });
 
     await recordAudit({

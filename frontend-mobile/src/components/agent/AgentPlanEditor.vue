@@ -233,7 +233,7 @@ function setDate(offset: number) {
 function stepPoint(i: number, delta: number) {
   const e = draft.value.entries[i];
   if (!e) return;
-  const next = Math.round(e.point + delta);
+  const next = Math.round((e.point + delta) * 100) / 100;
   if (next < -1000 || next > 1000) return;
   e.point = next;
 }
@@ -241,7 +241,7 @@ function stepPoint(i: number, delta: number) {
 function onPointInput(i: number, raw: unknown) {
   const e = draft.value.entries[i];
   if (!e) return;
-  const n = Number(String(raw ?? "").replace(/[^\d-]/g, ""));
+  const n = Number(String(raw ?? "").replace(/[^\d.-]/g, ""));
   e.point = Number.isFinite(n) ? n : 0;
 }
 
@@ -274,7 +274,7 @@ function save() {
       .map((e) => ({
         memberId: e.memberId,
         memberName: e.memberName,
-        point: Math.round(e.point),
+        point: e.point,
         confidence: 1,
         ...(e.note?.trim() && { note: e.note.trim().slice(0, MAX_NOTE) }),
       }));
@@ -377,7 +377,8 @@ function close() {
                 <input
                   class="point-input"
                   type="number"
-                  inputmode="numeric"
+                  step="any"
+                  inputmode="decimal"
                   :value="e.point"
                   @input="onPointInput(i, ($event.target as HTMLInputElement).value)"
                 />
@@ -480,7 +481,7 @@ function close() {
             <span>时段</span><b>{{ slotText }}</b>
           </button>
           <div class="field-label">申报分值（可选）</div>
-          <van-field v-model="draft.pointText" type="number" inputmode="numeric" placeholder="不填则用模板分值" />
+          <van-field v-model="draft.pointText" type="number" step="any" inputmode="decimal" placeholder="不填则用模板分值" />
           <div class="field-label">说明（最多 200 字）</div>
           <van-field
             v-model="draft.note"
