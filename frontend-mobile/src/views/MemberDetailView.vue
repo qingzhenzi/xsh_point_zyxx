@@ -13,6 +13,7 @@ import TrendBars from "@app/components/TrendBars.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import PermEditor from "@app/components/PermEditor.vue";
 import { useSafeBack } from "@app/composables/navigation";
+import { loadAwardLast, saveAwardLast } from "@app/utils/awardCache";
 
 const onBack = useSafeBack();
 
@@ -74,7 +75,8 @@ const issueFiles = ref<File[]>([]);
 const issueSaving = ref(false);
 
 async function openIssue() {
-  issueForm.value = { tplId: "", point: undefined, note: "", slotId: "", logDate: "" };
+  const last = loadAwardLast(ctx.orgId);
+  issueForm.value = { tplId: "", point: undefined, note: "", slotId: last.slotId ?? "", logDate: last.logDate ?? "" };
   issueFiles.value = [];
   if (!templates.value.length || !slots.value.length) {
     const [t, s] = await Promise.all([
@@ -88,6 +90,8 @@ async function openIssue() {
     templates.value = t.list;
     slots.value = s.list;
   }
+  // 缓存时段已失效（归档/删除）则回退为不指定
+  if (issueForm.value.slotId && !slots.value.some((x) => x.id === issueForm.value.slotId)) issueForm.value.slotId = "";
   showIssue.value = true;
 }
 
@@ -118,6 +122,8 @@ async function doIssue() {
       },
       issueFiles.value.length ? issueFiles.value : undefined
     );
+    // 记住本次使用的时段/发生日期，方便连续发分时复用
+    saveAwardLast(ctx.orgId, { slotId: issueForm.value.slotId, logDate: issueForm.value.logDate });
     navigator.vibrate?.(20);
     showToast({ type: "success", message: "发放成功" });
     showIssue.value = false;

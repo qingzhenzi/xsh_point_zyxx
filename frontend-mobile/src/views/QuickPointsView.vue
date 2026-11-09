@@ -8,6 +8,7 @@ import FilesUpload from "@app/components/FilesUpload.vue";
 import PointField from "@app/components/PointField.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { useLatest, withRefresh } from "@app/composables/latest";
+import { loadAwardLast, saveAwardLast } from "@app/utils/awardCache";
 
 const onBack = useSafeBack();
 
@@ -122,6 +123,8 @@ async function loadTemplates() {
     ]);
     templates.value = t.list;
     slots.value = s.list;
+    // 缓存里的时段可能已被归档/删除：不在列表则回退为不指定
+    if (slotId.value && !s.list.some((x) => x.id === slotId.value)) slotId.value = "";
   } catch {
     templates.value = [];
   } finally {
@@ -133,6 +136,10 @@ const slots = ref<TimeSlot[]>([]);
 const slotId = ref("");
 
 onMounted(() => {
+  // 上次发分使用的时段/发生日期缓存（按组织隔离，7 天有效）
+  const last = loadAwardLast(ctx.orgId);
+  slotId.value = last.slotId ?? "";
+  logDate.value = last.logDate ?? "";
   loadMembers(true);
   loadTemplates();
 });
@@ -180,15 +187,15 @@ async function doSubmit() {
   if (okCount === pickedIds.value.length) {
     navigator.vibrate?.(30);
     showToast({ type: "success", message: `已为 ${okCount} 名成员${(pointValue.value ?? 0) >= 0 ? "发放" : "扣除"} ${Math.abs(pointValue.value ?? 0)} 分` });
-    // 重置流程
+    // 记住本次使用的时段/发生日期，方便连续发分时复用（用户可手动清空）
+    saveAwardLast(ctx.orgId, { slotId: slotId.value, logDate: logDate.value });
+    // 重置流程（保留时段/发生日期缓存）
     step.value = 0;
     pickedIds.value = [];
     note.value = "";
     files.value = [];
-    slotId.value = "";
     customPoint.value = undefined;
     tplId.value = null;
-    logDate.value = "";
   } else {
     const msg = fail && fail.status === "rejected" ? ((fail.reason as Error)?.message ?? "未知错误") : "未知错误";
     showToast(`成功 ${okCount}/${pickedIds.value.length}，失败：${msg}`);

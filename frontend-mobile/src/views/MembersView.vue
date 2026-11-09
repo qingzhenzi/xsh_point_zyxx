@@ -11,6 +11,7 @@ import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { withRefresh } from "@app/composables/latest";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { loadAwardLast, saveAwardLast } from "@app/utils/awardCache";
 
 const onBack = useSafeBack();
 
@@ -473,9 +474,11 @@ const issuePoint = computed<number | null>(() => {
 
 async function openIssue() {
   if (!selectedIds.value.length) return showToast("请先选择成员");
-  issueSlotId.value = "";
+  // 时段/发生日期沿用上次发分选择（缓存，可在表单里清空）
+  const last = loadAwardLast(ctx.orgId);
+  issueSlotId.value = last.slotId ?? "";
+  issueLogDate.value = last.logDate ?? "";
   issueFiles.value = [];
-  issueLogDate.value = "";
   showIssue.value = true;
   if (!issueTpls.value.length) {
     const [td, sd] = await Promise.all([
@@ -485,6 +488,8 @@ async function openIssue() {
     issueTpls.value = td?.list ?? [];
     issueSlots.value = sd.list;
   }
+  // 缓存时段已失效（归档/删除）则回退为不指定
+  if (issueSlotId.value && !issueSlots.value.some((x) => x.id === issueSlotId.value)) issueSlotId.value = "";
 }
 
 async function submitIssue() {
@@ -514,6 +519,8 @@ async function submitIssue() {
       },
       issueFiles.value.length ? issueFiles.value : undefined
     );
+    // 记住本次使用的时段/发生日期，方便连续发分时复用
+    saveAwardLast(ctx.orgId, { slotId: issueSlotId.value, logDate: issueLogDate.value });
     showIssue.value = false;
     // 只刷新余额列表，保留勾选与批量模式，方便连续操作
     loadPage(true);
