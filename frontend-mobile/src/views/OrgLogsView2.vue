@@ -11,7 +11,7 @@ import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { dayKey, logDayKey } from "@app/utils/day";
 import { fmtDate } from "@app/utils/datetime";
-import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, invalidatePointCaches, saveList, trackSync } from "@app/utils/dataCache";
 import { useSafeBack } from "@app/composables/navigation";
 import { withRefresh } from "@app/composables/latest";
 
@@ -388,6 +388,7 @@ async function confirmBatch(reason: string) {
     batchDlg.value.show = false;
     batchSel.value = [];
     batchSelMap.value = new Map();
+    invalidatePointCaches(ctx.orgId);
     reload();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
@@ -420,6 +421,7 @@ async function confirmArchive(reason: string) {
       detail.value = restore
         ? { ...detail.value, active: true, archiveReason: null, note: reason }
         : { ...detail.value, active: false, archiveReason: reason };
+    invalidatePointCaches(ctx.orgId);
     reload();
   } catch (e) {
     showToast(e instanceof Error ? e.message : "操作失败");
@@ -490,6 +492,7 @@ async function doAdjust() {
     showAdjust.value = false;
     // 详情若仍停留在该流水，用返回结果同步（避免再次请求）
     if (detail.value?.id === l.id) detail.value = r.log;
+    invalidatePointCaches(ctx.orgId);
     reload();
   } catch (e) {
     showToast(e instanceof Error ? e.message : adjustMode.value === "correct" ? "修正失败" : "恢复失败");

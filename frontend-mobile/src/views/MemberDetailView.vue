@@ -14,6 +14,7 @@ import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import PermEditor from "@app/components/PermEditor.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { loadAwardLast, saveAwardLast } from "@app/utils/awardCache";
+import { invalidatePointCaches } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -124,6 +125,7 @@ async function doIssue() {
     );
     // 记住本次使用的时段/发生日期，方便连续发分时复用
     saveAwardLast(ctx.orgId, { slotId: issueForm.value.slotId, logDate: issueForm.value.logDate });
+    invalidatePointCaches(ctx.orgId);
     navigator.vibrate?.(20);
     showToast({ type: "success", message: `发放成功${issueForm.value.logDate ? `（流水归入 ${issueForm.value.logDate}）` : ""}` });
     showIssue.value = false;

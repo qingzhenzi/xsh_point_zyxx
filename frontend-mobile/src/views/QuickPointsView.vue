@@ -9,6 +9,7 @@ import PointField from "@app/components/PointField.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { useLatest, withRefresh } from "@app/composables/latest";
 import { loadAwardLast, saveAwardLast } from "@app/utils/awardCache";
+import { invalidatePointCaches } from "@app/utils/dataCache";
 
 const onBack = useSafeBack();
 
@@ -192,6 +193,8 @@ async function doSubmit() {
     });
     // 记住本次使用的时段/发生日期，方便连续发分时复用（用户可手动清空）
     saveAwardLast(ctx.orgId, { slotId: slotId.value, logDate: logDate.value });
+    // 发分成功后失效流水/余额列表缓存，避免进流水页先看到旧缓存
+    invalidatePointCaches(ctx.orgId);
     // 重置流程（保留时段/发生日期缓存）
     step.value = 0;
     pickedIds.value = [];

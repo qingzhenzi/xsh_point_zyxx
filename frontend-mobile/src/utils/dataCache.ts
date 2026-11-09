@@ -78,6 +78,26 @@ export function clearDataCache() {
   }
 }
 
+/** 删除单个缓存键（用于业务写入后让相关列表下次必须重新拉取，避免展示旧数据） */
+export function removeCache(key: string) {
+  try {
+    localStorage.removeItem(PREFIX + key);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/**
+ * 积分写入（发分/归档/恢复/修正）后失效相关列表缓存：
+ * 否则用户发完分再进流水页，会先渲染旧缓存，弱网下可能长时间看不到新流水。
+ */
+export function invalidatePointCaches(orgId?: string | null) {
+  if (!orgId) return;
+  for (const key of [`ologs:${orgId}`, `pts:logs:${orgId}`, `pts:sum:${orgId}`, `home:sum:${orgId}`]) {
+    removeCache(key);
+  }
+}
+
 /** 对象类数据：直接命中缓存渲染 */
 export function hydrateObj<T>(key: string, apply: (d: T) => void): boolean {
   const hit = readCache<T>(key);

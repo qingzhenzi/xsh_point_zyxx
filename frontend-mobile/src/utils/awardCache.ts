@@ -13,6 +13,8 @@ const TTL = 7 * 24 * 3600_000;
 
 interface Stored extends AwardLastUsed {
   t: number;
+  /** 发生日期写入时间：仅同一天内复用，避免隔天沿用旧日期导致新流水归到旧日期分组 */
+  logDateAt?: number;
 }
 
 export function loadAwardLast(orgId?: string | null): AwardLastUsed {
@@ -25,9 +27,13 @@ export function loadAwardLast(orgId?: string | null): AwardLastUsed {
       localStorage.removeItem(PREFIX + orgId);
       return {};
     }
+    // 发生日期只在「同一天内」复用：隔天后不再沿用，避免用户以为加了分却归到旧日期分组里
+    const dayStart = new Date();
+    dayStart.setHours(0, 0, 0, 0);
+    const sameDay = typeof d.logDateAt === "number" && d.logDateAt >= dayStart.getTime();
     return {
       ...(typeof d.slotId === "string" && { slotId: d.slotId }),
-      ...(typeof d.logDate === "string" && { logDate: d.logDate }),
+      ...(sameDay && typeof d.logDate === "string" && { logDate: d.logDate }),
     };
   } catch {
     return {};
@@ -38,7 +44,14 @@ export function saveAwardLast(orgId: string | null | undefined, patch: AwardLast
   if (!orgId) return;
   try {
     const cur = loadAwardLast(orgId);
-    localStorage.setItem(PREFIX + orgId, JSON.stringify({ ...cur, ...patch, t: Date.now() }));
+    const next: Stored = {
+      ...cur,
+      ...patch,
+      t: Date.now(),
+      // 每次保存发生日期（含清空）都刷新写入时间，用于“同一天内复用”判断
+      ...(patch.logDate !== undefined && { logDateAt: Date.now() }),
+    };
+    localStorage.setItem(PREFIX + orgId, JSON.stringify(next));
   } catch {
     /* localStorage 不可用时忽略 */
   }

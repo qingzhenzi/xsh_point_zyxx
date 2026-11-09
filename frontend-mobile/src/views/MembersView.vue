@@ -10,7 +10,7 @@ import PointField from "@app/components/PointField.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { withRefresh } from "@app/composables/latest";
-import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import { createResume, hydrateList, invalidatePointCaches, saveList, trackSync } from "@app/utils/dataCache";
 import { loadAwardLast, saveAwardLast } from "@app/utils/awardCache";
 
 const onBack = useSafeBack();
@@ -521,6 +521,7 @@ async function submitIssue() {
     );
     // 记住本次使用的时段/发生日期，方便连续发分时复用
     saveAwardLast(ctx.orgId, { slotId: issueSlotId.value, logDate: issueLogDate.value });
+    invalidatePointCaches(ctx.orgId);
     showIssue.value = false;
     // 只刷新余额列表，保留勾选与批量模式，方便连续操作
     loadPage(true);
