@@ -8,16 +8,32 @@ Desktop.ini
 .vscode/
 *.sw?
 
-# logs
+# logs / temp
 *.log
+tmp-*
+*.tmp
+*.tmp.*
+*.bak
+.repo-backup/
+.tools/
+.npm-cache/
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# build output
+backend/.next/
+backend/tsconfig.tsbuildinfo
+backend/next-env.d.ts
+frontend/dist/
+frontend/node_modules/
+frontend-mobile/dist/
+frontend-mobile/node_modules/
 
 # docker
 docker-compose.override.yml
 
-# backups / temp
-*.bak
-*.tmp
-frontend-mobile/node_modules/
-frontend-mobile/dist/
 # 本机 OCR 模型资源（约 10MB，用 npm run ocr:setup 生成；不进源码仓库）
 frontend-mobile/public/ocr/
