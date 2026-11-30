@@ -3,6 +3,7 @@ import { guardPublic } from "@/lib/ratelimit";
 import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
+import { parseDayParam, INVALID_DATE_MESSAGE } from "@/lib/date-param";
 
 /**
  * 公示页成员详细流水（免登录）：
@@ -38,8 +39,11 @@ export async function GET(
     const startDate = searchParams.get("startDate") || undefined;
     const endDate = searchParams.get("endDate") || undefined;
     const createdAt: { gte?: Date; lte?: Date } = {};
-    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
-    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
+    const startAt = parseDayParam(startDate, false);
+    const endAt = parseDayParam(endDate, true);
+    if (startAt === null || endAt === null) return fail(INVALID_DATE_MESSAGE, 400);
+    if (startAt) createdAt.gte = startAt;
+    if (endAt) createdAt.lte = endAt;
 
     const template = (searchParams.get("template") || "").trim();
     const slot = (searchParams.get("slot") || "").trim();

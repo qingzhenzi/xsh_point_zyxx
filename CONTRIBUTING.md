@@ -42,7 +42,7 @@ cd frontend-mobile && npm install && npm run dev
 cd frontend-mobile && npm test && npm run typecheck   # 54 用例，应全绿
 cd frontend && npm run build                          # CI 必过
 cd frontend && npm run typecheck                      # 目前会报历史 .vue 类型问题（欢迎 PR 清理）
-cd backend && npx prisma validate && npx tsc --noEmit
+cd backend && npx prisma validate && npx tsc --noEmit && npm test
 ```
 
 ## 代码约定

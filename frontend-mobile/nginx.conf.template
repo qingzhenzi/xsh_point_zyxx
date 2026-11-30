@@ -4,6 +4,9 @@ server {
   listen 80;
   server_name _;
 
+  # 请求体上限（附件单文件默认 5MB，留出 multipart 开销）；APISIX 层另有 client-control
+  client_max_body_size 8m;
+
   root /usr/share/nginx/html;
   index index.html;
 

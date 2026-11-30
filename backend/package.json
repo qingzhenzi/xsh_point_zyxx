@@ -15,7 +15,8 @@
     "db:load": "tsx prisma/load-pg.ts",
     "db:studio": "prisma studio",
     "cli:user": "tsx prisma/user-cli.ts",
-    "db:migrate:deploy": "prisma migrate deploy"
+    "db:migrate:deploy": "prisma migrate deploy",
+    "test": "tsx --test src/lib/*.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

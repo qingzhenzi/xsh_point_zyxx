@@ -90,7 +90,7 @@ AI_RATE_LIMIT_PER_MIN=20
 
 改完执行 `docker compose up -d backend`。Key 只在后端容器环境变量里，不会打进前端 bundle，也不下发浏览器。未配置 `AI_API_KEY` 时接口返回 503，前端会明确提示。
 
-### APISIX 统一入口（单域名方案，如 edu.sgrkvp.top）
+### APISIX 统一入口（单域名方案，如 edu.example.com）
 
 **当前采用：仅移动端暴露公网**（桌面端不部署、不暴露，需要时再上线）。用 APISIX 做边缘网关：
 
@@ -130,7 +130,7 @@ curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/web -
 # 且 .env 设 MOBILE_BASE=/m/ 后重建移动端镜像
 ```
 
-HTTPS：在 APISIX 的 ssl 资源上传 `edu.sgrkvp.top` 证书（或配 ACME 自动签发）。全站 HTTPS 后手机 PWA 可正常安装。所有流量同域，登录 cookie 共享，`VITE_API_BASE` 保持默认 `/api` 即可（零跨域）；`BACKEND_UPSTREAM` 也不再生效（API 由 APISIX 直达后端），无需改。
+HTTPS：在 APISIX 的 ssl 资源上传 `edu.example.com` 证书（或配 ACME 自动签发）。全站 HTTPS 后手机 PWA 可正常安装。所有流量同域，登录 cookie 共享，`VITE_API_BASE` 保持默认 `/api` 即可（零跨域）；`BACKEND_UPSTREAM` 也不再生效（API 由 APISIX 直达后端），无需改。
 
 ### 日常发布
 

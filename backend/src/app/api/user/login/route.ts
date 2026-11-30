@@ -7,6 +7,7 @@ import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { noteLogin } from "@/lib/metrics";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { hit, hitUndo, bump, count, resetBucket, clientIp } from "@/lib/ratelimit";
+import { BodyTooLargeError, readJsonLimited } from "@/lib/request-body";
 
 const schema = z.object({
   email: z.string().email("邮箱格式不正确"),
@@ -16,7 +17,14 @@ const schema = z.object({
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json().catch(() => null);
+    // 登录请求很小（<64KB）：先限长再解析，避免超大 body 在 zod 校验前就把内存吃满
+    let body: unknown = null;
+    try {
+      body = await readJsonLimited(req, 64 * 1024);
+    } catch (e) {
+      if (e instanceof BodyTooLargeError) return fail("请求体过大", 413);
+      throw e;
+    }
     const parsed = schema.safeParse(body);
     if (!parsed.success) return fail(zodMessage(parsed.error));
 

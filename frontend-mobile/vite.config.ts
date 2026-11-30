@@ -64,7 +64,7 @@ export default defineConfig({
     // 监听 0.0.0.0：同一局域网内手机可通过 http://<电脑IP>:5174 访问
     host: true,
     // 允许通过绑定域名访问 dev server（否则 Vite 会拦截 Host 不在白名单的请求）
-    allowedHosts: ["edu.sgrkvp.top"],
+    allowedHosts: (process.env.ALLOWED_HOSTS ?? "edu.example.com").split(",").map((h) => h.trim()).filter(Boolean),
     // 后端地址可用 BACKEND 环境变量覆盖（如连生产：BACKEND=https://sc-edu.example.com），默认本地 :3000
     proxy: { "/api": { target: process.env.BACKEND || "http://localhost:3000", changeOrigin: true } },
   },
@@ -72,7 +72,7 @@ export default defineConfig({
   preview: {
     port: 4174,
     host: true,
-    allowedHosts: ["edu.sgrkvp.top"],
+    allowedHosts: (process.env.ALLOWED_HOSTS ?? "edu.example.com").split(",").map((h) => h.trim()).filter(Boolean),
     proxy: { "/api": { target: process.env.BACKEND || "http://localhost:3000", changeOrigin: true } },
   },
   build: { outDir: "dist" },

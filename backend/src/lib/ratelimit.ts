@@ -7,6 +7,7 @@
  * bump(key, windowMs)：计数 +1 并返回窗口内次数（失败导向限流：调用方自行判断阈值）。
  * hitUndo：成功后退还一次额度；resetBucket：清空；count：只读当前窗口计数。
  */
+import { isIP } from "node:net";
 import { prisma } from "@/lib/prisma";
 
 /** 过期行周期清理：最大窗口 10 分钟 + ALTCHA 重放窗口 10 分钟，统一留 31 分钟 */
@@ -102,11 +103,27 @@ export async function resetBucket(key: string): Promise<void> {
  * 优先 x-real-ip：反代（nginx）会用 $remote_addr 覆盖它，客户端无法伪造；
  * x-forwarded-for 首段可被客户端伪造（反代追加模式），仅作回退。
  */
+function validIp(raw: string | null): string | null {
+  if (!raw) return null;
+  const value = raw.trim();
+  return isIP(value) ? value : null;
+}
+
+/**
+ * 从请求头提取客户端 IP。
+ * 注意：这两个头只有在请求确实来自可信反代时才可信（部署上后端端口应只监听回环/内网）；
+ * 这里额外校验格式，避免伪造任意字符串灌进 rate_counter。
+ */
 export function clientIp(req: Request): string {
-  const real = req.headers.get("x-real-ip");
-  if (real) return real.trim();
+  const real = validIp(req.headers.get("x-real-ip"));
+  if (real) return real;
   const xff = req.headers.get("x-forwarded-for");
-  if (xff) return xff.split(",")[0].trim();
+  if (xff) {
+    for (const part of xff.split(",")) {
+      const ip = validIp(part);
+      if (ip) return ip;
+    }
+  }
   return "unknown";
 }
 

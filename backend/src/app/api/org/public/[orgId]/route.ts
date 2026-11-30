@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { guardPublic } from "@/lib/ratelimit";
 import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { ok, fail, handleError } from "@/lib/response";
+import { parseDayParam, INVALID_DATE_MESSAGE } from "@/lib/date-param";
 
 /**
  * 公开统计内存缓存（免登录接口最重查询：全组织流水拉取+聚合）。
@@ -10,6 +11,31 @@ import { ok, fail, handleError } from "@/lib/response";
  */
 const statsCache = new Map<string, { at: number; body: unknown }>();
 const STATS_TTL_MS = 60_000;
+/** 硬上限：避免“每个不同的 startDate 都留一份缓存”把堆吃满（过期条目在读写时清理） */
+const STATS_CACHE_MAX = 200;
+
+function statsCacheGet(key: string): { at: number; body: unknown } | undefined {
+  const hit = statsCache.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at >= STATS_TTL_MS) {
+    statsCache.delete(key);
+    return undefined;
+  }
+  return hit;
+}
+
+function statsCacheSet(key: string, body: unknown): void {
+  const now = Date.now();
+  for (const [k, v] of statsCache) {
+    if (now - v.at >= STATS_TTL_MS) statsCache.delete(k);
+  }
+  while (statsCache.size >= STATS_CACHE_MAX) {
+    const oldest = statsCache.keys().next().value;
+    if (oldest === undefined) break;
+    statsCache.delete(oldest);
+  }
+  statsCache.set(key, { at: now, body });
+}
 
 async function statsFingerprint(orgId: string): Promise<string> {
   const [logTotal, logActive, memberActive] = await Promise.all([
@@ -44,16 +70,19 @@ export async function GET(
     const { searchParams } = new URL(req.url);
     const startDate = searchParams.get("startDate") || undefined;
     const endDate = searchParams.get("endDate") || undefined;
-    // 时间范围（可选，不传 = 全部）：与流水列表同语义的 UTC 日界
+    // 时间范围（可选，不传 = 全部）：先校验格式，非法输入返回 400 而不是让 Prisma 抛 500
+    const startAt = parseDayParam(startDate, false);
+    const endAt = parseDayParam(endDate, true);
+    if (startAt === null || endAt === null) return fail(INVALID_DATE_MESSAGE, 400);
     const createdAt: { gte?: Date; lte?: Date } = {};
-    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
-    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
+    if (startAt) createdAt.gte = startAt;
+    if (endAt) createdAt.lte = endAt;
     const inRange = Object.keys(createdAt).length > 0;
 
     // 命中缓存直接返回（同组织同指纹同范围 60 秒内不重复聚合；写入后指纹变化自动失效）
     const cacheKey = `${orgId}|${await statsFingerprint(orgId)}|${startDate ?? ""}|${endDate ?? ""}`;
-    const cached = statsCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < STATS_TTL_MS) return ok(cached.body);
+    const cached = statsCacheGet(cacheKey);
+    if (cached) return ok(cached.body);
 
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -158,7 +187,7 @@ export async function GET(
       templateRank,
       slotRank,
     };
-    statsCache.set(cacheKey, { at: Date.now(), body: payload });
+    statsCacheSet(cacheKey, payload);
     return ok(payload);
   } catch (e) {
     return handleError(e, "org/public/[orgId]");

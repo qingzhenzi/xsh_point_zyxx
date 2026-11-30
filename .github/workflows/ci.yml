@@ -69,3 +69,5 @@ jobs:
         working-directory: backend
       - run: npx tsc --noEmit
         working-directory: backend
+      - run: npm test
+        working-directory: backend

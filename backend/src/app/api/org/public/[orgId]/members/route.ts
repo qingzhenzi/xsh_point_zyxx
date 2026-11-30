@@ -3,6 +3,7 @@ import { guardPublic } from "@/lib/ratelimit";
 import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
+import { parseDayParam, INVALID_DATE_MESSAGE } from "@/lib/date-param";
 import { splitKeywords } from "@/lib/keywords";
 
 /**
@@ -39,8 +40,11 @@ export async function GET(
     const template = (searchParams.get("template") || "").trim();
     const slot = (searchParams.get("slot") || "").trim();
     const createdAt: { gte?: Date; lte?: Date } = {};
-    if (startDate) createdAt.gte = new Date(`${startDate}T00:00:00`);
-    if (endDate) createdAt.lte = new Date(`${endDate}T23:59:59.999`);
+    const startAt = parseDayParam(startDate, false);
+    const endAt = parseDayParam(endDate, true);
+    if (startAt === null || endAt === null) return fail(INVALID_DATE_MESSAGE, 400);
+    if (startAt) createdAt.gte = startAt;
+    if (endAt) createdAt.lte = endAt;
     const inRange = Object.keys(createdAt).length > 0;
 
     // 范围内净分（仅 active 流水，归档不进入计算）

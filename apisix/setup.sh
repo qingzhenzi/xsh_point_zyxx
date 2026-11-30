@@ -20,11 +20,12 @@ put "upstreams/backend" '{"type":"roundrobin","nodes":{"backend:3000":1}}'
 put "upstreams/mobile"  '{"type":"roundrobin","nodes":{"frontend-mobile:80":1}}'
 
 # /api/* 优先于 /*（radixtree 按前缀长度自动优先，无需手动 priority）
-put "routes/api" '{"uri":"/api/*","upstream_id":"backend"}'
+# client-control：网关层先挡超大请求体（应用层还有逐接口上限作为兜底）
+put "routes/api" '{"uri":"/api/*","upstream_id":"backend","plugins":{"client-control":{"max_body_size":8388608}}}'
 put "routes/web" '{"uri":"/*","upstream_id":"mobile"}'
 
 # 可选：HTTPS 证书（snis 与你的域名一致，需要改请同时改下面两处）
-DOMAIN=${DOMAIN:-edu.sgrkvp.top}
+DOMAIN=${DOMAIN:-edu.example.com}
 if [ -f "apisix/certs/fullchain.pem" ] && [ -f "apisix/certs/privkey.pem" ]; then
   put "ssls/site" "$(jq -n --rawfile c apisix/certs/fullchain.pem --rawfile k apisix/certs/privkey.pem \
     --arg d "$DOMAIN" '{cert:$c,key:$k,snis:[$d]}')"

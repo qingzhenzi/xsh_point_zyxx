@@ -17,6 +17,13 @@ export async function POST(req: Request) {
     const auth = await requireUser();
     if (!auth.ok) return fail(auth.error, auth.status);
 
+    // 先按声明长度挡掉超大请求：formData() 会把整个 body 读进内存后才做单文件大小校验
+    const maxSize = await getMaxAttachmentSize();
+    const declared = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > maxSize + 512 * 1024) {
+      return fail("请求体过大", 413);
+    }
+
     const form = await req.formData().catch(() => null);
     if (!form) return fail("缺少表单数据", 400);
     const orgId = typeof form.get("orgId") === "string" ? (form.get("orgId") as string) : "";
@@ -42,7 +49,6 @@ export async function POST(req: Request) {
     const file = form.get("file");
     if (!(file instanceof File)) return fail("缺少文件", 400);
 
-    const maxSize = await getMaxAttachmentSize();
     if (file.size > maxSize) return fail(`附件「${file.name}」超过 ${Math.round(maxSize / 1024 / 1024)}MB 限制`, 400);
     if (file.size === 0) return fail("附件「" + file.name + "」为空文件", 400);
 
