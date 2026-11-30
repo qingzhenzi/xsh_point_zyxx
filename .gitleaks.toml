@@ -1,0 +1,18 @@
+# gitleaks 配置：在默认规则之上，放行仓库内**明确标注为占位符**的示例值。
+[extend]
+useDefault = true
+
+[allowlist]
+description = "示例占位符与依赖锁文件"
+paths = [
+  '''backend/\.env\.example''',
+  '''package-lock\.json''',
+]
+regexes = [
+  '''change-me''',
+  '''please-change-me''',
+  '''dev-only-insecure-secret''',
+  '''dev-altcha-secret''',
+  '''app_password''',
+  '''example\.com''',
+]

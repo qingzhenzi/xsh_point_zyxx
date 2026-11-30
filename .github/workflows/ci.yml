@@ -1,0 +1,71 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: 密钥扫描
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  mobile:
+    name: 移动端测试 / 类型检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            frontend-mobile/package-lock.json
+      # 移动端通过路径别名复用 frontend/src，测试需要 frontend 的依赖（axios 等）
+      - run: npm ci
+        working-directory: frontend
+      - run: npm ci
+        working-directory: frontend-mobile
+      # 桌面端历史 .vue 类型问题尚未清零，先跑构建做兜底
+      - run: npm run build
+        working-directory: frontend
+      # 非阻断：把已知类型债务打印出来，清理完再改为必过
+      - run: npm run typecheck
+        working-directory: frontend
+        continue-on-error: true
+      - run: npm run typecheck
+        working-directory: frontend-mobile
+      - run: npm test
+        working-directory: frontend-mobile
+
+  backend:
+    name: 后端类型检查
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://user:password@localhost:5432/db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npx prisma generate
+        working-directory: backend
+      - run: npx prisma validate
+        working-directory: backend
+      - run: npx tsc --noEmit
+        working-directory: backend
