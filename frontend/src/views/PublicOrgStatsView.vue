@@ -6,6 +6,7 @@ import { Refresh, Trophy } from "@element-plus/icons-vue";
 import { orgApi, type PublicOrgStatsData, type PublicMemberLogsData, type PublicMemberRankItem, type PublicLogsData } from "@/api";
 import { ApiError } from "@/api/http";
 import AltchaWidget from "@/components/AltchaWidget.vue";
+import SiteFooter from "@/components/SiteFooter.vue";
 import { usePublicAccess, isPublicAuthError } from "@/composables/publicAccess";
 import DateRangeQuick from "@/components/DateRangeQuick.vue";
 import EChart from "@/components/charts/EChart.vue";
@@ -766,6 +767,7 @@ onMounted(() => {
         </div>
       </div>
     </el-dialog>
+    <SiteFooter />
   </div>
 </template>
 
