@@ -7,7 +7,7 @@ import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
-  description: z.string().nullable().optional(),
+  description: z.string().max(500).nullable().optional(),
   active: z.boolean().optional(),
 });
 

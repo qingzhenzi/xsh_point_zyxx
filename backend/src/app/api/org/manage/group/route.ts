@@ -48,7 +48,7 @@ export async function GET(req: Request) {
 const createSchema = z.object({
   orgId: z.string().min(1),
   name: z.string().min(1, "请输入组名"),
-  description: z.string().nullish(),
+  description: z.string().max(500).nullish(),
   active: z.boolean().default(true),
 });
 

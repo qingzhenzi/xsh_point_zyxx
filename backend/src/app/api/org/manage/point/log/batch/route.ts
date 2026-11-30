@@ -12,7 +12,7 @@ const itemSchema = z.object({
   point: z.number().optional(),
   pointTemplateId: z.string().optional(),
   timeSlotId: z.string().optional(),
-  note: z.string().optional(),
+  note: z.string().max(500).optional(),
   logDate: z.string().optional(),
 });
 

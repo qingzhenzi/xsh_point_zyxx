@@ -10,7 +10,7 @@ const updateSchema = z.object({
   point: z.number().optional(),
   minPoint: z.number().nullable().optional(),
   maxPoint: z.number().nullable().optional(),
-  description: z.string().nullable().optional(),
+  description: z.string().max(500).nullable().optional(),
   workTemplateId: z.string().nullable().optional(),
   active: z.boolean().optional(),
 });

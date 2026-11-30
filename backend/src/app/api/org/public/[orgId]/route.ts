@@ -13,6 +13,9 @@ const statsCache = new Map<string, { at: number; body: unknown }>();
 const STATS_TTL_MS = 60_000;
 /** 硬上限：避免“每个不同的 startDate 都留一份缓存”把堆吃满（过期条目在读写时清理） */
 const STATS_CACHE_MAX = 200;
+/** 同时进行的重查询上限：并发 miss 时直接 429，避免把连接池/内存打满（缓存命中不占额度） */
+const MAX_CONCURRENT_STATS = 3;
+let activeStatsQueries = 0;
 
 function statsCacheGet(key: string): { at: number; body: unknown } | undefined {
   const hit = statsCache.get(key);
@@ -84,27 +87,44 @@ export async function GET(
     const cached = statsCacheGet(cacheKey);
     if (cached) return ok(cached.body);
 
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    if (activeStatsQueries >= MAX_CONCURRENT_STATS) {
+      return fail("请求过于频繁，请稍后再试", 429);
+    }
+    activeStatsQueries++;
+    try {
+      const now = new Date();
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const [memberTotal, memberActive, balanceAgg, logs, monthLogs, rangeLogs] = await Promise.all([
+    type SumRow = { earned: number; spent: number; cnt: number };
+    const [memberTotal, memberActive, balanceAgg, totalAgg, monthAgg, trendRows, rangeLogs] = await Promise.all([
       prisma.orgMember.count({ where: { orgId } }),
       prisma.orgMember.count({ where: { orgId, active: true } }),
       prisma.point.aggregate({ where: { orgId }, _sum: { point: true } }),
-      prisma.pointLog.findMany({
-        where: { orgId },
-        select: {
-          point: true,
-          active: true,
-          createdAt: true,
-          timeSlot: { select: { name: true } },
-          pointTemplate: { select: { name: true } },
-        },
-      }),
-      prisma.pointLog.findMany({
-        where: { orgId, active: true, createdAt: { gte: monthStart } },
-        select: { point: true },
-      }),
+      // 总量/月度/趋势全部交给 SQL 聚合，不再把全部流水拉进内存
+      prisma.$queryRaw<SumRow[]>`
+        SELECT
+          COALESCE(SUM(point) FILTER (WHERE point > 0), 0)::float8 AS earned,
+          COALESCE(SUM(point) FILTER (WHERE point < 0), 0)::float8 AS spent,
+          COUNT(*)::int AS cnt
+        FROM point_log
+        WHERE org_id = ${orgId} AND active = true
+      `,
+      prisma.$queryRaw<SumRow[]>`
+        SELECT
+          COALESCE(SUM(point) FILTER (WHERE point > 0), 0)::float8 AS earned,
+          COALESCE(SUM(point) FILTER (WHERE point < 0), 0)::float8 AS spent,
+          COUNT(*)::int AS cnt
+        FROM point_log
+        WHERE org_id = ${orgId} AND active = true AND created_at >= ${monthStart}
+      `,
+      prisma.$queryRaw<{ day: string; delta: number }[]>`
+        SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
+               COALESCE(SUM(point), 0)::float8 AS delta
+        FROM point_log
+        WHERE org_id = ${orgId} AND active = true
+        GROUP BY 1
+        ORDER BY 1
+      `,
       // 范围内 active 流水（模板/时段分布、范围统计与范围榜）
       prisma.pointLog.findMany({
         where: { orgId, active: true, ...(inRange ? { createdAt } : {}) },
@@ -117,25 +137,21 @@ export async function GET(
     const rangeSpent = rangeLogs.filter((l) => l.point < 0).reduce((s, l) => s + l.point, 0);
     const rangeMemberSet = new Set(rangeLogs.map((l) => l.orgMemberId));
 
-    const activeLogs = logs.filter((l) => l.active);
-    const totalEarned = activeLogs.filter((l) => l.point > 0).reduce((s, l) => s + l.point, 0);
-    const totalSpent = activeLogs.filter((l) => l.point < 0).reduce((s, l) => s + l.point, 0);
-    const monthEarned = monthLogs.filter((l) => l.point > 0).reduce((s, l) => s + l.point, 0);
-    const monthSpent = monthLogs.filter((l) => l.point < 0).reduce((s, l) => s + l.point, 0);
+    const totalRow = totalAgg[0];
+    const monthRow = monthAgg[0];
+    const totalEarned = Number(totalRow?.earned ?? 0);
+    const totalSpent = Number(totalRow?.spent ?? 0);
+    const totalCount = Number(totalRow?.cnt ?? 0);
+    const monthEarned = Number(monthRow?.earned ?? 0);
+    const monthSpent = Number(monthRow?.spent ?? 0);
 
-    // 全组织按日趋势（仅 active 流水，归档不进入计算，累计终点 = 总余额）
-    const dayMap = new Map<string, number>();
-    for (const l of activeLogs) {
-      const day = new Date(l.createdAt).toLocaleDateString("sv-SE");
-      dayMap.set(day, (dayMap.get(day) ?? 0) + l.point);
-    }
+    // 全组织按日趋势（SQL 已按天聚合，累计终点 = 总余额）
     let running = 0;
-    const trend = [...dayMap.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, delta]) => {
-        running += delta;
-        return { date, delta, cumulative: running };
-      });
+    const trend = trendRows.map((row) => {
+      const delta = Number(row.delta);
+      running += delta;
+      return { date: row.day, delta, cumulative: running };
+    });
 
     // 模板分布（范围内 active 流水）
     const tplMap = new Map<string, { name: string; earned: number; spent: number; count: number }>();
@@ -171,7 +187,7 @@ export async function GET(
         monthEarned,
         monthSpent,
         // 与发放/扣除同口径：仅统计 active 流水，归档不计入
-        logCount: activeLogs.length,
+        logCount: totalCount,
       },
       range: {
         hasFilter: inRange,
@@ -187,8 +203,11 @@ export async function GET(
       templateRank,
       slotRank,
     };
-    statsCacheSet(cacheKey, payload);
-    return ok(payload);
+      statsCacheSet(cacheKey, payload);
+      return ok(payload);
+    } finally {
+      activeStatsQueries--;
+    }
   } catch (e) {
     return handleError(e, "org/public/[orgId]");
   }

@@ -69,7 +69,7 @@ export async function GET(req: Request) {
 const createSchema = z.object({
   orgId: z.string().min(1),
   name: z.string().min(1, "请输入姓名"),
-  description: z.string().nullish(),
+  description: z.string().max(500).nullish(),
   userId: z.string().nullable().optional(), // 绑定系统用户（可为空，仅组织内成员）
   active: z.boolean().default(true),
   /** 成员级权限（白名单见 lib/permissions.ts；仅绑定账号的成员生效） */

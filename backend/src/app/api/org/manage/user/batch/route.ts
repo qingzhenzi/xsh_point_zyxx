@@ -16,7 +16,7 @@ const batchSchema = z.object({
   /** 成员姓名数组（前端按空白拆分后的结果） */
   names: z.array(z.string()).min(1, "请输入至少一个成员姓名").max(MAX_NAMES, `单次最多添加 ${MAX_NAMES} 名成员`),
   /** 统一描述（可选，应用到全部新成员） */
-  description: z.string().nullish(),
+  description: z.string().max(500).nullish(),
   active: z.boolean().default(true),
 });
 

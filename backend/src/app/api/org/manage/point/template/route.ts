@@ -44,7 +44,7 @@ const createSchema = z.object({
   point: z.number(),
   minPoint: z.number().nullable().optional(),
   maxPoint: z.number().nullable().optional(),
-  description: z.string().nullish(),
+  description: z.string().max(500).nullish(),
   workTemplateId: z.string().nullable().optional(),
   active: z.boolean().default(true),
 });

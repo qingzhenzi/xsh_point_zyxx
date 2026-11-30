@@ -80,7 +80,7 @@ export async function GET(req: Request) {
 
 const createSchema = z.object({
   name: z.string().min(1, "请输入组织名称"),
-  description: z.string().nullish(),
+  description: z.string().max(500).nullish(),
 });
 
 /** 创建组织（当前用户成为 owner）：admin/superadmin 角色天然可建；普通用户需授予 org.create 系统权限 */
@@ -120,7 +120,7 @@ export async function POST(req: Request) {
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
-  description: z.string().nullable().optional(),
+  description: z.string().max(500).nullable().optional(),
   active: z.boolean().optional(),
   /** 归档原因（active=false 时必填，≤100 字；还原时服务端自动清除） */
   archiveReason: z.string().trim().min(1, "归档原因不能为空").max(100, "归档原因不能超过 100 字").optional(),

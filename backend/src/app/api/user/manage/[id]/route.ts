@@ -11,7 +11,7 @@ const updateSchema = z.object({
   name: z.string().min(1).optional(),
   email: z.string().trim().toLowerCase().email("邮箱格式不正确").optional(),
   phone: z.string().nullable().optional(),
-  description: z.string().nullable().optional(),
+  description: z.string().max(500).nullable().optional(),
   password: z.string().min(8, "密码至少 8 位").optional(),
   prems: z.enum([ROLES.superadmin, ROLES.admin, ROLES.user]).optional(),
   /// 系统级 RBAC 权限（仅 superadmin 可编辑，防提权）

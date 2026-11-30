@@ -15,7 +15,7 @@ const schema = z.object({
   orgMemberId: z.string().min(1),
   action: z.literal("add"), // 仅发放/扣除；流水归档走 PATCH /point/log/[id]
   point: z.number(), // 可正可负，支持小数；0 合法（仅记录操作，不改变余额）
-  note: z.string().optional(),
+  note: z.string().max(500).optional(),
   pointTemplateId: z.string().optional(), // 关联积分模板（可选）
   timeSlotId: z.string().optional(), // 关联时段（可选）
   /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 入账时间） */

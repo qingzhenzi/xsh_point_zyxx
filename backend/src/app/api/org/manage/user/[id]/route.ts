@@ -8,7 +8,7 @@ import { MEMBER_PERM_KEYS, sanitizePerms } from "@/lib/permissions";
 
 const updateSchema = z.object({
   name: z.string().min(1).optional(),
-  description: z.string().nullable().optional(),
+  description: z.string().max(500).nullable().optional(),
   userId: z.string().nullable().optional(),
   active: z.boolean().optional(),
   /** 性别（male/female；null = 未设置） */

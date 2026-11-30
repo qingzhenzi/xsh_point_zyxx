@@ -51,7 +51,7 @@ const patchSchema = z.object({
   /** 恢复/修正时可选的新时段 id（不传 = 保留原时段） */
   timeSlotId: z.string().optional(),
   /** 恢复/修正时可选的新备注（不传 = 保留原备注，仅追加恢复/修正原因） */
-  note: z.string().optional(),
+  note: z.string().max(500).optional(),
   /** 恢复/修正时可选的新发生日期（ISO 字符串，如 2026-11-04；不传 = 保留原日期） */
   logDate: z.string().optional(),
 });

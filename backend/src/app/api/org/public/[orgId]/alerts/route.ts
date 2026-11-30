@@ -26,6 +26,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     const list = await prisma.alert.findMany({
       where: { orgId, active: true },
       orderBy: { createdAt: "desc" },
+      take: 50, // 公示页只展示最近 50 条，避免公告无限增长导致单请求响应过大
       select: {
         id: true,
         orgId: true,

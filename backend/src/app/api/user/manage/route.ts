@@ -54,7 +54,7 @@ const createSchema = z.object({
   email: z.string().email("邮箱格式不正确"),
   password: z.string().min(8, "密码至少 8 位"),
   phone: z.string().optional(),
-  description: z.string().nullish(),
+  description: z.string().max(500).nullish(),
   prems: z.enum([ROLES.superadmin, ROLES.admin, ROLES.user]).default(ROLES.user),
   active: z.boolean().default(true),
 });

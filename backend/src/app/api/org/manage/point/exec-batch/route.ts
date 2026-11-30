@@ -19,7 +19,7 @@ const schema = z.object({
   orgMemberIds: z.array(z.string().min(1)).min(1, "请至少选择一名成员").max(MAX_MEMBERS, `单次最多操作 ${MAX_MEMBERS} 名成员`),
   action: z.literal("add"), // 仅发放/扣除；流水归档走 PATCH /point/log/[id]
   point: z.number(), // 可正可负，支持小数；0 合法（仅记录操作，不改变余额）；全员同一分值
-  note: z.string().optional(),
+  note: z.string().max(500).optional(),
   pointTemplateId: z.string().optional(), // 关联积分模板（可选，全员同一模板）
   timeSlotId: z.string().optional(), // 关联时段（可选，全员同一时段）
   /** 业务发生日期（ISO 字符串，如 2026-11-04；空 = 入账时间） */
