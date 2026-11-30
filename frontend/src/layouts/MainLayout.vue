@@ -15,6 +15,7 @@ import {
 } from "@element-plus/icons-vue";
 import { useAuthStore, ROLE_TEXT, type Role } from "@/stores/auth";
 import { authApi } from "@/api";
+import SiteFooter from "@/components/SiteFooter.vue";
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -120,6 +121,7 @@ async function onUserCommand(command: string) {
       <!-- 内容区 -->
       <el-main class="main">
         <router-view />
+        <SiteFooter />
       </el-main>
     </el-container>
   </el-container>

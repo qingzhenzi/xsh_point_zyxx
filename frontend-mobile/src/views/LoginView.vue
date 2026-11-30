@@ -5,6 +5,7 @@ import { showToast } from "vant";
 import AltchaWidget from "@/components/AltchaWidget.vue";
 import { authApi, alertApi, systemApi, ApiError, type Alert, type PublicOrgItem } from "@/api";
 import { useAuthStore } from "@/stores/auth";
+import SiteFooter from "@/components/SiteFooter.vue";
 
 const router = useRouter();
 const route = useRoute();
@@ -172,6 +173,7 @@ async function submit() {
         <van-button block round @click="detail = null">关闭</van-button>
       </div>
     </van-popup>
+    <SiteFooter class="login-license" />
   </div>
 </template>
 
@@ -325,4 +327,8 @@ async function submit() {
 .detail-sec { margin: 14px 16px 0; font-size: 13px; font-weight: 600; color: #646566; }
 .detail-atts { padding: 10px 16px 0; }
 .popup-foot { display: flex; gap: 12px; padding: 14px 16px calc(12px + max(var(--app-kb), var(--safe-bottom))); }
+
+.login-license {
+  padding-bottom: 24px;
+}
 </style>

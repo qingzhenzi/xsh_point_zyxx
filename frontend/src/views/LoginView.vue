@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import { Message, Lock } from "@element-plus/icons-vue";
 import AltchaWidget from "@/components/AltchaWidget.vue";
+import SiteFooter from "@/components/SiteFooter.vue";
 import { authApi, alertApi, systemApi, ApiError, type Alert, type PublicOrgItem } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
@@ -123,6 +124,7 @@ async function submit() {
         <div class="links">
           <router-link to="/reset">忘记密码？</router-link>
         </div>
+        <SiteFooter class="login-license" />
       </el-card>
 
       <!-- 首页公开组织（系统设置→站点/存储→首页公开组织） -->
@@ -349,5 +351,9 @@ async function submit() {
   .brand-panel {
     display: none;
   }
+}
+
+.login-license {
+  padding: 14px 0 0;
 }
 </style>

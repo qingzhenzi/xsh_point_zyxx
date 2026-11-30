@@ -7,6 +7,7 @@ import { ROLE_TEXT, useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { clearDataCache } from "@app/utils/dataCache";
 import { clearMessages } from "@app/agent/history";
+import SiteFooter from "@/components/SiteFooter.vue";
 
 // keep-alive include 依赖组件名（不写则缓存不生效，页面每次切换都重建）
 defineOptions({ name: "ProfileView" });
@@ -223,6 +224,7 @@ async function logout() {
         <van-button block round type="primary" :loading="creating" @click="submitCreate">创建</van-button>
       </div>
     </van-popup>
+    <SiteFooter class="profile-license" />
   </div>
 </template>
 
@@ -323,4 +325,8 @@ async function logout() {
 }
 .quiet-clear { color: #969799; }
 .quiet-ok { color: #1989fa; font-weight: 500; }
+
+.profile-license {
+  padding-bottom: 8px;
+}
 </style>
