@@ -107,9 +107,11 @@ Admin API 配置示例（`$KEY` 为 Admin API key，`9180` 为 Admin 端口；AP
 curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/backend -d '{"type":"roundrobin","nodes":{"backend:3000":1}}'
 curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/upstreams/mobile -d '{"type":"roundrobin","nodes":{"frontend-mobile:80":1}}'
 
-curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/api -d '{"uri":"/api/*","upstream_id":"backend"}'
+curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/api -d '{"uri":"/api/*","upstream_id":"backend","plugins":{"client-control":{"max_body_size":8388608}}}'
 curl -H "X-API-KEY: $KEY" -X PUT http://127.0.0.1:9180/apisix/admin/routes/web -d '{"uri":"/*","upstream_id":"mobile"}'
 ```
+
+> 网关层 `client-control` 把请求体限制在 8MB；如果调大附件上限（系统设置 `upload_max_size_mb`），这里和 nginx 的 `client_max_body_size` 要同步放宽。
 
 后续若要加桌面端（可选）：`.env` 设 `MOBILE_BASE=/m/` 重建移动端镜像，`/m/*` 路由（剥前缀 → frontend-mobile）+ `/*` 改指 frontend，两行 Admin API 即可，详见下方扩展说明。
 
