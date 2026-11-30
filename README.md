@@ -4,7 +4,7 @@ A self-hosted **organization member points & scheduling system**: users, organiz
 
 > **Demo data only.** Every name, organization, email address and activity in this repository is fictional (`张三/李四/王五…`, `example.com`). Never commit real member data, production dumps or production credentials. See [SECURITY.md](SECURITY.md).
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 ![CI](https://github.com/qingzhenzi/xsh_point_zyxx/actions/workflows/ci.yml/badge.svg)
 
 ## 功能
@@ -108,6 +108,8 @@ docker compose up -d --build   # 前端 :80 / 移动端 :8082 / 后端 :3000 / P
 - 安全策略：[SECURITY.md](SECURITY.md)
 - 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 
-## 许可证
+## 许可证与版权
 
-[MIT](LICENSE)。可自由使用、修改、分发，包括商业用途；请保留版权声明。
+本项目以 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）发布，Copyright © 2026 qingzhenzi。
+
+你可以自由使用、修改和分发，但需遵守 AGPL-3.0：**分发修改版，或把它作为网络服务提供给他人使用时，必须以同一许可证开放对应源代码**。桌面端与移动端界面底部均展示版权与许可证入口，可跳转到本仓库获取源码。

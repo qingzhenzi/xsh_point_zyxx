@@ -61,4 +61,4 @@ cd backend && npx prisma validate && npx tsc --noEmit
 
 ## 许可证
 
-提交即表示你同意以 [MIT](LICENSE) 许可证授权你的贡献。
+项目以 [AGPL-3.0](LICENSE) 发布。提交即表示你同意以 AGPL-3.0 授权你的贡献（你保留自己贡献的版权）。
