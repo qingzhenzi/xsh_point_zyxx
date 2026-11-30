@@ -1219,7 +1219,29 @@ export const orgApi = {
       url: `/org/manage/point/log/${id}`,
       data: active ? { active, restoreReason: reason, ...overrides } : { active, archiveReason: reason },
     }),
-  /** 批量归档/恢复流水（逐条独立；幂等跳过计成功；恢复原因作为各得分的最新备注） */
+  /**
+   * 批量归档/恢复/修正（一次请求，逐条可带覆盖字段）。
+   * 修正遇到并发归档的流水会自动按「恢复 + 更正」处理，结果里 autoRestored 计数。
+   */
+  batchAdjustPointLogs: (data: {
+    action: "archive" | "restore" | "correct";
+    reason?: string;
+    items: Array<{
+      id: string;
+      point?: number;
+      pointTemplateId?: string;
+      timeSlotId?: string;
+      note?: string;
+      logDate?: string;
+    }>;
+  }) =>
+    request<{
+      results: { id: string; ok: boolean; skipped?: boolean; eventType?: string; error?: string }[];
+      okCount: number;
+      failCount: number;
+      autoRestored?: number;
+    }>({ method: "POST", url: "/org/manage/point/log/batch", data }),
+  /** 批量归档/恢复流水（旧协议；逐条独立、统一原因） */
   batchArchivePointLog: (ids: string[], active: boolean, reason: string) =>
     request<{ results: { id: string; ok: boolean; skipped?: boolean; error?: string }[]; okCount: number; failCount: number }>({
       method: "POST",

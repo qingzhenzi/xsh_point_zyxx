@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /**
- * 批量恢复弹层（组织积分流水）
+ * 批量恢复 / 批量修正弹层（组织积分流水）
  *
- * 背景：批量恢复原先只填一个统一原因，不能像单条「恢复流水」那样更正分值/模板/时段/日期/备注。
- * 这里把单条恢复的完整能力平移到批量场景：
- * - 顶部统一填写恢复原因（必填，写入每条流水的备注与变动留痕）；
- * - 列表内每条流水可展开，逐条调整分值、积分模板、时段、发生日期、备注；
- * - 未调整的字段不提交，保持原值（避免历史流水关联的已归档模板被重新校验）；
- * - 提交时逐条调用单条 PATCH：事务、余额重算、restore 事件留痕与单条恢复完全一致；
- * - 部分失败时只保留失败项，便于原地重试，成功的不会重复执行。
+ * 单条「恢复流水」与「修正流水」都支持更正分值/模板/时段/日期/备注，批量场景此前只有统一原因。
+ * 这里把单条能力平移到批量：
+ * - mode=restore：恢复已归档流水，恢复原因必填；
+ * - mode=correct：原地修正已计入的流水，修正说明选填，未改动的行自动跳过；
+ * - 列表内每条可展开逐条调整，未改动字段不提交，保持原值（避免历史已归档模板被重新校验）；
+ * - 提交时逐条调用单条 PATCH：事务、余额重算、restore/correct 留痕与单条完全一致；
+ * - 部分失败只保留失败项，便于原地重试，成功的不会重复执行。
  */
 import { computed, ref, watch } from "vue";
 import { showToast } from "vant";
@@ -18,7 +18,9 @@ import { fmtDate } from "@app/utils/datetime";
 
 const props = defineProps<{
   show: boolean;
-  /** 待恢复的已归档流水 */
+  /** restore = 归档→恢复；correct = 已计入流水的原地修正 */
+  mode: "restore" | "correct";
+  /** 待操作的流水（restore 传已归档，correct 传已计入） */
   logs: PointLog[];
   /** 可选积分模板（当前组织、未归档） */
   templates: PointTemplate[];
@@ -28,13 +30,31 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "update:show", v: boolean): void;
-  /** 已有流水恢复成功（含部分失败后关闭）；父级据此清空勾选并刷新列表 */
+  /** 已有流水操作成功（含部分失败后关闭）；父级据此清空勾选并刷新列表 */
   (e: "done"): void;
 }>();
 
-const QUICK_REASONS = ["录入错误", "重复记录", "录入有误已更正", "测试数据"];
+const isRestore = computed(() => props.mode === "restore");
+const title = computed(() => (isRestore.value ? "批量恢复" : "批量修正"));
+const subtitle = computed(() =>
+  isRestore.value
+    ? `已选 ${rows.value.length} 条 · 可逐条核对并更正分值 / 模板 / 时段 / 日期 / 备注`
+    : `已选 ${rows.value.length} 条 · 逐条更正分值 / 模板 / 时段 / 日期 / 备注（未改动的行自动跳过）`
+);
+const reasonLabel = computed(() =>
+  isRestore.value ? "恢复原因（必填，写入每条流水的备注与变动留痕）" : "修正说明（选填，写入变更留痕）"
+);
+const reasonPlaceholder = computed(() =>
+  isRestore.value ? "说明恢复理由，如「原扣分误操作已更正」" : "说明修正理由，如「分值录入有误」"
+);
+const quickReasons = computed(() =>
+  isRestore.value
+    ? ["录入错误", "重复记录", "录入有误已更正", "测试数据"]
+    : ["分值录入有误", "时段选错", "日期填错", "模板选错"]
+);
+const actionText = computed(() => (isRestore.value ? "恢复" : "修正"));
 
-/** 一条待恢复流水的可编辑副本 */
+/** 一条待操作流水的可编辑副本 */
 interface Row {
   log: PointLog;
   point: number;
@@ -52,8 +72,10 @@ interface Row {
 const reason = ref("");
 const rows = ref<Row[]>([]);
 const submitting = ref(false);
-const progress = ref(0);
-/** 本次是否已有成功恢复（部分失败后关闭也要通知父级刷新） */
+/** 分批提交进度（后端单次上限 200 条） */
+const submitted = ref(0);
+const submitTotal = ref(0);
+/** 本次是否已有成功操作（部分失败后关闭也要通知父级刷新） */
 let changed = false;
 
 const calShow = ref(false);
@@ -73,7 +95,8 @@ function reset() {
     error: "",
   }));
   reason.value = "";
-  progress.value = 0;
+  submitted.value = 0;
+  submitTotal.value = 0;
   changed = false;
   calShow.value = false;
 }
@@ -96,7 +119,7 @@ function round2(n: number) {
   return Math.round(n * 100) / 100;
 }
 
-/** 本批恢复后的净值变动（正负相加，便于确认没有选错） */
+/** 本批操作后的净值变动（正负相加，便于确认没有选错） */
 const totalPoint = computed(() =>
   round2(rows.value.reduce((s, r) => s + (Number.isFinite(r.point) ? r.point : 0), 0))
 );
@@ -172,11 +195,16 @@ function requestClose() {
 async function submit() {
   if (submitting.value) return;
   const r = reason.value.trim();
-  if (!r) return showToast("请填写恢复原因");
-  if (!rows.value.length) return showToast("没有可恢复的流水");
+  if (isRestore.value && !r) return showToast("请填写恢复原因");
+  if (!rows.value.length) return showToast(isRestore.value ? "没有可恢复的流水" : "没有可修正的流水");
 
-  // 先整批校验，避免恢复一半才发现格式错误
-  for (const row of rows.value) {
+  // 修正：跳过没有任何改动的行，避免“提交成功但什么都没变”
+  const targets = isRestore.value ? rows.value : rows.value.filter((row) => isAdjusted(row));
+  const skipped = rows.value.length - targets.length;
+  if (!targets.length) return showToast("没有需要修正的内容");
+
+  // 先整批校验，避免提交后才发现格式错误
+  for (const row of targets) {
     row.error = validate(row);
     if (row.error) {
       row.expanded = true;
@@ -185,35 +213,60 @@ async function submit() {
   }
 
   submitting.value = true;
-  progress.value = 0;
-  const total = rows.value.length;
-  const failedIdx: number[] = [];
-  for (let i = 0; i < total; i++) {
-    const row = rows.value[i];
-    try {
-      await orgApi.archivePointLog(row.log.id, true, r, overrides(row));
-      changed = true;
-    } catch (e) {
-      row.error = e instanceof Error ? e.message : "恢复失败";
-      failedIdx.push(i);
+  submitted.value = 0;
+  submitTotal.value = targets.length;
+  navigator.vibrate?.(8);
+  try {
+    // 后端单次上限 200 条：超大批量自动分批，避免整批失败
+    const CHUNK = 200;
+    const allResults: Array<{ id: string; ok: boolean; error?: string }> = [];
+    let autoRestored = 0;
+    for (let i = 0; i < targets.length; i += CHUNK) {
+      const chunk = targets.slice(i, i + CHUNK);
+      try {
+        // 逐条独立事务；修正遇到并发归档会自动按恢复+更正处理
+        const res = await orgApi.batchAdjustPointLogs({
+          action: isRestore.value ? "restore" : "correct",
+          ...(r ? { reason: r } : {}),
+          items: chunk.map((row) => ({ id: row.log.id, ...overrides(row) })),
+        });
+        allResults.push(...res.results);
+        autoRestored += res.autoRestored ?? 0;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : `${actionText.value}失败`;
+        for (const row of chunk) allResults.push({ id: row.log.id, ok: false, error: msg });
+      }
+      submitted.value += chunk.length;
     }
-    progress.value = i + 1;
-  }
-  submitting.value = false;
-  navigator.vibrate?.(15);
 
-  if (!failedIdx.length) {
-    changed = false;
-    emit("update:show", false);
-    emit("done");
-    showToast({ type: "success", message: `已恢复 ${total} 条` });
-    return;
-  }
+    const resultById = new Map(allResults.map((x) => [x.id, x]));
+    const failed = targets.filter((row) => !resultById.get(row.log.id)?.ok);
+    for (const row of failed) {
+      row.error = resultById.get(row.log.id)?.error || `${actionText.value}失败`;
+    }
+    changed = failed.length < targets.length;
+    navigator.vibrate?.(15);
 
-  const okCount = total - failedIdx.length;
-  rows.value = failedIdx.map((i) => rows.value[i]);
-  progress.value = 0;
-  showToast({ type: "warning", message: `成功 ${okCount} 条 · 失败 ${failedIdx.length} 条，失败项已保留可重试` });
+    if (!failed.length) {
+      changed = false;
+      emit("update:show", false);
+      emit("done");
+      const skipText = skipped ? `（${skipped} 条无改动已跳过）` : "";
+      const restoreText = autoRestored ? `（${autoRestored} 条已归档流水自动恢复并修正）` : "";
+      showToast({ type: "success", message: `已${actionText.value} ${targets.length} 条${skipText}${restoreText}` });
+      return;
+    }
+
+    rows.value = failed;
+    showToast({
+      type: "warning",
+      message: `成功 ${targets.length - failed.length} 条 · 失败 ${failed.length} 条，失败项已保留可重试`,
+    });
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : `${actionText.value}失败`);
+  } finally {
+    submitting.value = false;
+  }
 }
 </script>
 
@@ -227,11 +280,11 @@ async function submit() {
     :close-on-click-overlay="!submitting"
     @update:show="(v: boolean) => !v && requestClose()"
   >
-    <div class="popup-title">批量恢复</div>
-    <div class="bs-sub">已选 {{ rows.length }} 条 · 可逐条核对并更正分值 / 模板 / 时段 / 日期 / 备注</div>
+    <div class="popup-title">{{ title }}</div>
+    <div class="bs-sub">{{ subtitle }}</div>
 
     <div class="bs-body" :class="{ lock: submitting }">
-      <div class="field-label">恢复原因（必填，写入每条流水的备注与变动留痕）</div>
+      <div class="field-label">{{ reasonLabel }}</div>
       <van-field
         v-model="reason"
         type="textarea"
@@ -239,10 +292,10 @@ async function submit() {
         autosize
         maxlength="100"
         show-word-limit
-        placeholder="说明恢复理由，如「原扣分误操作已更正」"
+        :placeholder="reasonPlaceholder"
       />
       <div class="quick-row">
-        <span v-for="q in QUICK_REASONS" :key="q" class="quick-chip" @click="reason = q">{{ q }}</span>
+        <span v-for="q in quickReasons" :key="q" class="quick-chip" @click="reason = q">{{ q }}</span>
       </div>
 
       <div class="bs-list">
@@ -325,14 +378,14 @@ async function submit() {
     </div>
 
     <div class="bs-sum">
-      将恢复 <b>{{ rows.length }}</b> 条 · 合计
+      将{{ actionText }} <b>{{ rows.length }}</b> 条 · 合计
       <b :class="{ minus: totalPoint < 0 }">{{ totalPoint > 0 ? "+" : "" }}{{ totalPoint }}</b> 分
     </div>
 
     <div class="bs-foot">
       <van-button block round plain :disabled="submitting" @click="requestClose">取消</van-button>
-      <van-button block round type="success" :loading="submitting" :disabled="!rows.length" @click="submit">
-        {{ submitting ? `恢复中 ${progress}/${rows.length}` : `确认恢复（${rows.length}）` }}
+      <van-button block round :type="isRestore ? 'success' : 'primary'" :loading="submitting" :disabled="!rows.length" @click="submit">
+        {{ submitting ? `提交中 ${submitted}/${submitTotal}` : `确认${actionText}（${rows.length}）` }}
       </van-button>
     </div>
   </van-popup>

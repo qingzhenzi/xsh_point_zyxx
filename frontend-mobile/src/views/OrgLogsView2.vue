@@ -9,7 +9,7 @@ import PointAttaches from "@app/components/PointAttaches.vue";
 import PointField from "@app/components/PointField.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
-import BatchRestoreSheet from "@app/components/BatchRestoreSheet.vue";
+import BatchAdjustSheet from "@app/components/BatchAdjustSheet.vue";
 import HighlightText from "@app/components/HighlightText.vue";
 import { dayKey, logDayKey } from "@app/utils/day";
 import { fmtDate } from "@app/utils/datetime";
@@ -379,21 +379,28 @@ function toggleBatchAll() {
 const batchDlg = ref<{ show: boolean; ids: string[] }>({ show: false, ids: [] });
 const batchDlgMessage = computed(() => `归档所选 ${batchDlg.value.ids.length} 条流水？归档后不计入余额。`);
 
-/** 批量恢复：打开逐条可定制的详解弹层（对齐单条恢复的分值/模板/时段/日期/备注） */
-const showBatchRestore = ref(false);
-const batchRestoreLogs = ref<PointLog[]>([]);
-function requestBatch(active: boolean) {
-  const logs = [...batchSelMap.value.values()].filter((l) => (active ? !l.active : l.active));
-  if (!logs.length) return showToast(active ? "所选没有可恢复的已归档流水" : "所选没有可归档的在用流水");
-  if (active) {
-    batchRestoreLogs.value = logs;
-    showBatchRestore.value = true;
-    return;
-  }
+/** 批量归档：统一原因 */
+function requestBatchArchive() {
+  const logs = [...batchSelMap.value.values()].filter((l) => l.active);
+  if (!logs.length) return showToast("所选没有可归档的在用流水");
   batchDlg.value = { show: true, ids: logs.map((l) => l.id) };
 }
-/** 批量恢复成功（含部分失败后关闭）：清空勾选并刷新列表 */
-function onBatchRestored() {
+
+/** 批量恢复/批量修正：逐条可定制的详解弹层（对齐单条恢复/修正的分值/模板/时段/日期/备注） */
+const showBatchAdjust = ref(false);
+const batchAdjustMode = ref<"restore" | "correct">("restore");
+const batchAdjustLogs = ref<PointLog[]>([]);
+function openBatchAdjust(mode: "restore" | "correct") {
+  const logs = [...batchSelMap.value.values()].filter((l) => (mode === "correct" ? l.active : !l.active));
+  if (!logs.length) {
+    return showToast(mode === "correct" ? "所选没有可修正的流水" : "所选没有可恢复的已归档流水");
+  }
+  batchAdjustLogs.value = logs;
+  batchAdjustMode.value = mode;
+  showBatchAdjust.value = true;
+}
+/** 批量恢复/修正成功（含部分失败后关闭）：清空勾选并刷新列表 */
+function onBatchAdjusted() {
   batchSel.value = [];
   batchSelMap.value = new Map();
   invalidatePointCaches(ctx.orgId);
@@ -634,8 +641,9 @@ onMounted(async () => {
         <van-icon :name="batchAll ? 'checked' : 'circle'" :class="{ on: batchAll }" />
         <span>全选（{{ batchSel.length }}）</span>
       </div>
-      <van-button size="small" round type="danger" :disabled="!batchActiveCount" @click="requestBatch(false)">归档（{{ batchActiveCount }}）</van-button>
-      <van-button size="small" round type="success" :disabled="!batchArchivedCount" @click="requestBatch(true)">恢复（{{ batchArchivedCount }}）</van-button>
+      <van-button size="small" round type="primary" :disabled="!batchActiveCount" @click="openBatchAdjust('correct')">修正（{{ batchActiveCount }}）</van-button>
+      <van-button size="small" round type="danger" :disabled="!batchActiveCount" @click="requestBatchArchive()">归档（{{ batchActiveCount }}）</van-button>
+      <van-button size="small" round type="success" :disabled="!batchArchivedCount" @click="openBatchAdjust('restore')">恢复（{{ batchArchivedCount }}）</van-button>
     </div>
 
     <!-- 批量归档（统一原因） -->
@@ -649,13 +657,14 @@ onMounted(async () => {
       @confirm="confirmBatch"
     />
 
-    <!-- 批量恢复（逐条可更正分值/模板/时段/日期/备注 + 统一恢复原因） -->
-    <BatchRestoreSheet
-      v-model:show="showBatchRestore"
-      :logs="batchRestoreLogs"
+    <!-- 批量恢复/修正（逐条可更正分值/模板/时段/日期/备注） -->
+    <BatchAdjustSheet
+      v-model:show="showBatchAdjust"
+      :mode="batchAdjustMode"
+      :logs="batchAdjustLogs"
       :templates="tpls"
       :slots="slots"
-      @done="onBatchRestored"
+      @done="onBatchAdjusted"
     />
 
     <!-- 成员选择 -->
