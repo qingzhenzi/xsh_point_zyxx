@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { canReadOrg } from "@/lib/org";
 import { buildOrgMemberWhere } from "@/lib/org-user";
+import { rankByQuery } from "@/lib/fuzzy";
 import { toCsv } from "@/lib/csv";
 import { fail, handleError } from "@/lib/response";
 import { NextResponse } from "next/server";
@@ -17,12 +18,15 @@ export async function GET(req: Request) {
     if (!orgId) return fail("缺少组织 id", 400);
     if (!(await canReadOrg(auth.user, orgId, ["org.member.export"]))) return fail("无权操作该组织", 403);
 
-    const { where } = buildOrgMemberWhere(searchParams);
-    const users = await prisma.orgMember.findMany({
+    const q = (searchParams.get("q") || "").trim();
+    const { where } = buildOrgMemberWhere(searchParams, [], { skipQuery: !!q });
+    let users = await prisma.orgMember.findMany({
       where,
       include: { point: true, user: { select: { email: true } } },
       orderBy: { createdAt: "desc" },
     });
+    // 与列表一致：搜索词走拼音/模糊排序，导出的顺序与屏幕上看到的一致
+    if (q) users = rankByQuery(users, q, (u) => [u.name, u.description, u.user?.email]).map((r) => r.item);
 
     const rows = users.map((u) => [
       u.name,

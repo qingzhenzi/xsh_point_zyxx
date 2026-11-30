@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { canReadOrg, canWriteOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { buildOrgMemberWhere } from "@/lib/org-user";
+import { rankByQuery } from "@/lib/fuzzy";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { recordAudit, userOperator, briefDetail } from "@/lib/audit";
 import { runMemberCreatedTasks } from "@/lib/scheduler";
@@ -23,19 +24,30 @@ export async function GET(req: Request) {
 
     const { page, pageSize, skip, take } = getPagination(searchParams);
 
-    // 粘贴整句/名单搜索：把「查询文本中包含的成员姓名」也作为命中条件（反向匹配）。
-    // 仅姓名长度 ≥2 才参与，避免单字误命中过多；上限 200 防止超长文本拼出巨大 IN。
+    // 有搜索词：取「非关键词筛选」后的候选，在内存里做拼音/模糊排序再分页。
+    // 支持 zkn → 许四（首字母）、zhongkang → 许四（全拼）、钟南 → 许四（子序列），
+    // 并按命中词数与相关度排序，避免关键词搜索被创建时间排序淹没。
     const q = (searchParams.get("q") || "").trim();
-    let mentionedIds: string[] = [];
     if (q) {
-      const all = await prisma.orgMember.findMany({ where: { orgId }, select: { id: true, name: true } });
-      mentionedIds = all
-        .filter((m) => m.name.trim().length >= 2 && q.includes(m.name.trim()))
-        .map((m) => m.id)
-        .slice(0, 200);
+      const { where } = buildOrgMemberWhere(searchParams, [], { skipQuery: true });
+      const candidates = await prisma.orgMember.findMany({
+        where,
+        select: { id: true, name: true, description: true, user: { select: { email: true } } },
+      });
+      const ranked = rankByQuery(candidates, q, (m) => [m.name, m.description, m.user?.email]);
+      const pageIds = ranked.slice(skip, skip + take).map((r) => r.item.id);
+      const rows = pageIds.length
+        ? await prisma.orgMember.findMany({
+            where: { id: { in: pageIds } },
+            include: { point: true, user: { select: { id: true, email: true } } },
+          })
+        : [];
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const list = pageIds.map((id) => byId.get(id)).filter((r): r is NonNullable<typeof r> => !!r);
+      return ok({ total: ranked.length, page, pageSize, list });
     }
 
-    const { where, orderBy } = buildOrgMemberWhere(searchParams, mentionedIds);
+    const { where, orderBy } = buildOrgMemberWhere(searchParams);
 
     const [total, list] = await Promise.all([
       prisma.orgMember.count({ where }),

@@ -11,6 +11,7 @@ import { useSafeBack, usePopupBack } from "@app/composables/navigation";
 import { withRefresh } from "@app/composables/latest";
 import { pointRequestApi, orgApi, type PointRequest, type PointTemplate } from "@/api";
 import { createResume, hydrateList, saveList, trackSync } from "@app/utils/dataCache";
+import HighlightText from "@app/components/HighlightText.vue";
 
 const onBack = useSafeBack("/profile");
 const ctx = useOrgCtx();
@@ -310,7 +311,7 @@ function previewFiles(row: PointRequest) {
       <div class="member-list">
         <div v-for="row in memberHits" :key="row.m.id" class="member-item" :class="{ on: form.targetId === row.m.id, dim: !row.hit }" @click="pickMember(row.m)">
           <van-icon name="manager" size="18" />
-          <span>{{ row.m.name }}</span>
+          <span><HighlightText :text="row.m.name" :query="memberQ" /></span>
           <van-icon v-if="form.targetId === row.m.id" name="success" color="#1989fa" />
         </div>
         <div v-if="!members.length" class="tpl-empty">暂无可选成员</div>

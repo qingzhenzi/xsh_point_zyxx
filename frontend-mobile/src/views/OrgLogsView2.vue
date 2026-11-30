@@ -9,6 +9,8 @@ import PointAttaches from "@app/components/PointAttaches.vue";
 import PointField from "@app/components/PointField.vue";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import BatchRestoreSheet from "@app/components/BatchRestoreSheet.vue";
+import HighlightText from "@app/components/HighlightText.vue";
 import { dayKey, logDayKey } from "@app/utils/day";
 import { fmtDate } from "@app/utils/datetime";
 import { createResume, hydrateList, invalidatePointCaches, saveList, trackSync } from "@app/utils/dataCache";
@@ -96,21 +98,21 @@ const tpls = ref<PointTemplate[]>([]);
    若每次渲染产生新数组（内联字面量/.map()）会与菜单渲染互相触发 → 无限递归（生产无保护→卡死）。
    静态项用常量，动态项用 computed 缓存。 */
 const directionOptions = [
-  { text: "全部变动", value: "" },
-  { text: "仅加分", value: "plus" },
-  { text: "仅扣分", value: "minus" },
+  { text: "变动", value: "" },
+  { text: "加分", value: "plus" },
+  { text: "扣分", value: "minus" },
 ];
 const typeOptions = [
-  { text: "全部状态", value: "" },
-  { text: "计入中", value: "active" },
-  { text: "已归档", value: "archive" },
+  { text: "状态", value: "" },
+  { text: "流水", value: "active" },
+  { text: "归档", value: "archive" },
 ];
 const slotOptions = computed(() => [
-  { text: "全部时段", value: "" },
+  { text: "时段", value: "" },
   ...slots.value.map((s) => ({ text: s.name, value: s.id })),
 ]);
 const tplOptions = computed(() => [
-  { text: "全部模板", value: "" },
+  { text: "模板", value: "" },
   ...tpls.value.map((t) => ({ text: t.name, value: t.id })),
 ]);
 
@@ -124,11 +126,18 @@ async function loadOpts() {
 }
 
 let mTimer: ReturnType<typeof setTimeout> | undefined;
+/** 搜索请求代数：快速输入时丢弃旧响应，避免旧结果覆盖新结果 */
+let mSeq = 0;
+const memberSearching = ref(false);
 function onMemberSearch() {
   clearTimeout(mTimer);
+  const seq = ++mSeq;
   mTimer = setTimeout(async () => {
+    memberSearching.value = true;
     const d = await orgApi.listUsers(ctx.orgId!, { page: 1, pageSize: 20, q: memberKw.value || undefined }).catch(() => null);
+    if (seq !== mSeq) return; // 已有更新的搜索
     memberOpts.value = d?.list ?? [];
+    memberSearching.value = false;
   }, 300);
 }
 function pickMember(m: OrgMember | null) {
@@ -333,7 +342,7 @@ async function recalcBalance() {
   }
 }
 
-/* ---------- 批量归档/恢复（点行勾选；按所选状态分别归档/恢复；原因必填） ---------- */
+/* ---------- 批量归档/恢复（点行勾选；恢复=完整详解弹层，归档=统一原因） ---------- */
 const batchMode = ref(false);
 const batchSel = ref<string[]>([]);
 const batchSelMap = ref(new Map<string, PointLog>());
@@ -367,24 +376,36 @@ function toggleBatchAll() {
   }
   navigator.vibrate?.(8);
 }
-const batchDlg = ref<{ show: boolean; active: boolean; ids: string[] }>({ show: false, active: false, ids: [] });
-const batchDlgMessage = computed(() =>
-  batchDlg.value.active
-    ? `恢复所选 ${batchDlg.value.ids.length} 条流水？恢复原因将作为各得分的最新备注。`
-    : `归档所选 ${batchDlg.value.ids.length} 条流水？归档后不计入余额。`
-);
+const batchDlg = ref<{ show: boolean; ids: string[] }>({ show: false, ids: [] });
+const batchDlgMessage = computed(() => `归档所选 ${batchDlg.value.ids.length} 条流水？归档后不计入余额。`);
+
+/** 批量恢复：打开逐条可定制的详解弹层（对齐单条恢复的分值/模板/时段/日期/备注） */
+const showBatchRestore = ref(false);
+const batchRestoreLogs = ref<PointLog[]>([]);
 function requestBatch(active: boolean) {
-  const ids = [...batchSelMap.value.values()].filter((l) => (active ? !l.active : l.active)).map((l) => l.id);
-  if (!ids.length) return showToast(active ? "所选没有可恢复的已归档流水" : "所选没有可归档的在用流水");
-  batchDlg.value = { show: true, active, ids };
+  const logs = [...batchSelMap.value.values()].filter((l) => (active ? !l.active : l.active));
+  if (!logs.length) return showToast(active ? "所选没有可恢复的已归档流水" : "所选没有可归档的在用流水");
+  if (active) {
+    batchRestoreLogs.value = logs;
+    showBatchRestore.value = true;
+    return;
+  }
+  batchDlg.value = { show: true, ids: logs.map((l) => l.id) };
+}
+/** 批量恢复成功（含部分失败后关闭）：清空勾选并刷新列表 */
+function onBatchRestored() {
+  batchSel.value = [];
+  batchSelMap.value = new Map();
+  invalidatePointCaches(ctx.orgId);
+  reload();
 }
 async function confirmBatch(reason: string) {
-  const { active, ids } = batchDlg.value;
+  const { ids } = batchDlg.value;
   try {
-    const r = await orgApi.batchArchivePointLog(ids, active, reason);
+    const r = await orgApi.batchArchivePointLog(ids, false, reason);
     navigator.vibrate?.(15);
     if (r.failCount) showToast({ type: "warning", message: `成功 ${r.okCount} · 失败 ${r.failCount}` });
-    else showToast({ type: "success", message: `已${active ? "恢复" : "归档"} ${r.okCount} 条` });
+    else showToast({ type: "success", message: `已归档 ${r.okCount} 条` });
     batchDlg.value.show = false;
     batchSel.value = [];
     batchSelMap.value = new Map();
@@ -617,15 +638,24 @@ onMounted(async () => {
       <van-button size="small" round type="success" :disabled="!batchArchivedCount" @click="requestBatch(true)">恢复（{{ batchArchivedCount }}）</van-button>
     </div>
 
-    <!-- 批量归档/恢复原因 -->
+    <!-- 批量归档（统一原因） -->
     <ArchiveReasonDialog
       :show="batchDlg.show"
-      :title="batchDlg.active ? '批量恢复' : '批量归档'"
+      title="批量归档"
       :message="batchDlgMessage"
-      :placeholder="batchDlg.active ? '填写恢复原因（作为各得分的最新备注）' : '填写归档原因'"
-      :confirm-text="batchDlg.active ? '确认恢复' : '确认归档'"
+      placeholder="填写归档原因"
+      confirm-text="确认归档"
       @update:show="(v: boolean) => (batchDlg.show = v)"
       @confirm="confirmBatch"
+    />
+
+    <!-- 批量恢复（逐条可更正分值/模板/时段/日期/备注 + 统一恢复原因） -->
+    <BatchRestoreSheet
+      v-model:show="showBatchRestore"
+      :logs="batchRestoreLogs"
+      :templates="tpls"
+      :slots="slots"
+      @done="onBatchRestored"
     />
 
     <!-- 成员选择 -->
@@ -635,9 +665,11 @@ onMounted(async () => {
       <div class="pick-list">
         <div class="pick-item" @click="pickMember(null)"><span class="dim">全部成员</span></div>
         <div v-for="m in memberOpts" :key="m.id" class="pick-item" :class="{ on: m.id === qMemberId }" @click="pickMember(m)">
-          <span>{{ m.name }}</span>
+          <span><HighlightText :text="m.name" :query="memberKw" /></span>
           <van-icon v-if="m.id === qMemberId" name="success" color="#1989fa" />
         </div>
+        <div v-if="memberSearching" class="pick-empty">搜索中…</div>
+        <div v-else-if="memberKw && !memberOpts.length" class="pick-empty">没有找到「{{ memberKw }}」</div>
       </div>
     </van-popup>
 
@@ -863,6 +895,7 @@ onMounted(async () => {
 .pick-item:active { background: #f2f3f5; }
 .pick-item.on { color: #1989fa; }
 .pick-item .dim { color: #969799; }
+.pick-empty { padding: 18px 20px; font-size: 13px; color: #969799; text-align: center; }
 .dt-point { text-align: center; font-size: 28px; font-weight: 700; color: #07c160; padding: 4px 0 12px; }
 .dt-point.minus { color: #ee0a24; }
 

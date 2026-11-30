@@ -11,7 +11,11 @@
  */
 import { splitKeywords } from "./keywords";
 
-export function buildOrgMemberWhere(sp: URLSearchParams, mentionedIds: string[] = []) {
+export function buildOrgMemberWhere(
+  sp: URLSearchParams,
+  mentionedIds: string[] = [],
+  opts: { skipQuery?: boolean } = {}
+) {
   const orgId = sp.get("orgId") || "";
   const q = sp.get("q")?.trim();
   const active = sp.get("active");
@@ -25,7 +29,7 @@ export function buildOrgMemberWhere(sp: URLSearchParams, mentionedIds: string[] 
 
   const and: Record<string, unknown>[] = [];
 
-  if (q) {
+  if (q && !opts.skipQuery) {
     // 多关键字（空格/标点分隔）OR 模糊：任一关键字命中姓名/描述/绑定邮箱即命中；
     // mentionedIds = 查询文本中直接包含的成员姓名（整句/名单粘贴场景，反向匹配），一并作为 OR 条件
     const kws = splitKeywords(q);

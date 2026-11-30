@@ -4,6 +4,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import { attendanceApi, type AttendanceRecord, type AttendanceSlot, type AttendanceSetting } from "@/api";
 import { matchKeywords } from "@app/utils/search";
 import { showConfirmDialog, showToast } from "vant";
+import HighlightText from "@app/components/HighlightText.vue";
 import { dateLabel, type MemberLite } from "./shared";
 
 /** 代打卡面板：成员列表（点行单打 / 批量勾选）+ 批量提交弹窗 + 结果明细弹窗 */
@@ -294,7 +295,7 @@ defineExpose({ open, setBatchDate });
           <div class="pt-avatar">{{ m.name.slice(0, 1) }}</div>
           <div class="pt-info">
             <div class="pt-name-line">
-              <span class="pt-name">{{ m.name }}</span>
+              <span class="pt-name"><HighlightText :text="m.name" :query="proxyQ" /></span>
               <van-tag v-if="!m.userId" plain type="warning">未绑定账号</van-tag>
             </div>
             <div v-if="m.userId" class="pt-sub" :class="{ full: memberTodayText(m.id).full }">{{ memberTodayText(m.id).text }}</div>

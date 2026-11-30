@@ -6,6 +6,7 @@ import { orgApi, type PointTemplate, type TimeSlot } from "@/api";
 import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import PointField from "@app/components/PointField.vue";
+import HighlightText from "@app/components/HighlightText.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { useLatest, withRefresh } from "@app/composables/latest";
 import { loadAwardLast, saveAwardLast } from "@app/utils/awardCache";
@@ -255,8 +256,8 @@ async function submit() {
               <van-icon :name="pickedIds.includes(m.id) ? 'checked' : 'circle'" :color="pickedIds.includes(m.id) ? '#1989fa' : '#c8c9cc'" size="22" />
             </div>
             <div class="member-info">
-              <div class="member-name">{{ m.name }}</div>
-              <div v-if="m.description" class="member-desc">{{ m.description }}</div>
+              <div class="member-name"><HighlightText :text="m.name" :query="q" /></div>
+              <div v-if="m.description" class="member-desc"><HighlightText :text="m.description" :query="q" /></div>
             </div>
           </div>
           <van-empty v-if="memberFinished && !members.length" description="没有找到成员" />

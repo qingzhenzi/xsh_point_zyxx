@@ -6,6 +6,7 @@ import { matchKeywords } from "@app/utils/search";
 import { showToast } from "vant";
 import DayGroups from "@app/components/DayGroups.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import HighlightText from "@app/components/HighlightText.vue";
 import ReviewDialog from "./ReviewDialog.vue";
 import EventsDialog from "./EventsDialog.vue";
 import { dateLabel, hm, REVIEW_TAG, REVIEW_TEXT, REVIEW_TARGET_TAG, makeupAt, makeupText, noteClass, fmtLocal, weekRange } from "./shared";
@@ -367,13 +368,13 @@ defineExpose({ open, setRange, openReview });
           <div class="pt-avatar">{{ m.name.slice(0, 1) }}</div>
           <div class="pt-info">
             <div class="pt-name-line">
-              <span class="pt-name">{{ m.name }}</span>
+              <span class="pt-name"><HighlightText :text="m.name" :query="allMemberQ" /></span>
               <van-tag v-if="!m.userId" plain type="warning">未绑定账号</van-tag>
             </div>
           </div>
           <van-icon v-if="allMemberIds[0] === m.id" name="success" class="pt-check" />
         </div>
-        <van-empty v-if="!allMembersFiltered.length" description="无匹配成员" />
+        <van-empty v-if="!allMembersFiltered.length" :description="allMemberQ ? `没有找到「${allMemberQ}」` : '无匹配成员'" />
       </div>
     </div>
   </van-popup>

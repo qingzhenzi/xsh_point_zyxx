@@ -3,7 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { canReadOrg } from "@/lib/org";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
-import { splitKeywords } from "@/lib/keywords";
+import { rankByQuery } from "@/lib/fuzzy";
 
 /**
  * 日程场景轻量目标列表（成员/分组；仅需日程读权限）。
@@ -51,12 +51,20 @@ export async function GET(req: Request) {
       });
     }
 
-    const memberKws = splitKeywords(q);
-    const where = { orgId, active: true, ...(memberKws.length ? { OR: memberKws.map((kw) => ({ name: { contains: kw } })) } : {}) };
+    // 有搜索词：拼音/模糊 + 相关度排序（zkn → 许四、钟南 → 许四）
+    if (q) {
+      const candidates = await prisma.orgMember.findMany({
+        where: { orgId, active: true },
+        select: { id: true, name: true, description: true },
+      });
+      const ranked = rankByQuery(candidates, q, (m) => [m.name, m.description]);
+      return ok({ total: ranked.length, page, pageSize, list: ranked.slice(skip, skip + take).map((r) => r.item) });
+    }
+
     const [total, list] = await Promise.all([
-      prisma.orgMember.count({ where }),
+      prisma.orgMember.count({ where: { orgId, active: true } }),
       prisma.orgMember.findMany({
-        where,
+        where: { orgId, active: true },
         select: { id: true, name: true, description: true },
         orderBy: { createdAt: "desc" },
         skip,

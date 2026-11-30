@@ -8,6 +8,7 @@
 import { ref, watch } from "vue";
 import { showConfirmDialog, showToast } from "vant";
 import { orgApi, type PointTemplate, type WorkTemplate } from "@/api";
+import HighlightText from "@app/components/HighlightText.vue";
 
 export interface PoolItem {
   key: string;
@@ -62,23 +63,27 @@ async function loadGroups() {
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let memberSeq = 0;
 function searchMembers(kw: string) {
   clearTimeout(timer);
+  const seq = ++memberSeq;
   timer = setTimeout(async () => {
     searching.value = true;
     try {
       if (props.mode === "schedule") {
         // 同上：日程模式下用专用接口搜成员，避免 manage/user 403
         const data = await orgApi.scheduleTargets(props.orgId, { kind: "member", page: 1, pageSize: 30, ...(kw ? { q: kw } : {}) });
+        if (seq !== memberSeq) return;
         members.value = data.list;
       } else {
         const data = await orgApi.listUsers(props.orgId, { page: 1, pageSize: 30, active: true, q: kw || undefined });
+        if (seq !== memberSeq) return;
         members.value = data.list.map((m) => ({ id: m.id, name: m.name, description: m.description }));
       }
     } catch {
-      members.value = [];
+      if (seq === memberSeq) members.value = [];
     } finally {
-      searching.value = false;
+      if (seq === memberSeq) searching.value = false;
     }
   }, 300);
 }
@@ -226,10 +231,10 @@ defineExpose({ openPicker });
         <div class="picker-list">
           <div v-for="m in members" :key="m.id" class="pick-row" @click="toggleMember(m)">
             <van-icon :name="hasMember(m.id) ? 'checked' : 'circle'" :color="hasMember(m.id) ? '#1989fa' : '#c8c9cc'" size="20" />
-            <span class="pick-name">{{ m.name }}</span>
-            <span v-if="m.description" class="pick-desc">{{ m.description }}</span>
+            <span class="pick-name"><HighlightText :text="m.name" :query="q" /></span>
+            <span v-if="m.description" class="pick-desc"><HighlightText :text="m.description" :query="q" /></span>
           </div>
-          <van-empty v-if="!searching && !members.length" description="无成员" :image-size="50" />
+          <van-empty v-if="!searching && !members.length" :description="q ? `没有找到「${q}」` : '无成员'" :image-size="50" />
         </div>
       </van-tab>
       <van-tab :title="mode === 'task' ? '分组（动态）' : '分组（展开）'">

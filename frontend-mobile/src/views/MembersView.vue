@@ -8,6 +8,7 @@ import { useOrgCtx } from "@app/stores/orgctx";
 import FilesUpload from "@app/components/FilesUpload.vue";
 import PointField from "@app/components/PointField.vue";
 import ArchiveReasonDialog from "@app/components/ArchiveReasonDialog.vue";
+import HighlightText from "@app/components/HighlightText.vue";
 import { useSafeBack } from "@app/composables/navigation";
 import { withRefresh } from "@app/composables/latest";
 import { createResume, hydrateList, invalidatePointCaches, saveList, trackSync } from "@app/utils/dataCache";
@@ -688,12 +689,12 @@ onMounted(() => {
             <div class="avatar" :class="{ inactive: !m.active }">{{ m.name.slice(0, 1) }}</div>
             <div class="info">
               <div class="name-line">
-                <span class="name">{{ m.name }}</span>
+                <span class="name"><HighlightText :text="m.name" :query="q" /></span>
                 <van-tag v-if="!m.active" type="default">已归档</van-tag>
                 <van-tag v-if="m.gender === 'male'" plain type="primary">男</van-tag>
                 <van-tag v-else-if="m.gender === 'female'" plain type="danger">女</van-tag>
               </div>
-              <div class="desc">{{ m.description ?? "" }}{{ boundEmail(m) ? ` · ${boundEmail(m)}` : "" }}</div>
+              <div class="desc"><HighlightText :text="m.description ?? ''" :query="q" />{{ boundEmail(m) ? ` · ${boundEmail(m)}` : "" }}</div>
             </div>
             <div class="bal" :class="{ neg: (m.point?.point ?? 0) < 0 }">{{ m.point?.point ?? 0 }}<span class="bal-unit">分</span></div>
             <van-icon name="arrow" color="#c8c9cc" />

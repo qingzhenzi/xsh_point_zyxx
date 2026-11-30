@@ -1212,7 +1212,7 @@ export const orgApi = {
     id: string,
     active: boolean,
     reason?: string,
-    overrides?: { point?: number; pointTemplateId?: string; timeSlotId?: string; note?: string }
+    overrides?: { point?: number; pointTemplateId?: string; timeSlotId?: string; note?: string; logDate?: string }
   ) =>
     request<{ log: PointLog; balance: number }>({
       method: "PATCH",

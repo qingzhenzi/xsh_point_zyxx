@@ -6,6 +6,7 @@
  */
 import { computed, onMounted, ref } from "vue";
 import { orgApi } from "@/api";
+import HighlightText from "@app/components/HighlightText.vue";
 
 export type PickItem = { id: string; name: string; description?: string | null };
 
@@ -17,17 +18,20 @@ const searching = ref(false);
 const options = ref<PickItem[]>([]);
 let timer: ReturnType<typeof setTimeout> | undefined;
 
+let seq = 0;
 async function search() {
+  const s = ++seq; // 竞态守卫：快速输入时丢弃旧响应
   searching.value = true;
   try {
     const data = await orgApi.scheduleTargets(props.orgId, { kind: "member", page: 1, pageSize: 50, ...(kw.value ? { q: kw.value } : {}) });
+    if (s !== seq) return;
     // 合并预置/已加载项，避免搜索分页丢掉已选项
     const map = new Map<string, PickItem>();
     for (const o of [...(props.preset ?? []), ...options.value]) map.set(o.id, o);
     for (const it of data.list) if (!map.has(it.id)) map.set(it.id, it);
     options.value = [...map.values()];
   } finally {
-    searching.value = false;
+    if (s === seq) searching.value = false;
   }
 }
 onMounted(search);
@@ -49,11 +53,18 @@ function toggle(o: PickItem) {
     </span>
   </div>
   <div v-if="searching && !options.length" class="picker-loading">加载中…</div>
-  <van-empty v-else-if="!options.length" description="未找到成员" :image-size="50" />
+  <van-empty
+    v-else-if="!options.length"
+    :description="kw ? `没有找到「${kw}」` : '暂无可选成员'"
+    :image-size="50"
+  >
+    <van-button v-if="kw" size="small" round plain type="primary" @click="kw = ''; onSearch()">清除搜索</van-button>
+  </van-empty>
+  <div class="pick-count" v-if="options.length && kw">找到 {{ options.length }} 位成员</div>
   <div v-for="o in options" :key="o.id" class="pick-row" @click="toggle(o)">
     <div class="pick-info">
-      <span class="pick-name">{{ o.name }}</span>
-      <span v-if="o.description" class="pick-desc">{{ o.description }}</span>
+      <span class="pick-name"><HighlightText :text="o.name" :query="kw" /></span>
+      <span v-if="o.description" class="pick-desc"><HighlightText :text="o.description" :query="kw" /></span>
     </div>
     <van-icon :name="pickedIds.has(o.id) ? 'checked' : 'circle'" :color="pickedIds.has(o.id) ? '#1989fa' : '#c8c9cc'" size="20" />
   </div>
@@ -67,5 +78,6 @@ function toggle(o: PickItem) {
 .pick-info { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .pick-name { font-size: 14px; color: #323233; }
 .pick-desc { font-size: 12px; color: #969799; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-count { padding: 8px 16px 0; font-size: 12px; color: #969799; }
 .picker-loading { text-align: center; color: #969799; font-size: 13px; padding: 24px 0; }
 </style>
