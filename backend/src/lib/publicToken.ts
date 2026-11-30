@@ -12,9 +12,19 @@ import { getSessionUser } from "@/lib/auth";
 /** 令牌有效期回退默认（分钟）：组织/系统设置均未配置时使用 */
 const TOKEN_TTL_MIN_DEFAULT = 30;
 
-/** 签名密钥：与登录会话同源（SESSION_SECRET），未配置时用开发兜底值 */
+/**
+ * 签名密钥：与登录会话同源（SESSION_SECRET）。
+ * 生产环境未配置时直接抛错（fail-closed），避免用公开的默认值签发可伪造的公示令牌。
+ */
 function signingKey(): string {
-  return process.env.SESSION_SECRET || "dev-only-insecure-secret";
+  const raw = process.env.SESSION_SECRET;
+  if (!raw) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("SESSION_SECRET 未配置：生产环境拒绝使用默认密钥，请设置后重启");
+    }
+    return "dev-only-insecure-secret";
+  }
+  return raw;
 }
 
 function b64url(input: Buffer | string): string {

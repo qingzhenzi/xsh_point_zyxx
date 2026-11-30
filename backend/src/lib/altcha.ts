@@ -81,18 +81,17 @@ export async function createAltchaChallenge(orgStrengthOverride?: number | null)
 export async function verifyAltcha(payloadRaw: string | null | undefined): Promise<boolean> {
   const hmacKey = await getAltchaHmacKey();
 
-  if (!payloadRaw) {
-    if (!hmacKey) {
-      console.warn("[altcha] 未提交 payload 且未配置 ALTCHA_HMAC_KEY，跳过校验（仅限开发）");
-      return true;
-    }
-    return false;
-  }
-
   if (!hmacKey) {
-    console.warn("[altcha] ALTCHA_HMAC_KEY 未配置，跳过校验（仅限开发）");
+    // fail-closed：生产环境缺密钥时拒绝放行（默认值在公开仓库里不是秘密）
+    if (process.env.NODE_ENV === "production") {
+      console.error("[altcha] 生产环境未配置 ALTCHA_HMAC_KEY，拒绝通过人机校验");
+      return false;
+    }
+    console.warn("[altcha] ALTCHA_HMAC_KEY 未配置，开发环境跳过校验");
     return true;
   }
+
+  if (!payloadRaw) return false;
 
   try {
     const payload = JSON.parse(

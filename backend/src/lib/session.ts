@@ -4,9 +4,20 @@ import { cookies } from "next/headers";
 const SESSION_COOKIE = "session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7; // 7 天
 
-const secret = new TextEncoder().encode(
-  process.env.SESSION_SECRET || "dev-only-insecure-secret"
-);
+/**
+ * 会话签名密钥。生产环境未配置 SESSION_SECRET 时**直接抛错**（fail-closed）：
+ * 公开仓库里默认值不是秘密，继续用默认值等于允许任何人伪造会话。
+ */
+function sessionSecret(): Uint8Array {
+  const raw = process.env.SESSION_SECRET;
+  if (!raw) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("SESSION_SECRET 未配置：生产环境拒绝使用默认密钥，请设置后重启");
+    }
+    return new TextEncoder().encode("dev-only-insecure-secret");
+  }
+  return new TextEncoder().encode(raw);
+}
 
 export type SessionPayload = {
   userId: string;
@@ -20,12 +31,12 @@ export async function createSessionToken(payload: SessionPayload): Promise<strin
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(`${SESSION_MAX_AGE}s`)
-    .sign(secret);
+    .sign(sessionSecret());
 }
 
 export async function verifySessionToken(token: string): Promise<SessionPayload | null> {
   try {
-    const { payload } = await jwtVerify(token, secret);
+    const { payload } = await jwtVerify(token, sessionSecret());
     if (typeof payload.userId !== "string") return null;
     return {
       userId: payload.userId,

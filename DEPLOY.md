@@ -149,8 +149,8 @@ git push                        # push main → 构建并覆盖 latest
 
 | 变量 | 说明 |
 |---|---|
-| `SESSION_SECRET` | 必改。`openssl rand -base64 32` 生成 |
-| `ALTCHA_HMAC_KEY` | 必改。需与前端 altcha 配置一致 |
+| `SESSION_SECRET` | 必填。`openssl rand -base64 32` 生成；生产缺失时会话签发直接报错（fail-closed） |
+| `ALTCHA_HMAC_KEY` | 必填。需与前端 altcha 配置一致；生产缺失时登录/公示校验一律拒绝 |
 | `POSTGRES_PASSWORD` | 必改数据库密码 |
 | `SMTP_HOST` 等 | 配置真实邮件服务，否则重置密码验证码只打印到容器日志 |
 
@@ -166,17 +166,23 @@ docker compose exec backend npx tsx prisma/seed.ts
 
 ## 五、数据迁移（正式生产）
 
-当前 `docker-compose` 用 `prisma db push` 同步结构（适合快速部署）。
-
-**正式生产建议改用 migration**，保持 schema 变更可追踪、可回滚：
+仓库已内置基线迁移 `backend/prisma/migrations/20260101000000_init`（由 `schema.prisma` 生成）。
+正式生产建议走 migration，保持结构变更可追踪、可回滚：
 
 ```bash
-# 开发时生成 migration
-cd backend && npx prisma migrate dev --name init
+# 全新数据库
+cd backend && npx prisma migrate deploy
 
-# 部署时应用（把 Dockerfile CMD 改为）
-npx prisma migrate deploy && npm run start
+# 已经用 db push 建过表的既有库：先把基线标记为已应用，再 deploy
+npx prisma migrate resolve --applied 20260101000000_init
+npx prisma migrate deploy
+
+# 之后每次改 schema：开发机生成迁移，生产只 deploy
+npx prisma migrate dev --name your_change
 ```
+
+> `docker-compose` 的默认启动命令仍是 `prisma db push`（便于快速试用）。
+> 生产环境请把启动命令改为 `npx prisma migrate deploy && npm run start`。
 
 ## 六、从 SQLite 迁移数据到 PG（已有 prisma/data-dump.json 导入脚本）
 
