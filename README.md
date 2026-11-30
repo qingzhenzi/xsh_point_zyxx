@@ -1,79 +1,113 @@
 # 组织与积分管理系统
 
-前后端分离的**组织成员积分管理系统**：用户/组织/成员/积分流水/公告/配置的完整后台。
+A self-hosted **organization member points & scheduling system**: users, organizations, members, point ledgers, duty schedules, announcements and site configuration — with a desktop admin console and a mobile-first PWA that includes an LLM-powered assistant.
+
+> **Demo data only.** Every name, organization, email address and activity in this repository is fictional (`张三/李四/王五…`, `example.com`). Never commit real member data, production dumps or production credentials. See [SECURITY.md](SECURITY.md).
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![CI](https://github.com/qingzhenzi/xsh_point_zyxx/actions/workflows/ci.yml/badge.svg)
+
+## 功能
+
+- **认证**：邮箱登录 + altcha（PoW 人机验证）、重置密码、JWT session（`httpOnly` / `sameSite` / 生产 `secure`）、改密后会话全量吊销（`tokenVersion`）
+- **用户与权限**：superadmin / admin / user 三级角色 + 细粒度权限键，越权防护、审计日志
+- **组织**：创建/管理、成员分页与远程搜索、成员绑定系统账号
+- **积分**：事务化加分/扣分/归档/恢复/修正，流水分页与多维筛选，积分模板、发生日期、小数分值
+- **日程 / 值班**：工作模板、执行预设、分组、批量日程、代打卡授权、审核流
+- **公告**：系统公告与组织公告（分页、启用状态）
+- **配置**：系统（邮件 / altcha / 备份 / 报告）与公共站点配置
+- **导出**：成员积分、积分流水 CSV/XLSX（带 BOM，Excel 直接打开）
+- **移动端 PWA + AI 助手**：一句话完成多人/分组/全体发分、批量日程、查询排行/对比；所有写操作先确认后执行；语音输入；详见 [docs/mobile-agent.md](docs/mobile-agent.md)
+- **运维**：Docker Compose 一键部署、APISIX 网关、定时备份、审计、健康检查
 
 ## 技术栈
 
 | 端 | 技术 |
 |---|---|
-| 后端 | Next.js 16 (App Router) + TypeScript + Prisma 6 + PostgreSQL |
-| 前端 | Vue 3 + Vite + TypeScript + Element Plus + Pinia + Vue Router |
-| 安全 | altcha（PoW 人机验证）+ JWT session + 三级角色权限 |
+| 后端 | Next.js 16（App Router，仅作 API 层）+ TypeScript + Prisma 6 + PostgreSQL + zod |
+| 桌面端 | Vue 3 + Vite + Element Plus + Pinia |
+| 移动端 | Vue 3 + Vite + Vant + PWA，AI 助手（服务端代理大模型，Key 不下发浏览器） |
+| 桌面壳 | Tauri（`xsh-mini-app`，可选） |
+| 安全 | altcha PoW + JWT session + 三级角色/权限键 + 审计日志 |
 
 ## 目录结构
 
 ```
 .
-├── backend/             # Next.js 后端 API（26 个路由）
-├── frontend/            # Vue 3 管理后台
-├── docker-compose.yml   # 生产一键部署（PG + 后端 + 前端 nginx）
-├── DEPLOY.md            # 部署指南
-└── 技术栈.txt           # 原始需求文档
+├── backend/            # Next.js API（130 个路由）
+│   ├── prisma/         # schema、seed、迁移基线
+│   └── src/lib/        # 权限、会话、积分、日程、邮件、审计等核心逻辑
+├── frontend/           # 桌面管理后台（Element Plus）
+├── frontend-mobile/    # 移动端 PWA + AI 助手
+├── xsh-mini-app/       # Tauri 桌面壳（可选）
+├── apisix/             # 网关配置示例
+├── docs/               # AI 助手、基准测试、PWA 方案
+├── docker-compose.yml  # 生产编排（PG + 后端 + 双前端 + 网关）
+└── DEPLOY.md           # 部署指南
 ```
 
 ## 快速开始（开发）
 
-> 当前 Prisma schema 使用 PostgreSQL 专有类型（`@db.Text`、`String[]`），不再兼容 SQLite；开发/生产都请使用 PostgreSQL。
+需要 Node.js 24+（`.nvmrc`）与 PostgreSQL 15+。schema 使用 PostgreSQL 专有类型，不支持 SQLite。
 
 ```bash
-# 终端 1：后端（http://localhost:3000）
+# 后端 → http://localhost:3000
 cd backend
 npm install
-cp .env.example .env   # 编辑 DATABASE_URL 指向本地 PostgreSQL
+cp .env.example .env        # 填 DATABASE_URL，并生成 SESSION_SECRET / ALTCHA_HMAC_KEY
 npx prisma db push && npx prisma generate
 npm run db:seed
 npm run dev
 
-# 终端 2：前端（http://localhost:5173）
-cd frontend
-npm install
-npm run dev
+# 桌面端 → http://localhost:5173
+cd frontend && npm install && npm run dev
+
+# 移动端 → http://localhost:5174
+cd frontend-mobile && npm install && npm run dev
 ```
 
-前端 Vite 已配置 `/api` 代理到后端，session cookie 同源生效。
+Vite 已把 `/api` 代理到后端，session cookie 同源生效。
 
-## 测试账号
+### 演示账号
 
 | 角色 | 邮箱 | 密码 |
 |---|---|---|
-| 超管 | superadmin@example.com | admin123 |
-| 管理员 | admin@example.com | admin123 |
-| 普通用户 | user@example.com | user123 |
+| 超管 | `superadmin@example.com` | `admin123` |
+| 管理员 | `admin@example.com` | `admin123` |
+| 普通用户 | `user@example.com` | `user123` |
 
-## 功能一览
+> 仅用于本地演示。生产环境请通过 `SEED_*_PASSWORD` 覆盖，并在首次登录后修改或删除这些账号。
 
-- **认证**：邮箱登录 + altcha、重置密码、session
-- **用户**：CRUD + 分页搜索 + 越权防护（superadmin > admin > user）
-- **组织**：创建/管理，成员（分页 + 远程搜索）
-- **积分**：事务化加分/扣分/归档、流水（分页 + 时间/类型/成员筛选）、模板
-- **执行预设 / 分组**：预设（GJ/WS）+ 分组 + 成员关联
-- **公告**：系统/组织公告（分页）
-- **配置**：系统（邮件/altcha）+ 公共（站点展示）
-- **导出**：成员积分、积分流水 CSV（带 BOM，Excel 直接打开）
-- **移动端 AI 助手**：显式访问 `/ai` 启用，默认页面不渲染 AI UI；所有理解交给大模型（默认走服务端 `/api/ai/plan` 代理，Key 只在后端 `AI_API_KEY`，无本地规则兜底），图片在本机 OCR 后交给模型；支持多人/分组/全体积分、批量日程、多成员查询、排行/对比、多轮修正和一句话多动作（模型 `operations` 返回后拆成多张确认卡）；输入框支持浏览器/阿里云语音转文字（只填文字、不自动发送）；所有写操作先确认后执行（见 [docs/mobile-agent.md](docs/mobile-agent.md)、[docs/ai-benchmark.md](docs/ai-benchmark.md)）
-
-## 文档索引
-
-- 后端 API 详情：[backend/README.md](backend/README.md)
-- 前端说明：[frontend/README.md](frontend/README.md)
-- 移动端本机 AI 助手：[docs/mobile-agent.md](docs/mobile-agent.md)
-- 复杂指令识别基准：[docs/ai-benchmark.md](docs/ai-benchmark.md)
-- 部署（Docker/PG/生产）：[DEPLOY.md](DEPLOY.md)
-
-## 生产部署
+## 测试
 
 ```bash
-docker compose up -d --build   # 前端 :80 / 后端 :3000 / PG 内部 :5432
+cd frontend-mobile && npm test          # AI 助手单元测试（51+ 用例）
+cd frontend-mobile && npm run typecheck
+cd frontend && npm run typecheck
+cd backend && npx prisma validate && npx tsc --noEmit
 ```
 
-详见 [DEPLOY.md](DEPLOY.md)。
+CI 会在每个 PR 上运行 gitleaks、类型检查与移动端测试，见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
+
+## 部署
+
+```bash
+docker compose up -d --build   # 前端 :80 / 移动端 :8082 / 后端 :3000 / PG 内部 :5432
+```
+
+生产必读：[DEPLOY.md](DEPLOY.md)。其中最关键的三项：`SESSION_SECRET`、`ALTCHA_HMAC_KEY`、`POSTGRES_PASSWORD`——生产环境缺少前两项时会**拒绝启动会话/人机校验（fail-closed）**，而不是退回到公开默认值。
+
+## 文档
+
+- 后端接口与实现：[backend/README.md](backend/README.md)
+- 桌面端说明：[frontend/README.md](frontend/README.md)
+- 移动端说明：[frontend-mobile/README.md](frontend-mobile/README.md)
+- AI 助手设计：[docs/mobile-agent.md](docs/mobile-agent.md)
+- 复杂指令基准：[docs/ai-benchmark.md](docs/ai-benchmark.md)
+- 部署：[DEPLOY.md](DEPLOY.md)
+- 安全策略：[SECURITY.md](SECURITY.md)
+- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
+
+## 许可证
+
+[MIT](LICENSE)。可自由使用、修改、分发，包括商业用途；请保留版权声明。
