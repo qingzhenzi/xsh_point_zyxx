@@ -115,7 +115,7 @@ DATABASE_URL="postgresql://user:password@host:5432/dbname?schema=public"
 bash scripts/clone-prod-to-local.sh
 ```
 
-脚本把生产数据克隆到本机一份**已脱敏**的 `xsh_point_local`：
+脚本把生产数据克隆到本机一份**已脱敏**的 `app_local`：
 
 - 只在远端建临时 schema `clone_scratch`（复制结构 + 数据后脱敏），全程只碰这个副本；
   生产表零改动，结束时自动 `DROP SCHEMA clone_scratch CASCADE`；
@@ -127,7 +127,7 @@ bash scripts/clone-prod-to-local.sh
   - `org_user` 授予全部组织级权限键（走真实 RBAC，不用作弊的 `*`）；
   - `org_member` 绑定账号，这样「我的积分 / 我的日程」也能测；
   - 额外造两条待处理日程（`E2E 值日检查` / `E2E 巡查任务`），用于日程提交、执行前二次编辑这类端到端用例；
-- 依赖：本地 PostgreSQL（默认 `postgresql://app:app_password@127.0.0.1:5432/xsh_point_local`）
+- 依赖：本地 PostgreSQL（默认 `postgresql://app:app_password@127.0.0.1:5432/app_local`）
   + SSH 可达生产机；
 - 可覆盖的环境变量：`LOCAL_DB_URL`、`SSH_HOST`、`SSH_PORT`、`PG_CONTAINER`、`REMOTE_DB`、
   `REMOTE_USER`、`KEEP_DUMP=1`（保留中间 dump 便于排查）。
@@ -135,7 +135,7 @@ bash scripts/clone-prod-to-local.sh
 用本地库起后端：
 
 ```bash
-DATABASE_URL=postgresql://app:app_password@127.0.0.1:5432/xsh_point_local npm run dev
+DATABASE_URL=postgresql://app:app_password@127.0.0.1:5432/app_local npm run dev
 ```
 
 > ⚠ `backend/.env` 里的 `DATABASE_URL` 可能指向生产隧道。克隆脚本内部用**显式 `--schema` +

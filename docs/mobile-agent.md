@@ -270,7 +270,7 @@ BENCH_FILTER=分组 npm run bench:ai   # 只跑名字或文本包含“分组”
 # 端到端（真实 app + 真实业务接口 + 真实模型）
 # 先准备本地脱敏克隆库：bash backend/scripts/clone-prod-to-local.sh
 cd ../backend
-DATABASE_URL=postgresql://app:app_password@127.0.0.1:5432/xsh_point_local npm run dev   # :3000
+DATABASE_URL=postgresql://app:app_password@127.0.0.1:5432/app_local npm run dev   # :3000
 cd ../frontend-mobile
 npm run dev -- --port 5180      # 代理 /api → :3000
 npm run e2e:agent:local         # 50 条断言：闲聊/排行/统计/考勤/聚合/写操作/详细备注/独立备注/二次编辑/日程/代打卡/多意图/绝对改分/用量
