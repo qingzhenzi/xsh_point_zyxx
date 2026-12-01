@@ -105,6 +105,12 @@ export const useAuthStore = defineStore("auth", () => {
     user.value = null;
     stale.value = false;
     writeCachedUser(null);
+    // PWA：Service Worker 的 API 缓存键只有 URL，换账号/登出时必须清掉，防止读到上一个用户的数据
+    try {
+      navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_API_CACHE" });
+    } catch {
+      /* 非浏览器 / 无 SW */
+    }
   }
 
   return { user, loaded, stale, isAdmin, isSuperadmin, fetchInfo, hasRole, hasPerm, canManageUsers, canCreateOrg, canManageUser, clear };

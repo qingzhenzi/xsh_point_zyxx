@@ -6,6 +6,7 @@ import App from "@app/App.vue";
 import router from "@app/router";
 import { registerSW } from "@app/pwa/register";
 import { showUpgradeOverlay } from "@app/pwa/upgradeOverlay";
+import { initInstallPrompt } from "@app/pwa/install";
 import { showToast } from "vant";
 import { http, ApiError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
@@ -60,14 +61,21 @@ window.addEventListener("unhandledrejection", (e) => {
 app.use(createPinia());
 app.use(router);
 app.use(Vant);
+// PWA 安装事件要尽早监听（beforeinstallprompt 可能早于「我的」页挂载）
+initInstallPrompt();
 app.mount("#app");
 
-// 启动屏退场：淡出后移除（样式与 30s 启动失败重试兑底在 index.html 内联）
+// 启动屏退场：等首个路由（含登录态/组织上下文）就绪后再淡出，避免“splash 已消失但路由还在 await auth”的白屏。
+// 弱网/接口异常最多等 8s；启动失败重试入口在 index.html 内联（10s）。
 const splash = document.getElementById("boot-splash");
-if (splash) {
+function hideSplash() {
+  if (!splash) return;
   splash.classList.add("splash-out");
   setTimeout(() => splash.remove(), 450);
 }
+Promise.race([router.isReady().catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, 8000))]).then(() => {
+  setTimeout(hideSplash, 120);
+});
 
 // PWA：发现新版本时提示；点击后让 waiting SW 接管，新 controller 生效时统一整页刷新（见 register.ts）
 registerSW((reg) =>

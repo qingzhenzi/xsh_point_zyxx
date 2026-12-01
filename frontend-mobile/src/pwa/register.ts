@@ -27,9 +27,12 @@ export function registerSW(onUpdate: (reg: ServiceWorkerRegistration) => void) {
 
   window.addEventListener("load", async () => {
     try {
-      // BASE_URL：根路径部署 = "/sw.js"，/m/ 子路径部署 = "/m/sw.js"（scope 随目录）
-      // updateViaCache:"none"：update 检查绕过 HTTP 缓存，部署后能立即看到新 sw.js 字节
-      const reg = await navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, {
+      // BASE_URL：根路径部署 = "/sw.js"，/m/ 子路径部署 = "/m/sw.js"（scope 随目录）。
+      // ?v=buildId：每次发版换 URL，绕过 Cloudflare 对 /sw.js 的 4h 边缘缓存；
+      // updateViaCache:"none"：update 检查再绕一层浏览器 HTTP 缓存。
+      const buildId = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "";
+      const swUrl = `${import.meta.env.BASE_URL}sw.js${buildId ? `?v=${encodeURIComponent(buildId)}` : ""}`;
+      const reg = await navigator.serviceWorker.register(swUrl, {
         updateViaCache: "none",
       });
 

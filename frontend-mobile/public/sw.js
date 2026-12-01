@@ -16,19 +16,46 @@ const VERSION = "__SW_VERSION__";
 const SHELL_CACHE = `mshell-${VERSION}`;
 const RUNTIME_CACHE = `mrt-${VERSION}`;
 const SW_BASE = "__SW_BASE__"; // 构建时由 swVersion 插件注入（"/" 或 "/m/"）；/api/ 是源站根路径，保持绝对
-const SHELL = [SW_BASE, `${SW_BASE}index.html`, `${SW_BASE}manifest.webmanifest`, `${SW_BASE}icons/icon.svg`];
+/** 构建时注入 dist/assets 下全部 js/css：首次安装后离线/深链也能加载懒加载 chunk */
+const BUILD_ASSETS = /* __SW_ASSETS__ */ [];
+const SHELL = [
+  SW_BASE,
+  `${SW_BASE}index.html`,
+  `${SW_BASE}manifest.webmanifest`,
+  `${SW_BASE}icons/icon.svg`,
+  `${SW_BASE}icons/icon-192-v2.png`,
+  `${SW_BASE}icons/icon-512-v2.png`,
+  `${SW_BASE}icons/icon-maskable-192-v2.png`,
+  `${SW_BASE}icons/icon-maskable-512-v2.png`,
+  `${SW_BASE}icons/apple-touch-icon-v2.png`,
+  `${SW_BASE}icons/favicon-32.png`,
+  ...BUILD_ASSETS.map((p) => `${SW_BASE}${p}`),
+];
 const API_NETWORK_TIMEOUT = 8000;
+/** 导航 network-first 超时：弱网/断网不能等 TCP 超时，否则首屏长时间空白 */
+const NAV_NETWORK_TIMEOUT = 4000;
 /** 在线状态下 API 回退缓存的保鲜期：超过则视为过期，直接报错让用户重试 */
 const API_CACHE_FRESH_MS = 60_000;
 
 self.addEventListener("install", (event) => {
-  // 预缓存后不自动接管：等用户在页面上确认更新（见文件头「更新节奏」）
-  event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL)));
+  // 预缓存后不自动接管：等用户在页面上确认更新（见文件头「更新节奏」）。
+  // 用 allSettled 而不是 addAll：个别图标未来改名/漏文件时，不能让整个 SW 安装失败（否则离线/更新一起坏）。
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((cache) => Promise.allSettled(SHELL.map((u) => cache.add(u))))
+  );
 });
 
 // 用户点击「发现新版本」提示 → 页面 postMessage SKIP_WAITING → 立即接管并激活
 self.addEventListener("message", (event) => {
   if (event.data === "SKIP_WAITING") self.skipWaiting();
+  // 登出/401 时清掉 API 缓存：缓存键只有 URL，不带用户维度，避免换账号读到上一个人的数据
+  if (event.data && event.data.type === "CLEAR_API_CACHE") {
+    event.waitUntil(
+      caches.keys().then((keys) =>
+        Promise.all(keys.filter((k) => k.startsWith("mrt-")).map((k) => caches.delete(k)))
+      )
+    );
+  }
 });
 
 self.addEventListener("activate", (event) => {
@@ -49,19 +76,25 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // 导航：network-first → 离线回落 shell
+  // 导航：network-first（4s 超时）→ 只接受 200 text/html → 否则回落 shell
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          // 只缓存成功响应：502/错误页不能覆盖离线 shell
-          if (res && res.ok) {
+      (async () => {
+        try {
+          const res = await withTimeout(fetch(req), NAV_NETWORK_TIMEOUT);
+          const type = res.headers.get("content-type") || "";
+          // 5xx/维护页/网关错误页不能当页面返回，也不能覆盖离线 shell
+          if (res.ok && type.includes("text/html")) {
             const copy = res.clone();
             caches.open(SHELL_CACHE).then((c) => c.put(`${SW_BASE}index.html`, copy)).catch(() => {});
+            return res;
           }
-          return res;
-        })
-        .catch(() => caches.match(`${SW_BASE}index.html`).then((r) => r || Response.error()))
+        } catch {
+          /* 超时/断网：走缓存 */
+        }
+        const cached = await caches.match(`${SW_BASE}index.html`);
+        return cached || Response.error();
+      })()
     );
     return;
   }

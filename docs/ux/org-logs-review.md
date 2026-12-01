@@ -9,7 +9,8 @@
 > 列表、筛选、成员、批量、详情、修正、导出、错误、只读、无权限、无组织、缓存/深链。
 > 线上 `https://sc-edu.qestudio.org/org-logs` 在本次环境不可达，未直接连生产库。
 >
-> 发布路径、DB 索引、PWA/SW 与回滚清单见 [org-logs-rollout-plan.md](./org-logs-rollout-plan.md)。
+> 发布路径、DB 索引、PWA/SW 与回滚清单见 [org-logs-rollout-plan.md](./org-logs-rollout-plan.md)；
+> PWA 图标/安装/离线的专项审计见 [pwa-completeness.md](./pwa-completeness.md)。
 
 ## 0. 结论摘要
 

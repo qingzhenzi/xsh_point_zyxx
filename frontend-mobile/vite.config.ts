@@ -4,22 +4,32 @@ import fs from "node:fs";
 import path from "node:path";
 
 /**
- * 构建后把 dist/sw.js 的 __SW_VERSION__ 占位符替换为构建时间戳：
- * sw.js 内容变化 → 浏览器 byte-compare 发现更新 → 新 SW install/activate 并清理旧缓存
+ * 构建后处理 dist/sw.js：
+ * - __SW_VERSION__：构建时间戳，sw.js 字节变化 → 浏览器发现更新 → 新 SW install/activate 并清旧缓存
+ * - __SW_BASE__：部署基路径（/ 或 /m/）
+ * - /* __SW_ASSETS__ *\/ []：把 dist/assets 下全部 js/css 注入 SHELL，保证首次安装后离线/深链
+ *   也能拿到懒加载 chunk（否则只缓存 index.html，断网打开新路由会动态导入失败）
  */
 function swVersion(base: string): Plugin {
   return {
     name: "sw-version",
     closeBundle() {
       const p = path.resolve(__dirname, "dist/sw.js");
-      if (fs.existsSync(p)) {
-        fs.writeFileSync(
-          p,
-          fs.readFileSync(p, "utf8")
-            .replace("__SW_VERSION__", `v${Date.now().toString(36)}`)
-            .replace("__SW_BASE__", base)
-        );
-      }
+      if (!fs.existsSync(p)) return;
+      const assetsDir = path.resolve(__dirname, "dist/assets");
+      const assets = fs.existsSync(assetsDir)
+        ? fs
+            .readdirSync(assetsDir)
+            .filter((f) => /\.(js|css)$/.test(f))
+            .sort()
+            .map((f) => `assets/${f}`)
+        : [];
+      const sw = fs
+        .readFileSync(p, "utf8")
+        .replace("__SW_VERSION__", `v${Date.now().toString(36)}`)
+        .replace("__SW_BASE__", base)
+        .replace("/* __SW_ASSETS__ */ []", JSON.stringify(assets));
+      fs.writeFileSync(p, sw);
     },
   };
 }
@@ -34,6 +44,8 @@ const APP_BASE = (() => {
 
 export default defineConfig({
   base: APP_BASE,
+  // 构建 ID：SW 注册 URL 带 ?v=buildId，绕过 Cloudflare 对 sw.js 的 4h 边缘缓存，发版后可立即检查到新 SW
+  define: { __BUILD_ID__: JSON.stringify(Date.now().toString(36)) },
   plugins: [
     vue({
       template: {

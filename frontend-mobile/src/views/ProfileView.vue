@@ -6,6 +6,7 @@ import { authApi, orgApi, userApi, type Org } from "@/api";
 import { ROLE_TEXT, useAuthStore } from "@/stores/auth";
 import { useOrgCtx } from "@app/stores/orgctx";
 import { clearDataCache } from "@app/utils/dataCache";
+import { useInstallPrompt } from "@app/pwa/install";
 import { clearMessages } from "@app/agent/history";
 import SiteFooter from "@/components/SiteFooter.vue";
 
@@ -36,6 +37,12 @@ onActivated(() => {
 });
 
 const showOrgPicker = ref(false);
+const { installed, install } = useInstallPrompt();
+async function onInstall() {
+  if (installed.value) return showToast("已在主屏运行");
+  const r = await install();
+  if (r === "accepted") showToast("已添加到主屏");
+}
 
 /* ---------- 改名（管理员/超管自改；普通用户不显示入口） ---------- */
 const showNameEdit = ref(false);
@@ -171,7 +178,12 @@ async function logout() {
 
       <!-- 其他 -->
       <van-cell-group inset class="cell-group">
-        <van-cell title="添加到主屏幕" icon="apps-o" @click="showToast('浏览器菜单 → 添加到主屏幕')" />
+        <van-cell
+          :title="installed ? '已在主屏运行' : '添加到主屏幕'"
+          icon="apps-o"
+          :is-link="!installed"
+          @click="onInstall"
+        />
         <van-cell title="退出登录" icon="cross" is-link @click="logout" />
       </van-cell-group>
 

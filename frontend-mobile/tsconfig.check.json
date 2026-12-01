@@ -1,18 +1,37 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["vite/client", "node"],
+    "types": [
+      "vite/client",
+      "node"
+    ],
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "paths": {
-      "@/*": ["../frontend/src/*"],
-      "@app/*": ["./src/*"],
-      "vue": ["./node_modules/vue"],
-      "vue-router": ["./node_modules/vue-router"],
-      "pinia": ["./node_modules/pinia"],
-      "axios": ["./node_modules/axios"],
-      "vant": ["./node_modules/vant"],
-      "tesseract.js": ["./node_modules/tesseract.js"]
+      "@/*": [
+        "../frontend/src/*"
+      ],
+      "@app/*": [
+        "./src/*"
+      ],
+      "vue": [
+        "./node_modules/vue"
+      ],
+      "vue-router": [
+        "./node_modules/vue-router"
+      ],
+      "pinia": [
+        "./node_modules/pinia"
+      ],
+      "axios": [
+        "./node_modules/axios"
+      ],
+      "vant": [
+        "./node_modules/vant"
+      ],
+      "tesseract.js": [
+        "./node_modules/tesseract.js"
+      ]
     }
   },
   "include": [
@@ -20,6 +39,7 @@
     "src/agent/**/*.ts",
     "src/composables/**/*.ts",
     "src/api/**/*.ts",
-    "src/stores/**/*.ts"
+    "src/stores/**/*.ts",
+    "src/pwa/**/*.ts"
   ]
 }

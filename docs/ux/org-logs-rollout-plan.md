@@ -116,17 +116,36 @@ docker compose exec -T postgres psql -U app -d app -c \
   ```
   非 0 说明历史写入时区不一致，业务日筛选可能跨日，先确认再发。
 
-## 4. PWA / Service Worker
+## 4. PWA / Service Worker / 图标
 
-- 不需要手改版本号：`vite.config.ts` 的 `swVersion` 会把 `__SW_VERSION__` 替换为构建时间戳；`sw.js` 字节变化即触发更新。
-- 已开页面会提示「发现新版本，点击刷新」；用户点一次或重开 App 才会接管。旧 chunk 有 hash，不会被脏缓存。
+本轮同时修了 PWA 完整性（详见 [pwa-completeness.md](./pwa-completeness.md)）：PNG 192/512/maskable、iOS 180 图标、manifest MIME、`/icons/*` 404、SW 预缓存 assets、安装入口、iOS 启动图。
+
+- **不需要手改版本号**：`swVersion` 注入 `__SW_VERSION__` / `__SW_BASE__` / 全部 assets；
+  `register.ts` 还会用 `?v=buildId` 注册 SW，绕过 Cloudflare 对 `/sw.js` 的 4h 缓存。
+- 已开页面会提示「发现新版本，点击刷新」；用户点一次或重开 App 才会接管。
+- **图标 URL 已加 `-v2`**（`/icons/icon-192-v2.png` 等），绕过旧 `/icons/icon-192.png` 被 SPA 回退成 HTML 的缓存。
+- **Cloudflare 必须 purge**（否则新 manifest/SW/图标最多 4h 不可见）：
+  ```bash
+  # 至少 purge 这些 URL（或 Purge Everything）
+  /sw.js
+  /manifest.webmanifest
+  /manifest.webmanifest?v=2
+  /index.html
+  /icons/*
+  /splash/*
+  ```
+  建议加 Cache Rule：`/sw.js`、`/manifest.webmanifest`、`/index.html` 绕过缓存。
 - 发布后验证：
   ```bash
-  curl -s https://sc-edu.qestudio.org/sw.js | grep -o 'const VERSION = "[^"]*"'
-  curl -sI https://sc-edu.qestudio.org/sw.js | grep -i cache-control   # 应为 no-cache
-  curl -s https://sc-edu.qestudio.org/ | grep -o 'assets/index-[^"]*\.js'
+  curl -sI 'https://sc-edu.qestudio.org/manifest.webmanifest?v=2' | grep -i content-type   # application/manifest+json
+  curl -sI 'https://sc-edu.qestudio.org/icons/icon-192-v2.png' | grep -iE 'HTTP|content-type' # 200 image/png
+  curl -sI 'https://sc-edu.qestudio.org/icons/icon-192.png' | grep -iE 'HTTP'                # 404，不是 200 HTML
+  curl -s 'https://sc-edu.qestudio.org/sw.js' | grep -o 'const VERSION = "[^"]*"'
+  curl -sI 'https://sc-edu.qestudio.org/sw.js' | grep -i cache-control                     # no-store
+  curl -s 'https://sc-edu.qestudio.org/' | grep -o 'assets/index-[^"]*\.js'
   ```
-  `index-*.js` 的 hash 应变化；手机 DevTools → Application → Cache Storage 应只剩新版本缓存。
+  `index-*.js` hash 应变化；手机 DevTools → Application → Manifest 应无 errors、Installability 可安装；
+  **iOS/Android 主屏上的旧图标需卸载重装才会刷新**。
 
 ## 5. 发布后验证（按顺序）
 

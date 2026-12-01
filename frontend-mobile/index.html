@@ -8,15 +8,25 @@
     />
     <title>组织积分管理</title>
     <meta name="description" content="组织积分与日程管理 · 移动端" />
-    <!-- PWA -->
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- PWA：所有路径用 %BASE_URL% 前缀，兼容根路径与 /m/ 子路径部署 -->
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest?v=2" />
     <meta name="theme-color" content="#1989fa" />
+    <meta name="application-name" content="积分管理" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="积分管理" />
-    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/icons/icon.svg" />
+    <!-- iOS 不认 SVG 触屏图标：必须 180×180 不透明 PNG -->
+    <link rel="icon" href="%BASE_URL%icons/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="%BASE_URL%icons/favicon-16.png" sizes="16x16" type="image/png" />
+    <link rel="icon" href="%BASE_URL%icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="%BASE_URL%icons/apple-touch-icon-v2.png" sizes="180x180" />
+    <!-- iOS 独立窗口启动图：覆盖常见 iPhone，减少“白屏 → 品牌页”二次闪烁 -->
+    <link rel="apple-touch-startup-image" href="%BASE_URL%splash/splash-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="%BASE_URL%splash/splash-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="%BASE_URL%splash/splash-1125x2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="%BASE_URL%splash/splash-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)" />
+    <link rel="apple-touch-startup-image" href="%BASE_URL%splash/splash-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)" />
     <style>
       /* 启动屏：纯内联、零外部请求，HTML 解析到即首帧显示，盖住 JS 加载/解析白屏；
          app 挂载后由 main.ts 加 splash-out 淡出移除。图标内联 SVG（不用相对路径，
@@ -39,11 +49,11 @@
       <button class="splash-retry" onclick="location.reload()">加载异常，点击重试</button>
     </div>
     <script>
-      // 启动屏兜底：30s 后应用仍未挂载（启动失败/脚本异常）→ 显示重试入口，绝不无限卡住用户
+      // 启动屏兜底：10s 后应用仍未挂载（启动失败/脚本异常）→ 显示重试入口，绝不无限卡住用户
       setTimeout(function () {
         var s = document.getElementById("boot-splash");
         if (s) s.querySelector(".splash-retry").style.display = "block";
-      }, 30000);
+      }, 10000);
     </script>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>

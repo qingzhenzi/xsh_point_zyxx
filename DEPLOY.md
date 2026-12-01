@@ -145,6 +145,13 @@ git push                        # push main → 构建并覆盖 latest
 > 注意：镜像名必须全小写，workflow 已自动把仓库名转小写；
 > compose 里的 `image:` 用 `${GHCR_OWNER}-backend`（或 `-web`/`-mobile`）插值，`GHCR_OWNER=<owner>/<repo>`（小写）；与 CI 实际推送的 `ghcr.io/<owner>/<repo>-mobile` 一致。`GHCR_OWNER` 不设时默认 `local/xshpoint-*`，本地 build 不受影响。
 
+### PWA 发版注意（图标/SW）
+
+- 移动端镜像的 nginx 模板已处理：`.webmanifest` 返回 `application/manifest+json`、`/icons/*`/`/splash/*` 缺文件直接 404（不再被 SPA 回退成 HTML）、`sw.js` 为 `no-store`。
+- 图标文件名带 `-v2`（`/icons/icon-192-v2.png` 等），manifest 链接带 `?v=2`；SW 注册 URL 带 `?v=buildId`。
+- **Cloudflare 边缘缓存必须清**：pull/up 后 purge `/sw.js`、`/manifest.webmanifest`、`/index.html`、`/icons/*`、`/splash/*`；否则新 manifest/SW/图标最长 4h 不生效。更稳的是给 `/sw.js`、`/manifest.webmanifest`、`/index.html` 加 bypass 缓存规则。
+- 主屏旧图标需卸载重装才会刷新（iOS 缓存尤其顽固）；iOS 添加主屏后应看到 180×180 PNG 图标与灰底启动图。
+
 ## 三、生产环境必改配置
 
 在 `docker-compose.yml` 中替换：

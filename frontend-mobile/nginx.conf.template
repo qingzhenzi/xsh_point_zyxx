@@ -16,11 +16,37 @@ server {
     add_header Cache-Control "public, immutable";
   }
 
-  # 入口页与 sw.js 必须每次协商缓存（no-cache = 可存但必回源验证）：
-  # 否则浏览器启发式缓存可能让 SW update 检查/首屏拿到旧 index.html，发版迟迟不生效
+  # 入口页每次回源验证；sw.js 用 no-store，避免浏览器/边缘缓存让新 SW 4 小时不可见。
   # （兼容根路径与 /m/ 子路径两种部署）
-  location ~ ^/(?:m/)?(?:index\.html|sw\.js)$ {
+  location ~ ^/(?:m/)?index\.html$ {
     add_header Cache-Control "no-cache";
+    try_files $uri =404;
+  }
+  location ~ ^/(?:m/)?sw\.js$ {
+    add_header Cache-Control "no-store";
+    try_files $uri =404;
+  }
+
+  # manifest 必须 application/manifest+json（nginx 官方 mime.types 在部分版本没有 webmanifest），
+  # 且不能落进 SPA 回退变成 index.html
+  location ~ ^/(?:m/)?manifest\.webmanifest$ {
+    default_type application/manifest+json;
+    add_header Cache-Control "no-cache";
+    try_files $uri =404;
+  }
+
+  # 图标/启动图：缺文件直接 404，绝不能回退成 HTML（浏览器解码失败 = 图标空白）
+  location ^~ /icons/ {
+    try_files $uri =404;
+    expires 30d;
+  }
+  location ^~ /splash/ {
+    try_files $uri =404;
+    expires 30d;
+  }
+  location = /apple-touch-icon.png {
+    try_files $uri =404;
+    expires 30d;
   }
 
   # SPA 路由回退
