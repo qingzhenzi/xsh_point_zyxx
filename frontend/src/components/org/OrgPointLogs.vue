@@ -545,11 +545,11 @@ defineExpose({ reload: load });
               <el-timeline-item
                 v-for="ev in detail.events"
                 :key="ev.id"
-                :type="ev.type === 'restore' ? 'success' : 'danger'"
+                :type="ev.type === 'restore' ? 'success' : ev.type === 'correct' ? 'primary' : 'danger'"
                 :timestamp="`${fmtTime(ev.createdAt)} · ${ev.operatorName ?? '系统'}`"
               >
-                <el-tag :type="ev.type === 'restore' ? 'success' : 'danger'" size="small" effect="light">
-                  {{ ev.type === "restore" ? "恢复" : "归档" }}
+                <el-tag :type="ev.type === 'restore' ? 'success' : ev.type === 'correct' ? 'primary' : 'danger'" size="small" effect="light">
+                  {{ ev.type === "restore" ? "恢复" : ev.type === "correct" ? "修正" : "归档" }}
                 </el-tag>
                 <span :class="ev.content ? '' : 'td-muted'" style="margin-left: 6px">{{ ev.content || "（未填写原因）" }}</span>
               </el-timeline-item>

@@ -24,11 +24,21 @@ export function useSafeBack(fallback = "/") {
 interface GuardEntry {
   show: Ref<boolean>;
   armed: boolean;
+  /** 打开弹层前的页面滚动位置（关闭后恢复；history.back 会把滚动位置带回顶部） */
+  scrollY: number;
+  /** 打开弹层时的地址：恢复滚动前确认没导航到别的页面 */
+  href: string;
 }
 const guardStack: GuardEntry[] = [];
 
+function currentHref() {
+  return window.location.pathname + window.location.search;
+}
+
 function pushGuard(entry: GuardEntry) {
   entry.armed = true;
+  entry.scrollY = window.scrollY;
+  entry.href = currentHref();
   guardStack.push(entry);
   // 保留 vue-router 自身 state 字段（current/back 等），返回时 router 恢复同一路由，页面不动
   window.history.pushState({ ...(window.history.state ?? {}), __popupGuard: true }, "");
@@ -46,6 +56,7 @@ function popGuard(entry: GuardEntry) {
   if (st?.__popupGuard) {
     popping++;
     poppingAt = Date.now();
+    restoreQueue.push({ y: entry.scrollY, href: entry.href });
     window.history.back();
   }
 }
@@ -67,19 +78,37 @@ function disarmSilently(entry: GuardEntry) {
  *  也不至于永久卡在“吞返回”状态 */
 let popping = 0;
 let poppingAt = 0;
+/** 与 popping 对齐的待恢复滚动位置（程序关闭弹层时 history.back 会触发 popstate） */
+const restoreQueue: { y: number; href: string }[] = [];
+
+/** history.back 后浏览器可能把页面滚回顶部；等 popstate/渲染完成再恢复一次（导航走了就不恢复） */
+function restoreScroll(y: number, href: string) {
+  if (!Number.isFinite(y) || y <= 0) return;
+  const run = () => {
+    if (currentHref() !== href) return;
+    if (Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y);
+  };
+  requestAnimationFrame(run);
+  setTimeout(run, 60);
+  setTimeout(run, 300);
+}
 
 function onPopState() {
   if (popping > 0 && Date.now() - poppingAt < 2_000) {
     popping--;
+    const point = restoreQueue.shift();
+    if (point) restoreScroll(point.y, point.href);
     return;
   }
   popping = 0;
+  restoreQueue.length = 0;
   // 用户按返回：只处理栈顶（最后打开的哨兵），关闭对应弹层
   const top = guardStack[guardStack.length - 1];
   if (top) {
     top.armed = false;
     guardStack.pop();
     top.show.value = false;
+    restoreScroll(top.scrollY, top.href);
   }
 }
 
@@ -97,7 +126,7 @@ function ensureListener() {
  * 用法：const show = ref(false); usePopupBack(show);
  */
 export function usePopupBack(show: Ref<boolean>) {
-  const entry: GuardEntry = { show, armed: false };
+  const entry: GuardEntry = { show, armed: false, scrollY: 0, href: "" };
   ensureListener();
   const stop = watch(show, (v) => {
     if (v && !entry.armed) pushGuard(entry);

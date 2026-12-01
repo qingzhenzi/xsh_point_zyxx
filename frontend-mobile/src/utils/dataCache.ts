@@ -93,7 +93,13 @@ export function removeCache(key: string) {
  */
 export function invalidatePointCaches(orgId?: string | null) {
   if (!orgId) return;
-  for (const key of [`ologs:${orgId}`, `pts:logs:${orgId}`, `pts:sum:${orgId}`, `home:sum:${orgId}`]) {
+  for (const key of [
+    `ologs:${orgId}`,
+    `ologs:v2:${orgId}`,
+    `pts:logs:${orgId}`,
+    `pts:sum:${orgId}`,
+    `home:sum:${orgId}`,
+  ]) {
     removeCache(key);
   }
 }

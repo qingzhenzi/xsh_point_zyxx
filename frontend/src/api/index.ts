@@ -822,6 +822,13 @@ export interface PointLogQuery {
   templateId?: string;
   /** 加分/扣分：plus（point > 0）/ minus（point < 0） */
   direction?: "plus" | "minus";
+  /**
+   * 日期筛选口径：logDate = 业务发生日期（为空时后端回退 createdAt）/ createdAt = 入账日期。
+   * 不传 = createdAt（兼容旧调用）。
+   */
+  dateField?: "logDate" | "createdAt";
+  /** 浏览器 IANA 时区（如 Asia/Shanghai），用于按用户设备自然日切分入账时间 */
+  tz?: string;
 }
 
 // ===== 流水分析 =====
@@ -1248,16 +1255,40 @@ export const orgApi = {
       url: "/org/manage/point/log/batch",
       data: { ids, active, reason },
     }),
-  /** 流水 CSV 导出（与列表相同的筛选条件） */
-  exportPointLogsUrl: (orgId: string, params?: PointLogQuery) => {
+  /**
+   * 流水 CSV 导出（与列表完全相同的筛选条件）。
+   * 注意：direction/templateId/dateField/order 必须一并带上，否则导出内容会比页面多/少，
+   * 出现「页面只剩加分，导出的表里却有扣分」这类对不上的问题。
+   */
+  exportPointLogsUrl: (orgId: string, params?: PointLogQuery & { order?: "asc" | "desc" }) => {
     const sp = new URLSearchParams({ orgId });
     if (params?.orgMemberId) sp.set("orgMemberId", params.orgMemberId);
     if (params?.startDate) sp.set("startDate", params.startDate);
     if (params?.endDate) sp.set("endDate", params.endDate);
     if (params?.type) sp.set("type", params.type);
     if (params?.timeSlotId) sp.set("timeSlotId", params.timeSlotId);
+    if (params?.templateId) sp.set("templateId", params.templateId);
+    if (params?.direction) sp.set("direction", params.direction);
+    if (params?.dateField) sp.set("dateField", params.dateField);
+    if (params?.tz) sp.set("tz", params.tz);
+    if (params?.order) sp.set("order", params.order);
     return `/api/org/manage/point/log/export?${sp.toString()}`;
   },
+  /** 流水 CSV 导出为 Blob（带页面级错误处理；参数与列表筛选完全一致） */
+  downloadPointLogs: (orgId: string, params?: PointLogQuery & { order?: "asc" | "desc" }) =>
+    download("/org/manage/point/log/export", {
+      orgId,
+      ...(params?.orgMemberId ? { orgMemberId: params.orgMemberId } : {}),
+      ...(params?.startDate ? { startDate: params.startDate } : {}),
+      ...(params?.endDate ? { endDate: params.endDate } : {}),
+      ...(params?.type ? { type: params.type } : {}),
+      ...(params?.timeSlotId ? { timeSlotId: params.timeSlotId } : {}),
+      ...(params?.templateId ? { templateId: params.templateId } : {}),
+      ...(params?.direction ? { direction: params.direction } : {}),
+      ...(params?.dateField ? { dateField: params.dateField } : {}),
+      ...(params?.tz ? { tz: params.tz } : {}),
+      ...(params?.order ? { order: params.order } : {}),
+    }),
   /** 单条流水详情（含成员/模板/时段/附件） */
   getPointLog: (id: string) =>
     request<PointLog>({ method: "GET", url: `/org/manage/point/log/${id}` }),

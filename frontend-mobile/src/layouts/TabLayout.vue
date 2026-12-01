@@ -68,8 +68,11 @@ onBeforeUnmount(() => {
     <!-- tab 页切换也用轻量淡入过渡（与 App.vue 全局过渡一致的 GPU 友好属性） -->
     <router-view v-slot="{ Component }">
       <transition name="page-fade" mode="out-in">
+        <!-- 积分流水用 name 作 key：它的筛选条件会 router.replace 到 query，
+             若 key 含 fullPath，每次筛选都会整页重建（丢勾选/滚动/重复请求）。
+             其他非 TabBar 页仍按 fullPath 重建，保持原有“换参数即重置页面”的行为。 -->
         <keep-alive include="HomeView,ScheduleView,PointsView,ProfileView">
-          <component :is="Component" :key="route.meta.tabbar ? String(route.name) : route.fullPath" />
+          <component :is="Component" :key="route.meta.tabbar || route.name === 'orgLogs' ? String(route.name) : route.fullPath" />
         </keep-alive>
       </transition>
     </router-view>
