@@ -36,7 +36,8 @@ export async function GET(req: Request) {
           timeSlot: { select: { id: true, name: true, startTime: true, endTime: true } },
           attachments: { select: { id: true, fileName: true, fileSize: true, mimeType: true } },
         },
-        orderBy: { createdAt: order },
+        // createdAt 同毫秒并列时用 id 兜底，避免 offset 分页跨页重复/漏行
+        orderBy: [{ createdAt: order }, { id: order }],
         skip,
         take,
       }),

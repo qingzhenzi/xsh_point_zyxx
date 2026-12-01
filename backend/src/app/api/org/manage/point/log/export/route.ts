@@ -20,6 +20,8 @@ export async function GET(req: Request) {
     if (!(await canReadOrg(auth.user, orgId, ["org.point.log.export"]))) return fail("无权操作该组织", 403);
 
     const where = buildPointLogWhere(searchParams);
+    // 与列表相同的排序方向；筛选（含 dateField/direction/templateId）完全由 where 决定
+    const order = searchParams.get("order") === "asc" ? "asc" : "desc";
     const logs = await prisma.pointLog.findMany({
       where,
       include: {
@@ -27,7 +29,7 @@ export async function GET(req: Request) {
         pointTemplate: { select: { name: true, point: true } },
         timeSlot: { select: { name: true, startTime: true, endTime: true } },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: order }, { id: order }],
       take: EXPORT_LIMIT,
     });
 

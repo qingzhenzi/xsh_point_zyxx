@@ -443,6 +443,8 @@ model PointLog {
 
   @@index([orgId, active, createdAt])
   @@index([orgMemberId, active, createdAt])
+  @@index([orgId, createdAt, id])
+  @@index([orgMemberId, createdAt, id])
   @@map("point_log")
 }
 
