@@ -17,9 +17,10 @@ services:
 
   backend:
     build: ./backend
-    # CI 构建的 GHCR 镜像；GHCR_OWNER/IMAGE_TAG 在部署机 .env 里配置
-    # compose build 时也会用同名打标签，compose pull 时拉取
-    image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-backend:${IMAGE_TAG:-latest}
+    # CI 构建的 GHCR 镜像；GHCR_OWNER=owner/repo（小写），IMAGE_TAG 在部署机 .env 里配置
+    # 镜像名与 .github/workflows/build.yml 保持一致：ghcr.io/<owner>/<repo>-backend
+    # compose build 时用默认 local/xshpoint-* 打标签，compose pull 时拉取
+    image: ghcr.io/${GHCR_OWNER:-local/xshpoint}-backend:${IMAGE_TAG:-latest}
     environment:
       DATABASE_URL: postgresql://app:app_password@postgres:5432/app
       # ⚠️ 必须替换：后端生产启动会校验密钥，仍为 change-me 占位值将拒绝启动
@@ -87,7 +88,7 @@ services:
       dockerfile: frontend/Dockerfile
       args:
         VITE_API_BASE: ${VITE_API_BASE:-/api}
-    image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-web:${IMAGE_TAG:-latest}
+    image: ghcr.io/${GHCR_OWNER:-local/xshpoint}-web:${IMAGE_TAG:-latest}
     environment:
       # 运行时改后端地址（无需重新构建）：改 .env 后 docker compose up -d frontend
       # 注：APISIX 统一入口接管 /api 时，本反代不再被用到，保留不影响
@@ -107,7 +108,7 @@ services:
         VITE_API_BASE: ${VITE_API_BASE:-/api}
         # APISIX 统一入口子路径方案：.env 设 MOBILE_BASE=/m/（构建时烙进产物）
         MOBILE_BASE: ${MOBILE_BASE:-/}
-    image: ghcr.io/${GHCR_OWNER:-local}/xshpoint-mobile:${IMAGE_TAG:-latest}
+    image: ghcr.io/${GHCR_OWNER:-local/xshpoint}-mobile:${IMAGE_TAG:-latest}
     environment:
       BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-http://backend:3000}
     depends_on:

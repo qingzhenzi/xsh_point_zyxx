@@ -143,7 +143,7 @@ git push                        # push main → 构建并覆盖 latest
 ```
 
 > 注意：镜像名必须全小写，workflow 已自动把仓库名转小写；
-> compose 里的 `image:` 用 `${GHCR_OWNER}/${IMAGE_TAG}` 插值，本地 `docker compose build` 也会打同名标签。
+> compose 里的 `image:` 用 `${GHCR_OWNER}-backend`（或 `-web`/`-mobile`）插值，`GHCR_OWNER=<owner>/<repo>`（小写）；与 CI 实际推送的 `ghcr.io/<owner>/<repo>-mobile` 一致。`GHCR_OWNER` 不设时默认 `local/xshpoint-*`，本地 build 不受影响。
 
 ## 三、生产环境必改配置
 
@@ -185,6 +185,44 @@ npx prisma migrate dev --name your_change
 
 > `docker-compose` 的默认启动命令仍是 `prisma db push`（便于快速试用）。
 > 生产环境请把启动命令改为 `npx prisma migrate deploy && npm run start`。
+
+## 五·补、积分流水索引（分页重构发布）
+
+`PointLog` 新增两个索引（`(org_id, created_at, id)`、`(org_member_id, created_at, id)`），用于“全部状态 + 按入账时间排序”的列表。仓库已补 migration：
+
+- `backend/prisma/migrations/20261201000000_point_log_created_at_indexes/migration.sql`
+
+推荐在低峰先并发建索引，再发布后端（避免容器启动 `prisma db push` 时非并发建索引阻塞写入）：
+
+```bash
+# 1) 先看表大小/行数
+docker compose exec -T postgres psql -U app -d app -c \
+  "select count(*) as rows, pg_size_pretty(pg_total_relation_size('point_log')) as size from point_log;"
+
+# 2) 并发建索引（不能在事务里；IF NOT EXISTS 可重复执行）
+docker compose exec -T postgres psql -U app -d app -v ON_ERROR_STOP=1 <<'SQL'
+SET lock_timeout = '5s';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS point_log_org_id_created_at_id_idx
+  ON point_log (org_id, created_at, id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS point_log_org_member_id_created_at_id_idx
+  ON point_log (org_member_id, created_at, id);
+SQL
+
+# 3) 校验有效
+docker compose exec -T postgres psql -U app -d app -c \
+  "select indexrelid::regclass as idx, indisvalid from pg_index where indrelid='point_log'::regclass order by 1;"
+```
+
+说明：
+
+- 启动命令仍是 `prisma db push`：索引已按 Prisma 默认名建好，db push 会视为已存在；无需改 CMD。
+- 若生产已切到 `prisma migrate deploy`，先按第六节把基线 `20260101000000_init` 标记为已应用，再 deploy；本迁移里是 `CREATE INDEX IF NOT EXISTS`，预建后为 no-op。
+- 回滚旧镜像不会回滚数据；旧 schema 的 db push/迁移不会主动删除新索引。确需删除：`DROP INDEX CONCURRENTLY IF EXISTS point_log_org_id_created_at_id_idx;`（另一条同理）。
+- `log_date` 的历史值应为服务器本地零点；发布前可抽查：
+  ```sql
+  select count(*) from point_log where log_date is not null and log_date::time <> '00:00:00';
+  ```
+  若不为 0，业务日筛选可能跨日，需先确认历史写入时区。
 
 ## 六、从 SQLite 迁移数据到 PG（已有 prisma/data-dump.json 导入脚本）
 
