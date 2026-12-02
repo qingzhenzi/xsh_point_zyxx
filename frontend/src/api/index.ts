@@ -119,7 +119,22 @@ export interface PublicMemberDetail {
   total: number;
   page: number;
   pageSize: number;
-  list: { point: number; active: boolean; createdAt: string; note: string | null; archiveReason: string | null; templateName: string | null; slotName: string | null; slotTime: string | null }[];
+  list: {
+    point: number;
+    active: boolean;
+    createdAt: string;
+    /** 业务发生日期（补记时与 createdAt 不同） */
+    logDate?: string | null;
+    note: string | null;
+    archiveReason: string | null;
+    /** 历史余额快照（旧数据可能为空） */
+    balanceBefore?: number | null;
+    balanceAfter?: number | null;
+    templateName: string | null;
+    slotName: string | null;
+    slotTime: string | null;
+    events?: PublicLogEventItem[];
+  }[];
 }
 
 /** 公示页单条流水详情（/org/public/:orgId/log/:logId） */

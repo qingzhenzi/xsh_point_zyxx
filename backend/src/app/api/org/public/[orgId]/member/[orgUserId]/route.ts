@@ -30,7 +30,7 @@ export async function GET(
       where: { id: orgUserId },
       include: { point: { select: { point: true } } },
     });
-    if (!member || member.orgId !== orgId) return fail("成员不存在", 404);
+    if (!member || member.orgId !== orgId || !member.active) return fail("成员不存在", 404);
 
     const { searchParams } = new URL(req.url);
     const { page, pageSize, skip, take } = getPagination(searchParams);
@@ -57,7 +57,8 @@ export async function GET(
     // 排名与汇总（全部 active 流水口径）
     const [rankAgg, netAgg] = await Promise.all([
       prisma.point.findMany({
-        where: { orgId },
+        // 归档成员不参与公示排名；直链也不允许绕过
+        where: { orgId, orgMember: { active: true } },
         orderBy: [{ point: "desc" }, { orgMemberId: "asc" }],
         select: { orgMemberId: true, point: true },
       }),
