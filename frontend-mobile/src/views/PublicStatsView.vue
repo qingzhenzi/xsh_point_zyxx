@@ -1,40 +1,46 @@
 <script setup lang="ts">
 /**
- * 组织公示页（免登录，最小披露版）
- *
- * 目标：访客 30 秒看懂“组织、在册多少人、本期多少分、前 50 名、最近记录”。
- * 边界：
- *  - 只展示在册成员；归档成员不参与排行/汇总/流水（与后端口径一致）
- *  - 不展示备注原文、余额快照、归档原因、事件留痕、模板/时段名、成员下钻、导出、分析榜
- *  - 保留 altcha/访问密码、防刷、下拉刷新
- *  - 时间只保留“本月 / 上月 / 全部”一档口径
+ * 组织公示页（免登录）：只负责验证门、期间/排序状态、数据加载与组件编排。
+ * 展示细节拆到 components/public/*；后端所有口径均为“在册成员”，归档不参与。
  */
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { orgApi, type PublicOrgStatsData, type PublicMemberRankItem, type PublicPointLogItem } from "@/api";
+import { showToast } from "vant";
+import { orgApi, type Alert, type PublicOrgStatsData, type PublicMemberRankItem, type PublicPointLogItem } from "@/api";
 import { ApiError } from "@/api/http";
 import AltchaWidget from "@/components/AltchaWidget.vue";
-import { usePublicAccess } from "@/composables/publicAccess";
 import SyncBadge from "@app/components/SyncBadge.vue";
+import { usePublicAccess } from "@/composables/publicAccess";
+import type { PublicPeriod } from "@app/components/public/types";
+import PeriodBar from "@app/components/public/PeriodBar.vue";
+import StatsSummary from "@app/components/public/StatsSummary.vue";
+import RankBoard from "@app/components/public/RankBoard.vue";
+import RecentLogs from "@app/components/public/RecentLogs.vue";
+import TrendPanel from "@app/components/public/TrendPanel.vue";
+import DistributionPanel from "@app/components/public/DistributionPanel.vue";
+import PublicNotices from "@app/components/public/PublicNotices.vue";
 
-type Period = "month" | "last" | "all";
+type RankSort = "rangeNet" | "balance";
 
 const route = useRoute();
 const router = useRouter();
 const orgId = route.params.orgId as string;
 
-const data = ref<PublicOrgStatsData | null>(null);
+const stats = ref<PublicOrgStatsData | null>(null);
 const rank = ref<PublicMemberRankItem[]>([]);
 const logs = ref<PublicPointLogItem[]>([]);
+const notices = ref<Alert[]>([]);
 const loading = ref(true);
 const refreshing = ref(false);
+const rankLoading = ref(false);
 const error = ref("");
-const period = ref<Period>("month");
+const period = ref<PublicPeriod>("month");
+const rankSort = ref<RankSort>("rangeNet");
 
 function ymd(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-function periodRange(p: Period): { start: string; end: string; label: string } {
+function periodRange(p: PublicPeriod): { start: string; end: string; label: string } {
   const now = new Date();
   if (p === "all") return { start: "", end: "", label: "全部" };
   if (p === "last") {
@@ -50,39 +56,55 @@ const rangeText = computed(() => {
   if (!r.start) return "全部时间";
   return r.start === r.end ? r.start : `${r.start} ~ ${r.end}`;
 });
+function rangeParams() {
+  const r = periodInfo.value;
+  return r.start ? { startDate: r.start, endDate: r.end } : {};
+}
 
-/** 防刷人机验证门（+ 可选访问密码） */
+/* ---------- 防刷人机验证门 ---------- */
 const { needVerify, verifying, ensure, needCode, accessHint, onAltchaVerified } = usePublicAccess(orgId);
 const gateRef = ref<InstanceType<typeof AltchaWidget>>();
 const gateFailed = ref(false);
 const gateCode = ref("");
 const gateChallengeUrl = `/api/altcha/challenge?org=${encodeURIComponent(orgId)}`;
 
+let loadSeq = 0;
+let rankSeq = 0;
+
+function loadNotices() {
+  orgApi
+    .publicAlerts(orgId)
+    .then((d) => {
+      notices.value = d.list ?? [];
+    })
+    .catch(() => {
+      /* 公告失败不影响公示主体 */
+    });
+}
+
 function loadAll(silent = false) {
   if (!silent) loading.value = true;
   error.value = "";
   const my = ++loadSeq;
-  const r = periodInfo.value;
-  const range = r.start ? { startDate: r.start, endDate: r.end } : {};
+  const range = rangeParams();
   Promise.all([
     orgApi.publicStats(orgId, range),
-    // 公示只展示在册成员前 50：后端 members 已按 active=true 过滤
-    orgApi.publicMemberRank(orgId, { page: 1, pageSize: 50, sort: "rangeNet", order: "desc", ...range }),
-    // 只取最近 20 条；后端 logs 同样已按在册成员过滤
-    orgApi.publicLogs(orgId, { page: 1, pageSize: 20, ...range }),
+    orgApi.publicMemberRank(orgId, { page: 1, pageSize: 50, sort: rankSort.value, order: "desc", ...range }),
+    orgApi.publicLogs(orgId, { page: 1, pageSize: 30, ...range }),
   ])
-    .then(([s, rk, lg]) => {
+    .then(([s, r, l]) => {
       if (my !== loadSeq) return;
-      data.value = s;
-      rank.value = rk.list ?? [];
-      logs.value = lg.list ?? [];
+      stats.value = s;
+      rank.value = r.list ?? [];
+      logs.value = l.list ?? [];
+      loadNotices();
     })
     .catch((e: unknown) => {
       if (my !== loadSeq) return;
-      // 401 由 http 拦截器广播进入验证门；这里不显示误导性错误
-      if (!(e instanceof ApiError && e.status === 401)) {
-        error.value = e instanceof ApiError ? e.message : "公示数据加载失败，请稍后重试";
-      }
+      if (e instanceof ApiError && e.status === 401) return; // 交给验证门
+      const msg = e instanceof ApiError ? e.message : "公示数据加载失败，请稍后重试";
+      if (stats.value) showToast(msg);
+      else error.value = msg;
     })
     .finally(() => {
       if (my === loadSeq) {
@@ -91,7 +113,6 @@ function loadAll(silent = false) {
       }
     });
 }
-let loadSeq = 0;
 
 async function onGateVerified(payload: string) {
   gateFailed.value = false;
@@ -103,11 +124,42 @@ async function onGateVerified(payload: string) {
   }
 }
 
-function setPeriod(p: Period) {
+function syncQuery() {
+  const query: Record<string, string> = { period: period.value };
+  if (rankSort.value === "balance") query.sort = "balance";
+  router.replace({ query }).catch(() => {});
+}
+
+function setPeriod(p: PublicPeriod) {
   if (period.value === p) return;
   period.value = p;
-  router.replace({ query: { period: p } }).catch(() => {});
+  syncQuery();
   if (ensure()) loadAll();
+}
+
+function loadRank() {
+  const my = ++rankSeq;
+  rankLoading.value = true;
+  orgApi
+    .publicMemberRank(orgId, { page: 1, pageSize: 50, sort: rankSort.value, order: "desc", ...rangeParams() })
+    .then((d) => {
+      if (my !== rankSeq) return;
+      rank.value = d.list ?? [];
+    })
+    .catch((e: unknown) => {
+      if (my !== rankSeq) return;
+      if (!(e instanceof ApiError && e.status === 401)) showToast("排行加载失败，请稍后重试");
+    })
+    .finally(() => {
+      if (my === rankSeq) rankLoading.value = false;
+    });
+}
+
+function setSort(s: RankSort) {
+  if (rankSort.value === s) return;
+  rankSort.value = s;
+  syncQuery();
+  loadRank();
 }
 
 function onRefresh() {
@@ -119,8 +171,9 @@ function onRefresh() {
 }
 
 function applyQuery() {
-  const q = route.query.period;
-  if (q === "month" || q === "last" || q === "all") period.value = q;
+  const q = route.query;
+  if (q.period === "month" || q.period === "last" || q.period === "all") period.value = q.period;
+  if (q.sort === "balance") rankSort.value = "balance";
 }
 
 onMounted(() => {
@@ -134,7 +187,7 @@ onMounted(() => {
   <SyncBadge placement="top" />
   <div class="public-page">
     <div v-if="loading" class="sk-skeleton" aria-hidden="true">
-      <div v-for="n in 4" :key="n" class="sk-row">
+      <div v-for="n in 5" :key="n" class="sk-row">
         <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
         <div style="flex: 1">
           <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
@@ -143,7 +196,6 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 防刷人机验证门（+ 可选访问密码） -->
     <div v-else-if="needVerify" class="gate">
       <div class="gate-icon">🛡️</div>
       <div class="gate-title">访问验证</div>
@@ -157,83 +209,43 @@ onMounted(() => {
       <div v-else-if="gateFailed" class="gate-tip gate-err">{{ needCode && gateCode ? "密码或验证未通过，请重试" : "验证未通过，请重试" }}</div>
     </div>
 
-    <van-pull-refresh v-else-if="data" v-model="refreshing" success-text="已刷新" @refresh="onRefresh">
+    <van-pull-refresh v-else-if="stats" v-model="refreshing" success-text="已刷新" @refresh="onRefresh">
       <div class="content">
         <header class="pub-head">
-          <div class="pub-org">{{ data.org.name }}</div>
-          <div v-if="data.org.description" class="pub-desc">{{ data.org.description }}</div>
-          <div class="pub-tag">公开统计 · 在册 {{ data.stats.memberActive }} 人 · 仅计有效流水</div>
+          <div class="pub-org">{{ stats.org.name }}</div>
+          <div v-if="stats.org.description" class="pub-desc">{{ stats.org.description }}</div>
+          <div class="pub-tag">
+            公开统计 · 在册 {{ stats.stats.memberActive }} 人 · 仅计有效流水
+          </div>
         </header>
 
-        <!-- 只保留三种口径：本月 / 上月 / 全部 -->
-        <div class="period-bar">
-          <div class="period-chips">
-            <button :class="{ on: period === 'month' }" @click="setPeriod('month')">本月</button>
-            <button :class="{ on: period === 'last' }" @click="setPeriod('last')">上月</button>
-            <button :class="{ on: period === 'all' }" @click="setPeriod('all')">全部</button>
-          </div>
-          <div class="period-note">{{ periodInfo.label }} · {{ rangeText }}</div>
-        </div>
-
-        <div class="summary">
-          <div class="sum-cell">
-            <b>{{ data.stats.memberActive }}</b>
-            <span>在册成员</span>
-          </div>
-          <div class="sum-cell">
-            <b>{{ data.stats.totalBalance }}</b>
-            <span>余额合计</span>
-          </div>
-          <div class="sum-cell">
-            <b :class="{ minus: data.range.net < 0 }">{{ data.range.net > 0 ? "+" : "" }}{{ data.range.net }}</b>
-            <span>{{ periodInfo.label }}净分</span>
-          </div>
-          <div class="sum-cell">
-            <b>{{ data.range.logCount }}</b>
-            <span>{{ periodInfo.label }}记录</span>
-          </div>
-        </div>
-        <div class="sum-sub">
-          {{ periodInfo.label }}：+{{ data.range.earned }} / {{ data.range.spent }} · {{ data.range.memberCount }} 人参与
-        </div>
-        <div class="sum-note">余额为累计口径；排行分值为{{ periodInfo.label }}净分</div>
-
-        <section class="panel">
-          <div class="panel-head">
-            <span class="panel-title">{{ period === "all" ? "累计积分排行" : "本期积分排行" }}</span>
-            <span class="panel-tag">前 50 名 · 在册成员</span>
-          </div>
-          <div v-if="rank.length" class="rank-list">
-            <div v-for="(m, i) in rank" :key="m.id" class="rank-row">
-              <span class="rank-no" :class="{ top: i < 3 }">{{ m.rank ?? i + 1 }}</span>
-              <span class="rank-name">
-                <b>{{ m.name }}</b>
-                <small>余额 {{ m.balance }}</small>
-              </span>
-              <span class="rank-point" :class="{ minus: m.rangeNet < 0 }">{{ m.rangeNet > 0 ? "+" : "" }}{{ m.rangeNet }}</span>
-            </div>
-          </div>
-          <van-empty v-else description="当前范围暂无排行数据" :image-size="60" />
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <span class="panel-title">最近积分记录</span>
-            <span class="panel-tag">最近 20 条 · 按入账时间</span>
-          </div>
-          <div v-if="logs.length" class="log-list">
-            <div v-for="(l, i) in logs" :key="`${l.createdAt}-${i}`" class="log-row">
-              <span class="log-point" :class="{ minus: l.point < 0 }">{{ l.point > 0 ? "+" : "" }}{{ l.point }}</span>
-              <span class="log-name">{{ l.memberName }}</span>
-              <span class="log-time">{{ new Date(l.createdAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) }}</span>
-            </div>
-          </div>
-          <van-empty v-else description="当前范围暂无积分记录" :image-size="60" />
-        </section>
+        <PeriodBar
+          :period="period"
+          :label="periodInfo.label"
+          :range-text="rangeText"
+          @update:period="setPeriod"
+        />
+        <StatsSummary :stats="stats.stats" :range="stats.range" :period-label="periodInfo.label" />
+        <RankBoard
+          :rank="rank"
+          :sort="rankSort"
+          :period-label="periodInfo.label"
+          :loading="rankLoading"
+          @update:sort="setSort"
+        />
+        <RecentLogs :logs="logs" :period-label="periodInfo.label" />
+        <TrendPanel :trend="stats.trend" :total-balance="stats.stats.totalBalance" />
+        <DistributionPanel
+          :templates="stats.templateRank"
+          :slots="stats.slotRank"
+          :period-label="periodInfo.label"
+        />
+        <PublicNotices :alerts="notices" />
 
         <footer class="pub-foot">
           <p>仅统计在册成员；归档成员不参与公示排行、汇总与流水。</p>
-          <p>数据由组织管理者公开，如有疑问请联系组织管理员。</p>
+          <p>余额为累计口径；排行/净分/发放/扣除为{{ periodInfo.label }}口径。</p>
+          <p>备注、余额快照、归档原因、事件留痕不公开；数据由组织管理者公示。</p>
         </footer>
       </div>
     </van-pull-refresh>
@@ -247,41 +259,11 @@ onMounted(() => {
 
 <style scoped>
 .public-page { min-height: 100vh; min-height: 100dvh; background: #f7f8fa; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+.content { padding-bottom: 8px; }
 .pub-head { background: linear-gradient(135deg, #1989fa, #4a9bff); color: #fff; padding: 22px 18px 18px; }
 .pub-org { font-size: 21px; font-weight: 700; line-height: 1.3; }
 .pub-desc { font-size: 13px; opacity: 0.86; margin-top: 6px; line-height: 1.5; }
 .pub-tag { font-size: 11px; opacity: 0.75; margin-top: 10px; }
-.period-bar { background: #fff; padding: 8px 14px 6px; border-bottom: 1px solid #f2f3f5; }
-.period-chips { display: flex; gap: 8px; }
-.period-chips button { border: 1px solid #ebedf0; background: #fff; color: #323233; border-radius: 16px; padding: 5px 16px; font-size: 13px; }
-.period-chips button.on { color: #1989fa; border-color: #1989fa; background: #e8f3ff; font-weight: 600; }
-.period-note { margin-top: 6px; font-size: 11px; color: #969799; }
-.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 12px 10px 4px; }
-.sum-cell { background: #fff; border-radius: 10px; padding: 10px 2px; text-align: center; min-width: 0; }
-.sum-cell b { display: block; font-size: 16px; color: #323233; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sum-cell b.minus { color: #ee0a24; }
-.sum-cell span { display: block; margin-top: 2px; font-size: 10px; color: #969799; white-space: nowrap; }
-.sum-sub { text-align: center; font-size: 11px; color: #969799; padding: 2px 10px 6px; }
-.panel { background: #fff; border-radius: 12px; margin: 8px 10px 0; overflow: hidden; }
-.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 13px 14px 7px; }
-.panel-title { font-size: 15px; font-weight: 600; color: #323233; }
-.panel-tag { font-size: 10px; color: #969799; white-space: nowrap; }
-.rank-list, .log-list { padding: 0 10px 6px; }
-.rank-row { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-bottom: 1px solid #f5f6f7; }
-.rank-row:last-child, .log-row:last-child { border-bottom: 0; }
-.rank-no { width: 24px; flex: none; text-align: center; font-size: 13px; font-weight: 700; color: #969799; }
-.rank-no.top { color: #ee9c01; }
-.rank-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.rank-name b { font-size: 14px; font-weight: 500; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rank-name small { font-size: 10px; font-weight: 400; color: #969799; }
-.sum-note { text-align: center; font-size: 10px; color: #c8c9cc; padding: 0 10px 4px; }
-.rank-point { flex: none; font-size: 16px; font-weight: 700; color: #1989fa; }
-.rank-point.minus { color: #ee0a24; }
-.log-row { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-bottom: 1px solid #f5f6f7; }
-.log-point { width: 38px; flex: none; font-size: 14px; font-weight: 600; color: #07c160; }
-.log-point.minus { color: #ee0a24; }
-.log-name { flex: 1; min-width: 0; font-size: 13px; color: #323233; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.log-time { flex: none; font-size: 11px; color: #969799; }
 .pub-foot { padding: 14px 18px 6px; color: #969799; font-size: 11px; line-height: 1.7; }
 .pub-foot p { margin: 0 0 4px; }
 .empty-page { min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
