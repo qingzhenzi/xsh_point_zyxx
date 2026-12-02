@@ -4,6 +4,7 @@ import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
 import { parseDayParam, INVALID_DATE_MESSAGE } from "@/lib/date-param";
+import { splitKeywords } from "@/lib/keywords";
 
 /**
  * 公示页积分记录流（免登录，分页）：
@@ -28,6 +29,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
 
     const startDate = searchParams.get("startDate") || undefined;
     const endDate = searchParams.get("endDate") || undefined;
+    const q = (searchParams.get("q") || "").trim();
+    const groupId = searchParams.get("groupId") || undefined;
+    const workId = searchParams.get("workId") || undefined;
+    const template = (searchParams.get("template") || "").trim();
+    const slot = (searchParams.get("slot") || "").trim();
     const createdAt: { gte?: Date; lte?: Date } = {};
     const startAt = parseDayParam(startDate, false);
     const endAt = parseDayParam(endDate, true);
@@ -35,12 +41,27 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     if (startAt) createdAt.gte = startAt;
     if (endAt) createdAt.lte = endAt;
 
-    const where = { orgId, active: true, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
+    // 与排行榜同一套公开筛选：姓名 / 分组 / 工作 / 模板 / 时段（模板+时段为 AND）
+    const memberWhere: Record<string, unknown> = {};
+    const nameKws = splitKeywords(q);
+    if (nameKws.length) memberWhere.OR = nameKws.map((kw) => ({ name: { contains: kw } }));
+    if (groupId || workId) {
+      memberWhere.groupMembers = { some: { ...(groupId && { groupId }), ...(workId && { workTemplateId: workId }) } };
+    }
+    const where: Record<string, unknown> = {
+      orgId,
+      active: true,
+      ...(Object.keys(createdAt).length ? { createdAt } : {}),
+      ...(template ? { pointTemplate: { name: template } } : {}),
+      ...(slot ? { timeSlot: { name: slot } } : {}),
+      ...(Object.keys(memberWhere).length ? { orgMember: { is: memberWhere } } : {}),
+    };
     const [total, list] = await Promise.all([
       prisma.pointLog.count({ where }),
       prisma.pointLog.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        // createdAt 同毫秒的批量流水必须有 id 兜底，否则跨页会重复/漏行
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip,
         take,
         select: {

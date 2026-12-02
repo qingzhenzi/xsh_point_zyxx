@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 组织公示页（免登录）：概览统计 + 快捷时间范围（全部/今天/昨天/近7天/上周/上个月/自定义）+ 模板/时段榜 + 成员积分榜（跟随所选时期）+ 成员流水查看 */
 import { computed, onMounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { showToast } from "vant";
 import { orgApi, type Alert, type PublicOrgStatsData, type PublicMemberRankItem, type PublicCategories, type PublicPointLogItem } from "@/api";
 import { fmtDate } from "@app/utils/datetime";
@@ -14,17 +14,21 @@ import { hydrateList, hydrateObj, saveList, writeCache } from "@app/utils/dataCa
 import { getPubReads, addPubRead } from "@/utils/alertReads";
 import RangeChips from "@app/components/RangeChips.vue";
 import DayGroups from "@app/components/DayGroups.vue";
-import { logDayKey } from "@app/utils/day";
+import { dayKey } from "@app/utils/day";
 
 const route = useRoute();
+const router = useRouter();
 const orgId = route.params.orgId as string;
+type PublicTab = "rank" | "logs" | "overview";
+/** 默认先看排行：公示页的核心任务是“谁多少分”，不是内部管理分析 */
+const tab = ref<PublicTab>("rank");
 
 const data = ref<PublicOrgStatsData | null>(null);
 const rank = ref<PublicMemberRankItem[]>([]);
 const rankPage = ref(1);
 const rankLoading = ref(false);
 const rankFinished = ref(false);
-const sortBy = ref<"rangeNet" | "balance">("balance");
+const sortBy = ref<"rangeNet" | "balance">("rangeNet");
 const rankOrder = ref<"desc" | "asc">("desc");
 const loading = ref(true);
 
@@ -68,7 +72,7 @@ function hydratePublic() {
     hadRec = hydrateList(`pub:rec:${orgId}`, { list: recLogs, finished: recFinished, page: recPage });
     if (hadRec) {
       resumeRec = recPage.value;
-      recActive.value = soloDayActive(recLogs.value);
+      recActive.value = allEntryDays(recLogs.value);
     }
   }
   // 有任一缓存：关骨架屏直接展示，后台拉新覆盖
@@ -182,9 +186,21 @@ async function onRefresh() {
 }
 
 /* ---------- 快捷时间范围（模板/时段榜与排行跟随；趋势始终全期累计） ---------- */
-const startDate = ref("");
-const endDate = ref("");
+function ymd(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+const now = new Date();
+/** 默认本月（公示最常见口径）；需要看全部时切「全部」 */
+const startDate = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`);
+const endDate = ref(ymd(now));
 const hasRange = computed(() => !!(startDate.value || endDate.value));
+const rangeLabel = computed(() => {
+  if (!startDate.value && !endDate.value) return "全部时间";
+  if (startDate.value && endDate.value) return startDate.value === endDate.value ? startDate.value : `${startDate.value} ~ ${endDate.value}`;
+  return startDate.value ? `${startDate.value} 起` : `截至 ${endDate.value}`;
+});
+/** 少而够用的快捷项：自定义必须完整可见，不再横向截断 */
+const PUBLIC_RANGE_KEYS = ["today", "7d", "thisMonth", "lastMonth", "all", "custom"] as const;
 const rangeParams = () => ({
   ...(startDate.value && { startDate: startDate.value }),
   ...(endDate.value && { endDate: endDate.value }),
@@ -294,12 +310,31 @@ const q = ref("");
 let qTimer: ReturnType<typeof setTimeout> | null = null;
 watch(q, () => {
   if (qTimer) clearTimeout(qTimer);
-  qTimer = setTimeout(() => loadRank(true), 400);
+  qTimer = setTimeout(() => {
+    // 搜索同时作用于排行与流水（后端同一套公开筛选）；只影响当前页数据，不影响累计概览
+    loadRank(true);
+    loadRec(true);
+  }, 400);
 });
 
 const cats = ref<PublicCategories | null>(null);
 const filter = ref({ groupId: "", workId: "", template: "", slot: "" });
+const filterDraft = ref({ ...filter.value });
 const showFilter = ref(false);
+/** 筛选弹层先改草稿，点「确定」才生效；点遮罩/关闭丢弃，避免“看起来没生效” */
+function openFilterSheet() {
+  filterDraft.value = { ...filter.value };
+  showFilter.value = true;
+}
+function applyFilterSheet() {
+  filter.value = { ...filterDraft.value };
+  showFilter.value = false;
+  loadRank(true);
+  loadRec(true);
+}
+function clearFilterDraft() {
+  filterDraft.value = { groupId: "", workId: "", template: "", slot: "" };
+}
 const activeFilterCount = computed(() => Object.values(filter.value).filter(Boolean).length);
 const activeFilterNames = computed(() => {
   const f = filter.value;
@@ -310,13 +345,11 @@ const activeFilterNames = computed(() => {
   if (f.slot) names.push(`时段：${f.slot}`);
   return names;
 });
-function clearFilterKey(k: keyof typeof filter.value) {
-  filter.value = { ...filter.value, [k]: "" };
-  loadRank(true);
-}
 function clearAllFilters() {
   filter.value = { groupId: "", workId: "", template: "", slot: "" };
+  filterDraft.value = { ...filter.value };
   loadRank(true);
+  loadRec(true);
 }
 async function loadCats() {
   try {
@@ -376,14 +409,21 @@ function setLogsFilter(k: "template" | "slot", v: string) {
 async function openLogs(m: PublicMemberRankItem) {
   logsMember.value = { id: m.id, name: m.name, balance: m.balance };
   logsMeta.value = null;
-  logsStart.value = "";
-  logsEnd.value = "";
-  logsTemplate.value = "";
-  logsSlot.value = "";
+  // 弹层默认继承页面当前公示范围/模板/时段：不能点开“本月排行”却看到全部时间
+  logsStart.value = startDate.value;
+  logsEnd.value = endDate.value;
+  logsTemplate.value = filter.value.template;
+  logsSlot.value = filter.value.slot;
   logsActive.value = [];
   logs.value = [];
   showLogs.value = true;
   loadLogs(true);
+}
+/** 弹层内“全部时间”：只改弹层，不回写页面筛选 */
+function showAllTimeLogs() {
+  logsStart.value = "";
+  logsEnd.value = "";
+  debouncedResetLoadLogs();
 }
 
 const logsErr = ref(false); // 首屏失败（弹层内错误空态 + 重试）
@@ -414,7 +454,8 @@ async function loadLogs(reset = false) {
     logs.value = reset ? d.list : [...logs.value, ...d.list];
     if (logs.value.length >= d.total || d.list.length < 20) logsFinished.value = true;
     else logsPage.value += 1;
-    if (reset) logsActive.value = soloDayActive(logs.value);
+    const logDays = [...new Set(logs.value.map((l) => dayKey(l.createdAt)))].sort().reverse();
+    logsActive.value = reset ? logDays : [...new Set([...logsActive.value, ...logDays])];
   } catch {
     if (mySeq !== logsSeq) return;
     // 失败不再伪装成「没有更多」
@@ -447,10 +488,9 @@ const recFinished = ref(false);
 const REC_PAGE = 50;
 const recActive = ref<string[]>([]);
 
-/** 重置后：仅一天有记录时默认展开，多天默认收起（点击展开） */
-function soloDayActive(list: { createdAt: string; logDate?: string | null }[]) {
-  const days = [...new Set(list.map(logDayKey))].sort();
-  return days.length ? [days[days.length - 1]] : [];
+/** 公开页记录按入账日分组：默认展开已加载的全部天，避免用户逐天点开 */
+function allEntryDays(list: { createdAt: string }[]) {
+  return [...new Set(list.map((l) => dayKey(l.createdAt)))].sort().reverse();
 }
 
 const recErr = ref(false); // 首屏失败（错误空态 + 重试）
@@ -467,7 +507,13 @@ async function loadRec(reset = false) {
   const mySeq = recSeq;
   recLoading.value = true;
   try {
-    const d = await orgApi.publicLogs(orgId, { page: recPage.value, pageSize: REC_PAGE, ...rangeParams() });
+    const d = await orgApi.publicLogs(orgId, {
+      page: recPage.value,
+      pageSize: REC_PAGE,
+      ...rangeParams(),
+      ...(q.value.trim() && { q: q.value.trim() }),
+      ...filter.value,
+    });
     if (mySeq !== recSeq) return; // 过期响应丢弃
     recLogs.value = reset ? d.list : [...recLogs.value, ...d.list];
     if (recLogs.value.length >= d.total || d.list.length < REC_PAGE) recFinished.value = true;
@@ -482,7 +528,8 @@ async function loadRec(reset = false) {
       }
       resumeRec = 0;
     }
-    if (reset) recActive.value = soloDayActive(recLogs.value);
+    const recDays = allEntryDays(recLogs.value);
+    recActive.value = reset ? recDays : [...new Set([...recActive.value, ...recDays])];
   } catch {
     if (mySeq !== recSeq) return;
     // 失败不再伪装成「没有更多」
@@ -501,7 +548,8 @@ function retryRec() {
   loadRec(true);
 }
 
-function clearRecRange() {
+/** 显式切到全部时间：只由用户点“查看全部”触发，不再藏在记录区的局部链接里 */
+function viewAllTime() {
   startDate.value = "";
   endDate.value = "";
   onRangeChange({ start: "", end: "" });
@@ -528,7 +576,57 @@ function openRecDetail(l: PublicPointLogItem) {
   showLogDetail.value = true;
 }
 
+/** 从 URL 恢复筛选：公示链接发给别人/刷新/后退，看到的必须是同一口径 */
+function applyQuery() {
+  const rq = route.query;
+  if (rq.tab === "rank" || rq.tab === "logs" || rq.tab === "overview") tab.value = rq.tab;
+  if (rq.range === "all") {
+    startDate.value = "";
+    endDate.value = "";
+  } else {
+    if (typeof rq.start === "string") startDate.value = rq.start;
+    if (typeof rq.end === "string") endDate.value = rq.end;
+  }
+  if (typeof rq.q === "string") q.value = rq.q;
+  if (typeof rq.g === "string") filter.value.groupId = rq.g;
+  if (typeof rq.w === "string") filter.value.workId = rq.w;
+  if (typeof rq.tpl === "string") filter.value.template = rq.tpl;
+  if (typeof rq.slot === "string") filter.value.slot = rq.slot;
+  if (rq.sort === "balance" || rq.sort === "rangeNet") sortBy.value = rq.sort;
+  if (rq.order === "asc" || rq.order === "desc") rankOrder.value = rq.order;
+  filterDraft.value = { ...filter.value };
+}
+
+const queryReady = ref(false);
+let queryTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  [tab, startDate, endDate, q, sortBy, rankOrder, () => `${filter.value.groupId}|${filter.value.workId}|${filter.value.template}|${filter.value.slot}`],
+  () => {
+    if (!queryReady.value) return;
+    if (queryTimer) clearTimeout(queryTimer);
+    queryTimer = setTimeout(() => {
+      const query: Record<string, string> = {};
+      if (tab.value !== "rank") query.tab = tab.value;
+      if (!startDate.value && !endDate.value) query.range = "all";
+      else {
+        if (startDate.value) query.start = startDate.value;
+        if (endDate.value) query.end = endDate.value;
+      }
+      if (q.value.trim()) query.q = q.value.trim();
+      if (filter.value.groupId) query.g = filter.value.groupId;
+      if (filter.value.workId) query.w = filter.value.workId;
+      if (filter.value.template) query.tpl = filter.value.template;
+      if (filter.value.slot) query.slot = filter.value.slot;
+      if (sortBy.value !== "rangeNet") query.sort = sortBy.value;
+      if (rankOrder.value !== "desc") query.order = rankOrder.value;
+      router.replace({ query }).catch(() => {});
+    }, 200);
+  }
+);
+
 onMounted(() => {
+  applyQuery();
+  queryReady.value = true;
   if (ensure()) loadAll();
   else loading.value = false; // 无令牌：先展示验证门
 });
@@ -537,329 +635,431 @@ onMounted(() => {
 <template>
   <SyncBadge placement="top" />
   <van-pull-refresh v-model="refreshing" success-text="已刷新" @refresh="onRefresh">
-  <div class="public-page">
-<div v-if="loading" class="sk-skeleton" aria-hidden="true">
-      <div v-for="n in 4" :key="n" class="sk-row">
-        <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
-        <div style="flex: 1">
-          <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
-          <div class="sk-block" style="height: 12px; width: 85%" />
-        </div>
-      </div>
-    </div>
-
-    <!-- 防刷人机验证门（+ 可选访问密码） -->
-    <div v-else-if="needVerify" class="gate">
-      <div class="gate-icon">🛡️</div>
-      <div class="gate-title">访问验证</div>
-      <div class="gate-desc">{{ accessHint || "本公示页已开启防刷验证，完成下方校验后即可查看内容" }}</div>
-      <div v-if="needCode" class="gate-code">
-        <van-field v-model="gateCode" type="password" label="访问密码" placeholder="请输入访问密码" clearable />
-        <div class="gate-code-tip">输入密码后，完成下方校验即可进入</div>
-      </div>
-      <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
-      <div v-if="verifying" class="gate-tip">校验中…</div>
-      <div v-else-if="gateFailed" class="gate-tip gate-err">{{ needCode && gateCode ? "密码或验证未通过，请重试" : "验证未通过，请重试" }}</div>
-    </div>
-
-    <template v-else-if="data">
-      <!-- 组织头 -->
-      <div class="pub-head">
-        <div class="pub-org">{{ data.org.name }}</div>
-        <div v-if="data.org.description" class="pub-desc">{{ data.org.description }}</div>
-        <div class="pub-tag">公开统计数据 · {{ data.stats.memberActive }}/{{ data.stats.memberTotal }} 名成员</div>
-      </div>
-
-      <!-- 概览 -->
-      <div class="stat-grid">
-        <div class="stat-cell"><b>{{ data.stats.totalBalance }}</b><span>累计余额</span></div>
-        <div class="stat-cell"><b>{{ data.stats.totalEarned }}</b><span>累计发放</span></div>
-        <div class="stat-cell"><b>{{ data.stats.totalSpent }}</b><span>累计扣除</span></div>
-        <div class="stat-cell"><b>{{ data.stats.logCount }}</b><span>记录数</span></div>
-      </div>
-      <div class="month-row">
-        本月：+{{ data.stats.monthEarned }} / -{{ data.stats.monthSpent }}
-      </div>
-
-      <!-- 组织公告（公开可见；弹窗公告进入自动弹出，点击列表项看全文；已读存本机） -->
-      <div v-if="alerts.length" class="panel">
-        <div class="panel-head">
-          <span class="panel-title">组织公告</span>
-          <span v-if="unreadCount" class="panel-tag alert-unread-tag">{{ unreadCount }} 条未读</span>
-        </div>
-        <div v-for="a in alerts" :key="a.id" class="alert-row" @click="openAlert(a)">
-          <span class="alert-title">
-            <i v-if="!pubReads.has(a.id)" class="alert-dot" />
-            {{ a.content.length > 50 ? a.content.slice(0, 50) + "…" : a.content }}
-          </span>
-          <span class="alert-meta">
-            <van-icon v-if="a.attachments?.length" name="paperclip" style="margin-right: 4px" />
-            {{ new Date(a.createdAt).toLocaleDateString() }}
-          </span>
-        </div>
-        <div class="alert-hint">公告内容仅供参考，数据以公示统计为准</div>
-      </div>
-
-      <!-- 数据导出（服务器定期缓存整表，不支持自选时间范围） -->
-      <div class="panel">
-        <div class="panel-head">
-          <span class="panel-title">数据导出</span>
-          <span v-if="exportMeta?.generatedAt" class="panel-tag">缓存 {{ fmtCacheTime(exportMeta.generatedAt) }}</span>
-        </div>
-        <div class="export-row" @click="downloadExport">
-          <span class="export-icon">📥</span>
-          <span class="export-main">
-            <b>导出公示表格（XLSX）</b>
-            <i>成员、积分流水、模板、时段等公开数据</i>
-          </span>
-          <van-loading v-if="exporting" size="16" />
-          <van-icon v-else name="arrow" class="export-arrow" />
-        </div>
-        <div class="alert-hint">服务器定期生成的缓存版本（约每 {{ exportMeta?.ttlHours ?? 24 }} 小时更新一次），不支持自选时间范围</div>
-      </div>
-
-      <!-- 快捷时间范围（模板/时段榜与排行跟随；趋势始终全期累计） -->
-      <RangeChips v-model:start="startDate" v-model:end="endDate" title="选择统计范围" @change="onRangeChange" />
-      <div v-if="data.range.hasFilter" class="range-sum">
-        范围内：+{{ data.range.earned }} / -{{ data.range.spent }}（净 {{ data.range.net > 0 ? "+" : "" }}{{ data.range.net }}，{{ data.range.logCount }} 条，{{ data.range.memberCount }} 人）
-      </div>
-
-      <!-- 趋势（全期累计净变动） -->
-      <div v-if="trend.length" class="panel">
-        <div class="panel-head"><span class="panel-title">全期趋势</span><span class="panel-tag">累计 {{ data.stats.totalBalance }}</span></div>
-        <div class="trend-wrap">
-          <svg :viewBox="`0 0 ${Math.max(trend.length * 16, 100)} 84`" preserveAspectRatio="none" class="trend-svg">
-            <line x1="0" y1="42" :x2="Math.max(trend.length * 16, 100)" y2="42" stroke="#ebedf0" stroke-width="1" />
-            <template v-for="(t, i) in trend" :key="t.date">
-              <rect v-if="t.delta > 0" :x="i * 16 + 3" :y="42 - barH(t.delta)" width="10" :height="barH(t.delta)" rx="2" fill="#07c160" />
-              <rect v-else-if="t.delta < 0" :x="i * 16 + 3" y="42" width="10" :height="barH(t.delta)" rx="2" fill="#ee0a24" />
-            </template>
-          </svg>
-          <div class="trend-labels">
-            <span v-for="t in trend.slice(-6)" :key="t.date">{{ t.date.slice(5) }}</span>
+    <div class="public-page">
+      <div v-if="loading" class="sk-skeleton" aria-hidden="true">
+        <div v-for="n in 4" :key="n" class="sk-row">
+          <div class="sk-block round" style="width: 40px; height: 40px; flex-shrink: 0" />
+          <div style="flex: 1">
+            <div class="sk-block" style="height: 14px; width: 55%; margin-bottom: 8px" />
+            <div class="sk-block" style="height: 12px; width: 85%" />
           </div>
         </div>
       </div>
 
-      <!-- 模板榜 -->
-      <div v-if="tplRank.length" class="panel">
-        <div class="panel-head"><span class="panel-title">模板榜</span><span class="panel-tag">跟随筛选</span></div>
-        <div v-for="t in tplRank" :key="t.name" class="bar-row">
-          <span class="bar-name">{{ t.name }}</span>
-          <div class="bar-track">
-            <div class="bar-fill plus" :style="{ width: `${(t.earned / TPL_MAX) * 100}%` }" />
-            <div class="bar-fill minus" :style="{ width: `${(t.spent / TPL_MAX) * 100}%` }" />
-          </div>
-          <span class="bar-val">+{{ t.earned }}/-{{ t.spent }}</span>
+      <!-- 防刷人机验证门（+ 可选访问密码） -->
+      <div v-else-if="needVerify" class="gate">
+        <div class="gate-icon">🛡️</div>
+        <div class="gate-title">访问验证</div>
+        <div class="gate-desc">{{ accessHint || "本公示页已开启防刷验证，完成下方校验后即可查看内容" }}</div>
+        <div v-if="needCode" class="gate-code">
+          <van-field v-model="gateCode" type="password" label="访问密码" placeholder="请输入访问密码" clearable />
+          <div class="gate-code-tip">输入密码后，完成下方校验即可进入</div>
         </div>
+        <AltchaWidget ref="gateRef" :challenge-url="gateChallengeUrl" @verified="onGateVerified" />
+        <div v-if="verifying" class="gate-tip">校验中…</div>
+        <div v-else-if="gateFailed" class="gate-tip gate-err">{{ needCode && gateCode ? "密码或验证未通过，请重试" : "验证未通过，请重试" }}</div>
       </div>
 
-      <!-- 时段榜 -->
-      <div v-if="slotRank.length" class="panel">
-        <div class="panel-head"><span class="panel-title">时段榜</span><span class="panel-tag">跟随筛选</span></div>
-        <div v-for="s in slotRank" :key="s.name" class="bar-row">
-          <span class="bar-name">{{ s.name }}</span>
-          <div class="bar-track">
-            <div class="bar-fill" :class="{ minus: s.points < 0 }" :style="{ width: `${(Math.abs(s.points) / SLOT_MAX) * 100}%` }" />
-          </div>
-          <span class="bar-val" :class="{ minus: s.points < 0 }">{{ s.points }} · {{ s.count }} 次</span>
+      <template v-else-if="data">
+        <div class="pub-head">
+          <div class="pub-org">{{ data.org.name }}</div>
+          <div v-if="data.org.description" class="pub-desc">{{ data.org.description }}</div>
+          <div class="pub-tag">公开统计 · {{ data.stats.memberActive }}/{{ data.stats.memberTotal }} 名成员 · 仅计有效流水</div>
         </div>
-      </div>
 
-      <!-- 积分记录（按天折叠；跟随上方所选时间范围） -->
-      <div class="panel">
-        <div class="panel-head">
-          <span class="panel-title">积分记录<span v-if="hasRange" class="panel-tag" style="margin-left: 6px">{{ startDate }} ~ {{ endDate }}</span></span>
-          <span v-if="hasRange" class="panel-link" @click="clearRecRange">查看全部</span>
+        <!-- 一个页面只保留一个时间口径：排行、流水、统计同时切换 -->
+        <div class="period-bar">
+          <RangeChips
+            v-model:start="startDate"
+            v-model:end="endDate"
+            :keys="PUBLIC_RANGE_KEYS"
+            title="公示时间范围"
+            @change="onRangeChange"
+          />
+          <div class="period-note">
+            当前：{{ rangeLabel }}
+            <button v-if="startDate || endDate" class="period-all" @click="viewAllTime">看全部</button>
+          </div>
         </div>
-        <van-list :loading="recLoading" v-model:error="recListError" error-text="加载失败，点击重试" :finished="recFinished" finished-text="没有更多了">
-          <DayGroups v-model:active="recActive" :logs="recLogs">
-            <template #row="{ log }">
-              <div class="rec-row" @click="openRecDetail(log)">
-                <span class="rec-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
-                <span class="rec-note">{{ log.memberName }} · {{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template><span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></span>
-                <span class="rec-time">{{ new Date(log.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) }}</span>
+
+        <div class="pub-tabs" role="tablist" aria-label="公示内容">
+          <button :class="{ on: tab === 'rank' }" role="tab" :aria-selected="tab === 'rank'" @click="tab = 'rank'">
+            成员排行
+          </button>
+          <button :class="{ on: tab === 'logs' }" role="tab" :aria-selected="tab === 'logs'" @click="tab = 'logs'">
+            积分记录
+          </button>
+          <button :class="{ on: tab === 'overview' }" role="tab" :aria-selected="tab === 'overview'" @click="tab = 'overview'">
+            统计分析
+          </button>
+        </div>
+
+        <!-- 排行：公示页的核心内容，默认第一屏 -->
+        <div v-if="tab === 'rank'" class="tab-pane">
+          <div class="range-summary">
+            <div class="rs-cell">
+              <b :class="{ minus: data.range.net < 0 }">{{ data.range.net > 0 ? "+" : "" }}{{ data.range.net }}</b>
+              <span>{{ hasRange ? "本期净分" : "累计净分" }}</span>
+            </div>
+            <div class="rs-cell"><b>{{ data.range.memberCount }}</b><span>参与成员</span></div>
+            <div class="rs-cell"><b>{{ data.range.logCount }}</b><span>有效流水</span></div>
+          </div>
+          <div v-if="data.range.hasFilter && data.range.logCount === 0" class="range-empty">
+            <span>当前范围暂无积分流水</span>
+            <button @click="viewAllTime">看全部时间</button>
+          </div>
+
+          <div class="list-toolbar">
+            <van-search v-model="q" class="adv-search" placeholder="搜索成员姓名" shape="round" />
+            <button
+              v-if="cats && (cats.groups.length || cats.works.length || cats.templates.length || cats.slots.length)"
+              class="filter-btn"
+              :class="{ on: activeFilterCount }"
+              @click="openFilterSheet"
+            >
+              筛选<template v-if="activeFilterCount"> · {{ activeFilterCount }}</template>
+            </button>
+          </div>
+          <div v-if="activeFilterNames.length" class="active-filters">
+            <span v-for="n in activeFilterNames" :key="n" class="chip on">{{ n }}</span>
+            <span class="chip clear" @click="clearAllFilters">清除</span>
+          </div>
+
+          <div class="rank-sort">
+            <div class="seg">
+              <button :class="{ on: sortBy === 'rangeNet' }" @click="switchSort('rangeNet')">本期净分</button>
+              <button :class="{ on: sortBy === 'balance' }" @click="switchSort('balance')">累计余额</button>
+            </div>
+            <button class="order-btn" @click="switchOrder(rankOrder === 'desc' ? 'asc' : 'desc')">
+              {{ rankOrder === "desc" ? "从高到低" : "从低到高" }}
+            </button>
+          </div>
+
+          <div class="panel rank-panel">
+            <van-list
+              v-model:loading="rankLoading"
+              v-model:error="rankListError"
+              :finished="rankFinished"
+              :immediate-check="false"
+              error-text="加载失败，点击重试"
+              finished-text="没有更多了"
+              @load="loadRank()"
+            >
+              <div v-for="(m, i) in rank" :key="m.id" class="m-card rank-row" @click="openLogs(m)">
+                <span class="rank-no" :class="{ top: rankOrder === 'desc' && (m.rank ?? i + 1) <= 3 }">
+                  {{ m.rank ?? i + 1 }}
+                </span>
+                <div class="rank-info">
+                  <div class="rank-name">{{ m.name }}</div>
+                  <div class="rank-sub">
+                    {{ sortBy === "rangeNet" ? `余额 ${m.balance}` : `本期净分 ${m.rangeNet > 0 ? "+" : ""}${m.rangeNet}` }}
+                  </div>
+                </div>
+                <div class="rank-points">
+                  <span class="balance" :class="{ minus: (sortBy === 'rangeNet' ? m.rangeNet : m.balance) < 0 }">
+                    {{ sortBy === "rangeNet" ? (m.rangeNet > 0 ? "+" : "") + m.rangeNet : m.balance }}
+                  </span>
+                </div>
               </div>
-            </template>
-          </DayGroups>
-          <div v-if="!recFinished && !recLoading" class="load-more" @click="loadRec()">加载更多</div>
-          <div v-if="recErr && !recLogs.length" class="load-fail">
-            <van-empty image="error" description="流水加载失败" :image-size="50" />
-            <van-button size="small" round plain type="primary" @click="retryRec">重新加载</van-button>
+              <div v-if="rankErr && !rank.length" class="load-fail">
+                <van-empty image="error" description="排行加载失败" :image-size="50" />
+                <van-button size="small" round plain type="primary" @click="retryRank">重新加载</van-button>
+              </div>
+              <div v-else-if="rankFinished && !rank.length" class="load-fail">
+                <van-empty description="当前范围暂无成员数据" :image-size="60" />
+                <van-button v-if="startDate || endDate" size="small" round plain type="primary" @click="viewAllTime">看全部时间</van-button>
+              </div>
+            </van-list>
           </div>
-          <van-empty v-if="recFinished && !recLogs.length && !recErr" description="当前范围暂无积分记录" :image-size="50" />
-        </van-list>
-      </div>
-
-      <!-- 搜索 + 分类筛选 -->
-      <div class="adv-bar">
-        <van-search v-model="q" class="adv-search" placeholder="搜索成员姓名" shape="round" />
-        <div v-if="cats && (cats.groups.length || cats.works.length || cats.templates.length || cats.slots.length)" class="adv-chips">
-          <span class="chip" :class="{ on: activeFilterCount }" @click="showFilter = true">
-            分类筛选{{ activeFilterCount ? ` · ${activeFilterCount}` : "" }}
-          </span>
-          <span v-for="n in activeFilterNames" :key="n" class="chip on">{{ n }}</span>
-          <span v-if="activeFilterCount" class="chip clear" @click="clearAllFilters">清除</span>
+          <div class="pub-hint">点击成员查看该成员在「{{ rangeLabel }}」的流水</div>
         </div>
-      </div>
 
-      <!-- 排行 -->
-      <div class="rank-head">
-        <span class="rank-title">成员排行<span v-if="hasRange" class="rank-period">{{ startDate }}~{{ endDate }} 净分</span></span>
-        <div class="sort-chips">
-          <span class="chip" :class="{ on: sortBy === 'balance' }" @click="switchSort('balance')">按余额</span>
-          <span class="chip" :class="{ on: sortBy === 'rangeNet' }" @click="switchSort('rangeNet')">按净分</span>
-          <span class="chip" :class="{ on: rankOrder === 'desc' }" @click="switchOrder('desc')">降序</span>
-          <span class="chip" :class="{ on: rankOrder === 'asc' }" @click="switchOrder('asc')">升序</span>
-        </div>
-      </div>
-      <van-list v-model:loading="rankLoading" v-model:error="rankListError" error-text="加载失败，点击重试" :finished="rankFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadRank()">
-        <div v-for="(m, i) in rank" :key="m.id" class="m-card rank-row" @click="openLogs(m)">
-          <span class="rank-no" :class="{ top: (m.rank ?? i + 1) <= 3 }">{{ m.rank ?? i + 1 }}</span>
-          <div class="rank-info">
-            <div class="rank-name">{{ m.name }}</div>
-            <div v-if="m.description" class="rank-desc">{{ m.description }}</div>
+        <!-- 流水：与排行共享同一套时间/搜索/分类，按入账日展开 -->
+        <div v-else-if="tab === 'logs'" class="tab-pane">
+          <div class="list-toolbar">
+            <van-search v-model="q" class="adv-search" placeholder="搜索成员姓名" shape="round" />
+            <button
+              v-if="cats && (cats.groups.length || cats.works.length || cats.templates.length || cats.slots.length)"
+              class="filter-btn"
+              :class="{ on: activeFilterCount }"
+              @click="openFilterSheet"
+            >
+              筛选<template v-if="activeFilterCount"> · {{ activeFilterCount }}</template>
+            </button>
           </div>
-          <div class="rank-points">
-            <template v-if="sortBy === 'rangeNet'">
-              <span class="balance">{{ m.rangeNet > 0 ? "+" : "" }}{{ m.rangeNet }}</span>
-              <span class="net">余额 {{ m.balance }}</span>
-            </template>
-            <template v-else>
-              <span class="balance">{{ m.balance }}</span>
-            </template>
+          <div v-if="activeFilterNames.length" class="active-filters">
+            <span v-for="n in activeFilterNames" :key="n" class="chip on">{{ n }}</span>
+            <span class="chip clear" @click="clearAllFilters">清除</span>
+          </div>
+
+          <div class="panel records-panel">
+            <div class="panel-head">
+              <span class="panel-title">积分记录</span>
+              <span class="panel-tag">{{ rangeLabel }} · 按入账日</span>
+            </div>
+            <van-list
+              v-model:loading="recLoading"
+              v-model:error="recListError"
+              :finished="recFinished"
+              :immediate-check="false"
+              error-text="加载失败，点击重试"
+              finished-text="没有更多了"
+              @load="loadRec()"
+            >
+              <DayGroups v-model:active="recActive" :logs="recLogs" by="entry" order="desc">
+                <template #row="{ log }">
+                  <div class="rec-row" @click="openRecDetail(log)">
+                    <span class="rec-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
+                    <span class="rec-note">
+                      <b>{{ log.memberName }}</b>
+                      <span class="rec-desc">{{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template></span>
+                      <span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span>
+                    </span>
+                    <span class="rec-time">{{ new Date(log.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) }}</span>
+                  </div>
+                </template>
+              </DayGroups>
+              <div v-if="recErr && !recLogs.length" class="load-fail">
+                <van-empty image="error" description="流水加载失败" :image-size="50" />
+                <van-button size="small" round plain type="primary" @click="retryRec">重新加载</van-button>
+              </div>
+              <div v-else-if="recFinished && !recLogs.length" class="load-fail">
+                <van-empty description="当前范围暂无积分记录" :image-size="60" />
+                <van-button v-if="startDate || endDate" size="small" round plain type="primary" @click="viewAllTime">看全部时间</van-button>
+              </div>
+            </van-list>
           </div>
         </div>
-        <div v-if="rankErr && !rank.length" class="load-fail">
-          <van-empty image="error" description="排行加载失败" :image-size="50" />
-          <van-button size="small" round plain type="primary" @click="retryRank">重新加载</van-button>
-        </div>
-        <van-empty v-if="rankFinished && !rank.length && !rankErr" description="暂无成员数据" :image-size="70" />
-      </van-list>
-    </template>
 
-    <van-empty v-else description="组织不存在或未开启公示" />
-  </div>
+        <!-- 统计分析：内部管理分析降级到这里，不再挡住排行 -->
+        <div v-else class="tab-pane">
+          <div class="stat-grid">
+            <div class="stat-cell"><b>{{ data.stats.totalBalance }}</b><span>累计余额</span></div>
+            <div class="stat-cell"><b>{{ data.stats.totalEarned }}</b><span>累计发放</span></div>
+            <div class="stat-cell"><b>{{ data.stats.totalSpent }}</b><span>累计扣除</span></div>
+            <div class="stat-cell"><b>{{ data.stats.logCount }}</b><span>有效记录</span></div>
+          </div>
+          <div class="month-row">本月：+{{ data.stats.monthEarned }} / -{{ data.stats.monthSpent }}</div>
+          <div v-if="data.range.hasFilter" class="range-sum">
+            范围内：+{{ data.range.earned }} / -{{ data.range.spent }}（净 {{ data.range.net > 0 ? "+" : "" }}{{ data.range.net }}，{{ data.range.logCount }} 条，{{ data.range.memberCount }} 人）
+          </div>
+
+          <div v-if="alerts.length" class="panel">
+            <div class="panel-head">
+              <span class="panel-title">组织公告</span>
+              <span v-if="unreadCount" class="panel-tag alert-unread-tag">{{ unreadCount }} 条未读</span>
+            </div>
+            <div v-for="a in alerts" :key="a.id" class="alert-row" @click="openAlert(a)">
+              <span class="alert-title">
+                <i v-if="!pubReads.has(a.id)" class="alert-dot" />
+                {{ a.content.length > 50 ? a.content.slice(0, 50) + "…" : a.content }}
+              </span>
+              <span class="alert-meta">
+                <van-icon v-if="a.attachments?.length" name="paperclip" style="margin-right: 4px" />
+                {{ new Date(a.createdAt).toLocaleDateString() }}
+              </span>
+            </div>
+            <div class="alert-hint">公告内容仅供参考，数据以公示统计为准</div>
+          </div>
+
+          <div v-if="trend.length" class="panel">
+            <div class="panel-head"><span class="panel-title">全期趋势</span><span class="panel-tag">累计 {{ data.stats.totalBalance }}</span></div>
+            <div class="trend-wrap">
+              <svg :viewBox="`0 0 ${Math.max(trend.length * 16, 100)} 84`" preserveAspectRatio="none" class="trend-svg">
+                <line x1="0" y1="42" :x2="Math.max(trend.length * 16, 100)" y2="42" stroke="#ebedf0" stroke-width="1" />
+                <template v-for="(t, i) in trend" :key="t.date">
+                  <rect v-if="t.delta > 0" :x="i * 16 + 3" :y="42 - barH(t.delta)" width="10" :height="barH(t.delta)" rx="2" fill="#07c160" />
+                  <rect v-else-if="t.delta < 0" :x="i * 16 + 3" y="42" width="10" :height="barH(t.delta)" rx="2" fill="#ee0a24" />
+                </template>
+              </svg>
+              <div class="trend-labels">
+                <span v-for="t in trend.slice(-6)" :key="t.date">{{ t.date.slice(5) }}</span>
+              </div>
+            </div>
+            <div class="alert-hint">趋势为全期累计，不随上方时间范围变化</div>
+          </div>
+
+          <div v-if="tplRank.length" class="panel">
+            <div class="panel-head"><span class="panel-title">模板分布</span><span class="panel-tag">{{ rangeLabel }}</span></div>
+            <div v-for="t in tplRank" :key="t.name" class="bar-row">
+              <span class="bar-name" :title="t.name">{{ t.name }}</span>
+              <div class="bar-track">
+                <div class="bar-fill plus" :style="{ width: `${(t.earned / TPL_MAX) * 100}%` }" />
+                <div class="bar-fill minus" :style="{ width: `${(t.spent / TPL_MAX) * 100}%` }" />
+              </div>
+              <span class="bar-val">+{{ t.earned }}/-{{ t.spent }}</span>
+            </div>
+          </div>
+
+          <div v-if="slotRank.length" class="panel">
+            <div class="panel-head"><span class="panel-title">时段分布</span><span class="panel-tag">{{ rangeLabel }}</span></div>
+            <div v-for="s in slotRank" :key="s.name" class="bar-row">
+              <span class="bar-name" :title="s.name">{{ s.name }}</span>
+              <div class="bar-track">
+                <div class="bar-fill" :class="{ minus: s.points < 0 }" :style="{ width: `${(Math.abs(s.points) / SLOT_MAX) * 100}%` }" />
+              </div>
+              <span class="bar-val" :class="{ minus: s.points < 0 }">{{ s.points }} · {{ s.count }} 次</span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <span class="panel-title">数据导出</span>
+              <span v-if="exportMeta?.generatedAt" class="panel-tag">缓存 {{ fmtCacheTime(exportMeta.generatedAt) }}</span>
+            </div>
+            <div class="export-row" @click="downloadExport">
+              <span class="export-icon">📥</span>
+              <span class="export-main">
+                <b>导出公示表格（XLSX）</b>
+                <i>成员、积分流水、模板、时段等公开数据</i>
+              </span>
+              <van-loading v-if="exporting" size="16" />
+              <van-icon v-else name="arrow" class="export-arrow" />
+            </div>
+            <div class="alert-hint">全量缓存表格，不随上方时间范围/筛选变化；约每 {{ exportMeta?.ttlHours ?? 24 }} 小时更新</div>
+          </div>
+
+          <div class="panel pub-note">
+            <div class="panel-head"><span class="panel-title">公示口径</span></div>
+            <p>仅统计计入余额的有效流水；归档流水不参与排行/汇总。流水按入账日期筛选，补记记录会标注「发生」日期。</p>
+            <p>数据由组织管理者公开，如有疑问请联系组织管理员。</p>
+          </div>
+        </div>
+      </template>
+
+      <van-empty v-else description="组织不存在或未开启公示" />
+    </div>
   </van-pull-refresh>
 
-    <!-- 公告弹窗（公开模式：同款弹窗，已读存客户端） -->
-    <AlertPopup ref="apRef" :public-org-id="orgId" />
+  <!-- 公告弹窗（公开模式：同款弹窗，已读存客户端） -->
+  <AlertPopup ref="apRef" :public-org-id="orgId" />
 
-    <!-- 成员流水（高级查询：时间段 + 模板/时段） -->
-    <van-popup :show="showLogs" position="bottom" round :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
-      <div class="popup-title">{{ logsMember?.name }} 的积分流水（余额 {{ logsMember?.balance }}）</div>
-      <div v-if="logsMeta" class="popup-meta">
-        排名 {{ logsMeta.rank }}/{{ logsMeta.totalActive }} · 全部净 {{ logsMeta.rangeNet > 0 ? "+" : "" }}{{ logsMeta.rangeNet }}
-      </div>
-      <RangeChips v-model:start="logsStart" v-model:end="logsEnd" title="流水时间" @change="onLogsRange" />
-      <div v-if="cats" class="popup-filters">
-        <template v-if="cats.templates.length">
-          <div class="pf-label">模板</div>
-          <div class="pf-chips">
-            <span class="chip" :class="{ on: !logsTemplate }" @click="setLogsFilter('template', '')">全部</span>
-            <span v-for="t in cats.templates.slice(0, 12)" :key="t.id" class="chip" :class="{ on: logsTemplate === t.name }" @click="setLogsFilter('template', t.name)">{{ t.name }}</span>
-          </div>
-        </template>
-        <template v-if="cats.slots.length">
-          <div class="pf-label">时段</div>
-          <div class="pf-chips">
-            <span class="chip" :class="{ on: !logsSlot }" @click="setLogsFilter('slot', '')">全部</span>
-            <span v-for="s in cats.slots.slice(0, 12)" :key="s.id" class="chip" :class="{ on: logsSlot === s.name }" @click="setLogsFilter('slot', s.name)">{{ s.name }}</span>
-          </div>
-        </template>
-      </div>
-      <van-list v-model:loading="logsLoading" v-model:error="logsListError" error-text="加载失败，点击重试" :finished="logsFinished" finished-text="没有更多了" @update:loading="(v: boolean) => v && loadLogs()">
-        <DayGroups v-model:active="logsActive" :logs="logs">
-          <template #row="{ log }">
-            <div class="log-row" @click="openLogDetail(log)">
-              <span class="log-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
-              <span class="log-note">{{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template><span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></span>
-              <span class="log-time">{{ new Date(log.createdAt).toLocaleDateString() }}</span>
-            </div>
-          </template>
-        </DayGroups>
-        <div v-if="logsErr && !logs.length" class="load-fail">
-          <van-empty image="error" description="流水加载失败" :image-size="50" />
-          <van-button size="small" round plain type="primary" @click="retryLogs">重新加载</van-button>
+  <!-- 成员流水：默认继承页面范围；可只在本弹层切全部时间 -->
+  <van-popup :show="showLogs" position="bottom" round closeable :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
+    <div class="popup-title">{{ logsMember?.name }} 的积分流水（余额 {{ logsMember?.balance }}）</div>
+    <div v-if="logsMeta" class="popup-meta">
+      累计排名 {{ logsMeta.rank }}/{{ logsMeta.totalActive }} · 当前范围净 {{ logsMeta.rangeNet > 0 ? "+" : "" }}{{ logsMeta.rangeNet }}
+    </div>
+    <div class="popup-range">
+      <RangeChips v-model:start="logsStart" v-model:end="logsEnd" :keys="PUBLIC_RANGE_KEYS" title="流水时间" @change="onLogsRange" />
+      <button v-if="logsStart || logsEnd" class="period-all" @click="showAllTimeLogs">全部时间</button>
+    </div>
+    <div v-if="cats" class="popup-filters">
+      <template v-if="cats.templates.length">
+        <div class="pf-label">模板</div>
+        <div class="pf-chips">
+          <span class="chip" :class="{ on: !logsTemplate }" @click="setLogsFilter('template', '')">全部</span>
+          <span v-for="t in cats.templates.slice(0, 12)" :key="t.id" class="chip" :class="{ on: logsTemplate === t.name }" @click="setLogsFilter('template', t.name)">{{ t.name }}</span>
         </div>
-        <van-empty v-if="logsFinished && !logs.length && !logsErr" description="暂无流水" :image-size="50" />
-      </van-list>
-      <div class="log-tip">点击流水可查看完整备注</div>
-    </van-popup>
+      </template>
+      <template v-if="cats.slots.length">
+        <div class="pf-label">时段</div>
+        <div class="pf-chips">
+          <span class="chip" :class="{ on: !logsSlot }" @click="setLogsFilter('slot', '')">全部</span>
+          <span v-for="s in cats.slots.slice(0, 12)" :key="s.id" class="chip" :class="{ on: logsSlot === s.name }" @click="setLogsFilter('slot', s.name)">{{ s.name }}</span>
+        </div>
+      </template>
+    </div>
+    <van-list
+      v-model:loading="logsLoading"
+      v-model:error="logsListError"
+      :finished="logsFinished"
+      :immediate-check="false"
+      error-text="加载失败，点击重试"
+      finished-text="没有更多了"
+      @load="loadLogs()"
+    >
+      <DayGroups v-model:active="logsActive" :logs="logs" by="entry">
+        <template #row="{ log }">
+          <div class="log-row" @click="openLogDetail(log)">
+            <span class="log-point" :class="{ minus: log.point < 0 }">{{ log.point > 0 ? "+" : "" }}{{ log.point }}</span>
+            <span class="log-note">{{ log.note || log.templateName || "积分变动" }}<template v-if="log.slotName"> · {{ log.slotName }}</template><span v-if="log.logDate && fmtDate(log.logDate) !== fmtDate(log.createdAt)" class="log-bizdate">发生 {{ fmtDate(log.logDate) }}</span></span>
+            <span class="log-time">{{ new Date(log.createdAt).toLocaleDateString() }}</span>
+          </div>
+        </template>
+      </DayGroups>
+      <div v-if="logsErr && !logs.length" class="load-fail">
+        <van-empty image="error" description="流水加载失败" :image-size="50" />
+        <van-button size="small" round plain type="primary" @click="retryLogs">重新加载</van-button>
+      </div>
+      <van-empty v-if="logsFinished && !logs.length && !logsErr" description="当前范围暂无流水" :image-size="50" />
+    </van-list>
+    <div class="log-tip">点击流水可查看完整备注</div>
+  </van-popup>
 
-    <!-- 单条流水详情弹层 -->
-    <van-popup :show="showLogDetail" position="bottom" round style="max-height: 80vh" @update:show="(v: boolean) => !v && (showLogDetail = false)">
-      <div v-if="logDetail" class="log-detail">
-        <div class="ld-point" :class="{ minus: logDetail.point < 0 }">
-          {{ logDetail.point > 0 ? "+" : "" }}{{ logDetail.point }}<span class="ld-unit">分</span>
-        </div>
-        <div class="ld-grid">
-          <span class="k">成员</span><span>{{ detailName ?? logsMember?.name ?? "-" }}</span>
-          <span v-if="logDetail.logDate" class="k">发生日期</span><span v-if="logDetail.logDate">{{ fmtDate(logDetail.logDate) }}</span>
-          <span class="k">入账时间</span><span>{{ new Date(logDetail.createdAt).toLocaleString() }}</span>
-          <span class="k">模板</span><span>{{ logDetail.templateName || "未用模板" }}</span>
-          <span class="k">时段</span><span>{{ logDetail.slotName ? `${logDetail.slotName}（${logDetail.slotTime ?? ""}）` : "未标记时段" }}</span>
-          <span class="k">状态</span><span>{{ logDetail.active ? "计入余额" : "已归档（不计入余额）" }}</span>
-          <template v-if="logDetail.balanceBefore != null && logDetail.balanceAfter != null">
-            <span class="k">变动前余额</span><span>{{ logDetail.balanceBefore }}</span>
-            <span class="k">变动后余额</span><span>{{ logDetail.balanceAfter }}</span>
-          </template>
-          <template v-if="logDetail.note">
-            <span class="k">原因备注</span><span class="ld-note">{{ logDetail.note }}</span>
-          </template>
-          <template v-if="!logDetail.active && logDetail.archiveReason">
-            <span class="k">归档原因</span><span class="ld-note">{{ logDetail.archiveReason }}</span>
-          </template>
-        </div>
-        <div v-if="logDetail.events?.length" class="ld-events">
-          <div class="ld-events-title">变动记录（公开留痕）</div>
-          <div v-for="(ev, i) in logDetail.events" :key="`${ev.createdAt}-${i}`" class="ld-event-row">
-            <span class="ev-tag" :class="ev.type">{{ ev.type === "correct" ? "修正" : ev.type === "restore" ? "恢复" : "归档" }}</span>
-            <span class="ld-event-content">{{ ev.content || "—" }}</span>
-            <span class="ld-event-time">{{ new Date(ev.createdAt).toLocaleString() }}</span>
-          </div>
+  <!-- 单条流水详情弹层 -->
+  <van-popup :show="showLogDetail" position="bottom" round closeable style="max-height: 80vh" @update:show="(v: boolean) => !v && (showLogDetail = false)">
+    <div v-if="logDetail" class="log-detail">
+      <div class="ld-point" :class="{ minus: logDetail.point < 0 }">
+        {{ logDetail.point > 0 ? "+" : "" }}{{ logDetail.point }}<span class="ld-unit">分</span>
+      </div>
+      <div class="ld-grid">
+        <span class="k">成员</span><span>{{ detailName ?? logsMember?.name ?? "-" }}</span>
+        <span v-if="logDetail.logDate" class="k">发生日期</span><span v-if="logDetail.logDate">{{ fmtDate(logDetail.logDate) }}</span>
+        <span class="k">入账时间</span><span>{{ new Date(logDetail.createdAt).toLocaleString() }}</span>
+        <span class="k">模板</span><span>{{ logDetail.templateName || "未用模板" }}</span>
+        <span class="k">时段</span><span>{{ logDetail.slotName ? `${logDetail.slotName}（${logDetail.slotTime ?? ""}）` : "未标记时段" }}</span>
+        <span class="k">状态</span><span>{{ logDetail.active ? "计入余额" : "已归档（不计入余额）" }}</span>
+        <template v-if="logDetail.balanceBefore != null && logDetail.balanceAfter != null">
+          <span class="k">变动前余额</span><span>{{ logDetail.balanceBefore }}</span>
+          <span class="k">变动后余额</span><span>{{ logDetail.balanceAfter }}</span>
+        </template>
+        <template v-if="logDetail.note">
+          <span class="k">原因备注</span><span class="ld-note">{{ logDetail.note }}</span>
+        </template>
+        <template v-if="!logDetail.active && logDetail.archiveReason">
+          <span class="k">归档原因</span><span class="ld-note">{{ logDetail.archiveReason }}</span>
+        </template>
+      </div>
+      <div v-if="logDetail.events?.length" class="ld-events">
+        <div class="ld-events-title">变动记录（公开留痕）</div>
+        <div v-for="(ev, i) in logDetail.events" :key="`${ev.createdAt}-${i}`" class="ld-event-row">
+          <span class="ev-tag" :class="ev.type">{{ ev.type === "correct" ? "修正" : ev.type === "restore" ? "恢复" : "归档" }}</span>
+          <span class="ld-event-content">{{ ev.content || "—" }}</span>
+          <span class="ld-event-time">{{ new Date(ev.createdAt).toLocaleString() }}</span>
         </div>
       </div>
-    </van-popup>
+    </div>
+  </van-popup>
 
-    <!-- 分类筛选弹层 -->
-    <van-popup :show="showFilter" position="bottom" round :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showFilter = false)">
-      <div class="popup-title">分类筛选</div>
-      <div v-if="cats" class="filter-sheet">
-        <template v-if="cats.groups.length">
-          <div class="pf-label">分组</div>
-          <div class="pf-chips">
-            <span class="chip" :class="{ on: !filter.groupId }" @click="filter.groupId = ''">全部</span>
-            <span v-for="g in cats.groups" :key="g.id" class="chip" :class="{ on: filter.groupId === g.id }" @click="filter.groupId = filter.groupId === g.id ? '' : g.id">{{ g.name }}</span>
-          </div>
-        </template>
-        <template v-if="cats.works.length">
-          <div class="pf-label">工作</div>
-          <div class="pf-chips">
-            <span class="chip" :class="{ on: !filter.workId }" @click="filter.workId = ''">全部</span>
-            <span v-for="w in cats.works" :key="w.id" class="chip" :class="{ on: filter.workId === w.id }" @click="filter.workId = filter.workId === w.id ? '' : w.id">{{ w.name }}</span>
-          </div>
-        </template>
-        <template v-if="cats.templates.length">
-          <div class="pf-label">积分模板</div>
-          <div class="pf-chips">
-            <span class="chip" :class="{ on: !filter.template }" @click="filter.template = ''">全部</span>
-            <span v-for="t in cats.templates" :key="t.id" class="chip" :class="{ on: filter.template === t.name }" @click="filter.template = filter.template === t.name ? '' : t.name">{{ t.name }}</span>
-          </div>
-        </template>
-        <template v-if="cats.slots.length">
-          <div class="pf-label">时段</div>
-          <div class="pf-chips">
-            <span class="chip" :class="{ on: !filter.slot }" @click="filter.slot = ''">全部</span>
-            <span v-for="s in cats.slots" :key="s.id" class="chip" :class="{ on: filter.slot === s.name }" @click="filter.slot = filter.slot === s.name ? '' : s.name">{{ s.name }}</span>
-          </div>
-        </template>
-      </div>
-      <div class="filter-actions">
-        <van-button round block plain type="default" @click="clearAllFilters(); showFilter = false">清除全部</van-button>
-        <van-button round block type="primary" @click="loadRank(true); showFilter = false">确定</van-button>
-      </div>
-    </van-popup>
+  <!-- 分类筛选：草稿态，确定才生效 -->
+  <van-popup :show="showFilter" position="bottom" round closeable :style="{ height: '70vh' }" @update:show="(v: boolean) => !v && (showFilter = false)">
+    <div class="popup-title">分类筛选</div>
+    <div v-if="cats" class="filter-sheet">
+      <template v-if="cats.groups.length">
+        <div class="pf-label">分组</div>
+        <div class="pf-chips">
+          <span class="chip" :class="{ on: !filterDraft.groupId }" @click="filterDraft.groupId = ''">全部</span>
+          <span v-for="g in cats.groups" :key="g.id" class="chip" :class="{ on: filterDraft.groupId === g.id }" @click="filterDraft.groupId = filterDraft.groupId === g.id ? '' : g.id">{{ g.name }}</span>
+        </div>
+      </template>
+      <template v-if="cats.works.length">
+        <div class="pf-label">工作</div>
+        <div class="pf-chips">
+          <span class="chip" :class="{ on: !filterDraft.workId }" @click="filterDraft.workId = ''">全部</span>
+          <span v-for="w in cats.works" :key="w.id" class="chip" :class="{ on: filterDraft.workId === w.id }" @click="filterDraft.workId = filterDraft.workId === w.id ? '' : w.id">{{ w.name }}</span>
+        </div>
+      </template>
+      <template v-if="cats.templates.length">
+        <div class="pf-label">积分模板</div>
+        <div class="pf-chips">
+          <span class="chip" :class="{ on: !filterDraft.template }" @click="filterDraft.template = ''">全部</span>
+          <span v-for="t in cats.templates" :key="t.id" class="chip" :class="{ on: filterDraft.template === t.name }" @click="filterDraft.template = filterDraft.template === t.name ? '' : t.name">{{ t.name }}</span>
+        </div>
+      </template>
+      <template v-if="cats.slots.length">
+        <div class="pf-label">时段</div>
+        <div class="pf-chips">
+          <span class="chip" :class="{ on: !filterDraft.slot }" @click="filterDraft.slot = ''">全部</span>
+          <span v-for="s in cats.slots" :key="s.id" class="chip" :class="{ on: filterDraft.slot === s.name }" @click="filterDraft.slot = filterDraft.slot === s.name ? '' : s.name">{{ s.name }}</span>
+        </div>
+      </template>
+    </div>
+    <div class="filter-actions">
+      <van-button round block plain type="default" @click="clearFilterDraft">清除</van-button>
+      <van-button round block type="primary" @click="applyFilterSheet">确定</van-button>
+    </div>
+  </van-popup>
 </template>
 
 <style scoped>
@@ -869,8 +1069,8 @@ onMounted(() => {
   background: #f7f8fa;
   padding-bottom: 30px;
 }
-.pub-head { background: linear-gradient(135deg, #1989fa, #4a9bff); color: #fff; padding: 26px 20px 22px; }
-.pub-org { font-size: 22px; font-weight: 700; }
+.pub-head { background: linear-gradient(135deg, #1989fa, #4a9bff); color: #fff; padding: 20px 16px 16px; }
+.pub-org { font-size: 20px; font-weight: 700; }
 .pub-desc { font-size: 13px; opacity: 0.85; margin-top: 6px; }
 .pub-tag { font-size: 11px; opacity: 0.75; margin-top: 10px; }
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 12px; margin-top: -14px; }
@@ -1016,4 +1216,47 @@ onMounted(() => {
 .gate-tip.gate-err { color: #ee0a24; }
 .list-fill { min-height: calc(100vh - 320px); }
 .load-more { text-align: center; padding: 14px 0 18px; font-size: 13px; color: #1989fa; }
+
+/* ---------- 2026 公示页重排：单一时间口径 + Tabs ---------- */
+.period-bar { background: #fff; border-bottom: 1px solid #f2f3f5; padding: 2px 0 6px; }
+.period-note { display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 11px; color: #969799; }
+.period-all { border: 0; background: transparent; color: #1989fa; font-size: 12px; padding: 2px 4px; }
+.pub-tabs { position: sticky; top: 0; z-index: 20; display: flex; background: #fff; border-bottom: 1px solid #ebedf0; }
+.pub-tabs button { flex: 1; border: 0; background: transparent; padding: 13px 0 11px; font-size: 14px; color: #646566; position: relative; }
+.pub-tabs button.on { color: #1989fa; font-weight: 600; }
+.pub-tabs button.on::after { content: ""; position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: 24px; height: 3px; border-radius: 2px; background: #1989fa; }
+.tab-pane { padding-top: 2px; }
+.range-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px; }
+.rs-cell { background: #fff; border-radius: 10px; padding: 10px 6px; text-align: center; }
+.rs-cell b { display: block; font-size: 18px; color: #323233; }
+.rs-cell b.minus { color: #ee0a24; }
+.rs-cell span { font-size: 11px; color: #969799; }
+.list-toolbar { display: flex; align-items: center; gap: 8px; padding-right: 12px; }
+.list-toolbar .adv-search { flex: 1; padding-left: 0; }
+.filter-btn { flex: none; border: 1px solid #ebedf0; border-radius: 16px; background: #fff; color: #323233; font-size: 12px; padding: 7px 12px; }
+.filter-btn.on { border-color: #1989fa; color: #1989fa; background: #e8f3ff; }
+.active-filters { display: flex; gap: 6px; overflow-x: auto; padding: 0 12px 6px; scrollbar-width: none; }
+.active-filters::-webkit-scrollbar { display: none; }
+.rank-sort { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px 8px; }
+.seg { display: flex; background: #f2f3f5; border-radius: 8px; padding: 2px; }
+.seg button { border: 0; background: transparent; color: #646566; font-size: 12px; padding: 5px 11px; border-radius: 6px; }
+.seg button.on { background: #fff; color: #1989fa; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+.order-btn { border: 0; background: transparent; color: #646566; font-size: 12px; padding: 5px 2px; }
+.rank-sub { font-size: 11px; color: #969799; margin-top: 2px; }
+.rank-panel { padding: 6px 10px 10px; }
+.rank-panel .rank-row { padding: 9px 10px; margin-bottom: 6px; border-radius: 10px; }
+.rank-panel .rank-row:last-child { margin-bottom: 0; }
+.rank-panel .rank-name { font-size: 14px; }
+.rank-panel .balance { font-size: 16px; }
+.rank-panel .rank-no { width: 22px; font-size: 13px; }
+.range-empty { margin: 0 12px 8px; padding: 9px 12px; border-radius: 8px; background: #fff7e6; color: #ad6800; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.range-empty button { border: 0; background: transparent; color: #1989fa; font-size: 12px; flex: none; }
+.records-panel { padding-top: 2px; }
+.records-panel .panel-head { padding: 10px 14px 4px; }
+.rec-note { flex: 1; min-width: 0; font-size: 12px; color: #323233; display: flex; flex-direction: column; gap: 1px; }
+.rec-desc { font-size: 11px; color: #969799; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pub-note p { margin: 0 14px 8px; font-size: 12px; color: #969799; line-height: 1.7; }
+.popup-range { display: flex; align-items: center; padding-right: 12px; }
+.popup-range .range-chips { flex: 1; }
+.log-detail { max-height: 80vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 </style>

@@ -927,8 +927,20 @@ export const orgApi = {
   publicLogDetail: (orgId: string, logId: string) =>
     request<PublicLogDetail>({ method: "GET", url: `/org/public/${orgId}/log/${logId}` }),
   /** 公示页：全组织积分记录流（免登录，分页，仅 active 流水） */
-  publicLogs: (orgId: string, params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }) =>
-    request<PublicLogsData>({ method: "GET", url: `/org/public/${orgId}/logs`, params }),
+  publicLogs: (
+    orgId: string,
+    params?: {
+      page?: number;
+      pageSize?: number;
+      startDate?: string;
+      endDate?: string;
+      q?: string;
+      groupId?: string;
+      workId?: string;
+      template?: string;
+      slot?: string;
+    }
+  ) => request<PublicLogsData>({ method: "GET", url: `/org/public/${orgId}/logs`, params }),
   /** 公示页：组织公告（免登录，需 public token；已读由客户端 localStorage 按公告 id 记录） */
   publicAlerts: (orgId: string) => request<{ list: Alert[] }>({ method: "GET", url: `/org/public/${orgId}/alerts` }),
   /** 公示页：XLSX 导出元信息（服务器缓存表格的生成时间；不触发生成） */

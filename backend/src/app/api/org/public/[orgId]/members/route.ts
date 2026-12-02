@@ -47,23 +47,37 @@ export async function GET(
     if (endAt) createdAt.lte = endAt;
     const inRange = Object.keys(createdAt).length > 0;
 
-    // 范围内净分（仅 active 流水，归档不进入计算）
+    // 范围内净分：与筛选后的流水同口径（仅 active；模板+时段同时选时是 AND，不能只取最后一个）
+    const logFilter: Record<string, unknown> = {
+      active: true,
+      ...(inRange ? { createdAt } : {}),
+      ...(template ? { pointTemplate: { name: template } } : {}),
+      ...(slot ? { timeSlot: { name: slot } } : {}),
+    };
     const grouped = await prisma.pointLog.groupBy({
       by: ["orgMemberId"],
-      where: { orgId, active: true, ...(inRange ? { createdAt } : {}) },
+      where: { orgId, ...logFilter },
       _sum: { point: true },
     });
     const rangeNetMap = new Map(grouped.map((g) => [g.orgMemberId, g._sum.point ?? 0]));
 
-    // 高级筛选：姓名 / 分组 / 工作 / 模板 / 时段（后两者 = 范围内有相关 active 流水）；归档成员不进公示榜
+    // 高级筛选：姓名 / 分组 / 工作 / 模板 / 时段（模板+时段必须同一个 some 内 AND，之前两次赋值会互相覆盖）；归档成员不进公示榜
     const memberWhere: Record<string, unknown> = { orgId, active: true };
     const nameKws = splitKeywords(q);
     if (nameKws.length) memberWhere.OR = nameKws.map((kw) => ({ name: { contains: kw } }));
     if (groupId || workId) {
       memberWhere.groupMembers = { some: { ...(groupId && { groupId }), ...(workId && { workTemplateId: workId }) } };
     }
-    if (template) memberWhere.pointLogs = { some: { active: true, ...(inRange ? { createdAt } : {}), pointTemplate: { name: template } } };
-    if (slot) memberWhere.pointLogs = { some: { active: true, ...(inRange ? { createdAt } : {}), timeSlot: { name: slot } } };
+    if (template || slot) {
+      memberWhere.pointLogs = {
+        some: {
+          active: true,
+          ...(inRange ? { createdAt } : {}),
+          ...(template ? { pointTemplate: { name: template } } : {}),
+          ...(slot ? { timeSlot: { name: slot } } : {}),
+        },
+      };
+    }
 
     const members = await prisma.orgMember.findMany({
       where: memberWhere,

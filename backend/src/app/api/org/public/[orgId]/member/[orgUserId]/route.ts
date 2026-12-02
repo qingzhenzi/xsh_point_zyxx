@@ -63,7 +63,15 @@ export async function GET(
       }),
       prisma.pointLog.groupBy({
         by: ["orgMemberId"],
-        where: { orgId, orgMemberId: orgUserId, active: true },
+        // rangeNet 必须与成员流水使用同一套日期/模板/时段条件，否则弹层顶部净分与列表对不上
+        where: {
+          orgId,
+          orgMemberId: orgUserId,
+          active: true,
+          ...(Object.keys(createdAt).length ? { createdAt } : {}),
+          ...(template ? { pointTemplate: { name: template } } : {}),
+          ...(slot ? { timeSlot: { name: slot } } : {}),
+        },
         _sum: { point: true },
       }),
     ]);
