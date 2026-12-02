@@ -42,7 +42,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     if (endAt) createdAt.lte = endAt;
 
     // 与排行榜同一套公开筛选：姓名 / 分组 / 工作 / 模板 / 时段（模板+时段为 AND）
-    const memberWhere: Record<string, unknown> = {};
+    // 公示流水的成员口径 = 在册；归档成员的流水不进入公开列表/计数
+    const memberWhere: Record<string, unknown> = { active: true };
     const nameKws = splitKeywords(q);
     if (nameKws.length) memberWhere.OR = nameKws.map((kw) => ({ name: { contains: kw } }));
     if (groupId || workId) {
@@ -54,7 +55,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
       ...(Object.keys(createdAt).length ? { createdAt } : {}),
       ...(template ? { pointTemplate: { name: template } } : {}),
       ...(slot ? { timeSlot: { name: slot } } : {}),
-      ...(Object.keys(memberWhere).length ? { orgMember: { is: memberWhere } } : {}),
+      orgMember: { is: memberWhere },
     };
     const [total, list] = await Promise.all([
       prisma.pointLog.count({ where }),

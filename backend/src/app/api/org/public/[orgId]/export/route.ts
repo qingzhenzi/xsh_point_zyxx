@@ -71,7 +71,8 @@ async function buildPublicXlsx(orgId: string, orgName: string): Promise<Buffer> 
     prisma.workTemplate.findMany({ where: { orgId, active: true }, orderBy: { createdAt: "asc" }, take: TABLE_CAP }),
     prisma.groupPreset.findMany({ where: { orgId, active: true }, orderBy: { createdAt: "asc" }, take: TABLE_CAP }),
     prisma.pointLog.findMany({
-      where: { orgId, active: true },
+      // 归档成员不计入公示导出（与统计/排行/流水口径一致）
+      where: { orgId, active: true, orgMember: { active: true } },
       include: {
         orgMember: { select: { name: true } },
         pointTemplate: { select: { name: true } },
@@ -83,12 +84,12 @@ async function buildPublicXlsx(orgId: string, orgName: string): Promise<Buffer> 
     // 累计获得/扣除：启用流水的正负分汇总
     prisma.pointLog.groupBy({
       by: ["orgMemberId"],
-      where: { orgId, active: true, point: { gt: 0 } },
+      where: { orgId, active: true, orgMember: { active: true }, point: { gt: 0 } },
       _sum: { point: true },
     }),
     prisma.pointLog.groupBy({
       by: ["orgMemberId"],
-      where: { orgId, active: true, point: { lt: 0 } },
+      where: { orgId, active: true, orgMember: { active: true }, point: { lt: 0 } },
       _sum: { point: true },
     }),
     prisma.alert.findMany({ where: { orgId, active: true }, orderBy: { createdAt: "desc" }, take: TABLE_CAP }),

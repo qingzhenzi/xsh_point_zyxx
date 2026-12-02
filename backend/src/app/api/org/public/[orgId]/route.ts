@@ -99,7 +99,8 @@ export async function GET(
     const [memberTotal, memberActive, balanceAgg, totalAgg, monthAgg, trendRows, rangeLogs] = await Promise.all([
       prisma.orgMember.count({ where: { orgId } }),
       prisma.orgMember.count({ where: { orgId, active: true } }),
-      prisma.point.aggregate({ where: { orgId }, _sum: { point: true } }),
+      // 公示口径 = 在册成员，归档成员的余额不进入公示总额（否则 42 人排行之和会小于总余额）
+      prisma.point.aggregate({ where: { orgId, orgMember: { active: true } }, _sum: { point: true } }),
       // 总量/月度/趋势全部交给 SQL 聚合，不再把全部流水拉进内存
       prisma.$queryRaw<SumRow[]>`
         SELECT
@@ -108,6 +109,7 @@ export async function GET(
           COUNT(*)::int AS cnt
         FROM point_log
         WHERE org_id = ${orgId} AND active = true
+          AND EXISTS (SELECT 1 FROM org_member m WHERE m.id = point_log.org_member_id AND m.active = true)
       `,
       prisma.$queryRaw<SumRow[]>`
         SELECT
@@ -116,18 +118,21 @@ export async function GET(
           COUNT(*)::int AS cnt
         FROM point_log
         WHERE org_id = ${orgId} AND active = true AND created_at >= ${monthStart}
+          AND EXISTS (SELECT 1 FROM org_member m WHERE m.id = point_log.org_member_id AND m.active = true)
       `,
       prisma.$queryRaw<{ day: string; delta: number }[]>`
         SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
                COALESCE(SUM(point), 0)::float8 AS delta
         FROM point_log
         WHERE org_id = ${orgId} AND active = true
+          AND EXISTS (SELECT 1 FROM org_member m WHERE m.id = point_log.org_member_id AND m.active = true)
         GROUP BY 1
         ORDER BY 1
       `,
       // 范围内 active 流水（模板/时段分布、范围统计与范围榜）
       prisma.pointLog.findMany({
-        where: { orgId, active: true, ...(inRange ? { createdAt } : {}) },
+        // 归档成员不进入公开统计/模板/时段分布
+        where: { orgId, active: true, orgMember: { active: true }, ...(inRange ? { createdAt } : {}) },
         select: { orgMemberId: true, point: true, timeSlot: { select: { name: true } }, pointTemplate: { select: { name: true } } },
       }),
     ]);
