@@ -14,7 +14,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     const { orgId } = await params;
     // 公示页防刷：需持有 altcha 验证后签发的访问令牌
     const memberPass = await isOrgAuthenticatedUser(orgId);
-    const gated = memberPass ? null : publicAccessGuard(req, orgId);
+    const gated = memberPass ? null : await publicAccessGuard(req, orgId);
     if (gated) return gated;
     const org = await prisma.org.findUnique({ where: { id: orgId }, select: { id: true, active: true, publicStats: true } });
     if (!org || !org.active || (!org.publicStats && !memberPass)) return fail("该组织未公开分析页", 404);

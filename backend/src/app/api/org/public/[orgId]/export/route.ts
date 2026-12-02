@@ -218,7 +218,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ orgId: s
     if (blocked) return blocked;
     const { orgId } = await params;
     const memberPass = await isOrgAuthenticatedUser(orgId);
-    const gated = memberPass ? null : publicAccessGuard(req, orgId);
+    const gated = memberPass ? null : await publicAccessGuard(req, orgId);
     if (gated) return gated;
     const org = await prisma.org.findUnique({
       where: { id: orgId },

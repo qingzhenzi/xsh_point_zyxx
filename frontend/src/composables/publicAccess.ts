@@ -17,9 +17,43 @@ export function usePublicAccess(orgId: string) {
   const accessHint = ref(""); // 访客端自定义提示文案（组织设置；空 = 默认文案）
 
   const TOKEN_KEY = `public-token:${orgId}`;
+  const NONCE_KEY = `public-nonce:${orgId}`;
+
+  /** 每个标签页独立随机 nonce；token 只认这个 nonce（旧页面回退 x-client-id） */
+  function randomNonce(): string {
+    const c = globalThis.crypto;
+    if (c && typeof c.randomUUID === "function") return c.randomUUID();
+    const bytes = new Uint8Array(16);
+    if (c && typeof c.getRandomValues === "function") c.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function getNonce(): string {
+    try {
+      const old = sessionStorage.getItem(NONCE_KEY);
+      if (old && /^[A-Za-z0-9_-]{8,128}$/.test(old)) return old;
+      const n = randomNonce();
+      sessionStorage.setItem(NONCE_KEY, n);
+      return n;
+    } catch {
+      return randomNonce();
+    }
+  }
 
   function hasToken(): boolean {
-    return !!sessionStorage.getItem(TOKEN_KEY);
+    try {
+      const token = sessionStorage.getItem(TOKEN_KEY);
+      const nonce = sessionStorage.getItem(NONCE_KEY);
+      if (token && !nonce) {
+        // 旧 token 没有浏览器绑定，后端会拒绝；直接清掉走重新验证，避免多一次 401
+        sessionStorage.removeItem(TOKEN_KEY);
+        return false;
+      }
+      return !!token && !!nonce;
+    } catch {
+      return false;
+    }
   }
 
   /** 进入页面/重试前调用：本地无令牌直接进入验证状态（不发无用请求） */
@@ -37,6 +71,8 @@ export function usePublicAccess(orgId: string) {
   async function onAltchaVerified(payload: string, code?: string): Promise<boolean> {
     verifying.value = true;
     try {
+      // 必须在请求前生成并写入：http 拦截器会把它作为 x-public-nonce 发给 access 接口
+      getNonce();
       const { token } = await orgApi.publicAccess(orgId, payload, code);
       sessionStorage.setItem(TOKEN_KEY, token);
       needVerify.value = false;

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { verifyAltcha } from "@/lib/altcha";
-import { issuePublicToken } from "@/lib/publicToken";
+import { issuePublicToken, publicBindingFromRequest } from "@/lib/publicToken";
 import { guardPublic, clientIp, hit } from "@/lib/ratelimit";
 import { ok, fail, handleError, zodMessage } from "@/lib/response";
 import { getSetting } from "@/lib/settings";
@@ -11,6 +11,8 @@ const schema = z.object({
   altcha: z.string().min(1, "缺少人机验证数据"),
   /** 公开页访问密码（组织开启密码访问时必填） */
   code: z.string().min(1).max(64).optional(),
+  /** 非浏览器客户端可显式传绑定值；官方前端由 x-public-nonce / x-client-id 头提供 */
+  nonce: z.string().min(8).max(128).optional(),
 });
 
 /** 公开页密码哈希：组织 id 作盐，防彩虹表 */
@@ -57,10 +59,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ orgId: 
       return fail("访问密码不正确", 401, { needCode: true, hint: org.publicAccessHint ?? null });
     }
 
+    // 浏览器绑定：优先新 nonce 头，旧页面回退 x-client-id；两者都没有则拒绝，避免签发可随意转移的 token
+    const binding = publicBindingFromRequest(req, parsed.data.nonce);
+    if (!binding) return fail("缺少浏览器标识，请刷新页面后重试", 400);
+
     // 验证有效期：组织覆盖 > 系统设置 > 默认（设置层已做范围与默认值校验）
     const rawSys = await getSetting("public_verify_ttl_min");
     const sysMin = rawSys === "" ? 30 : Number(rawSys);
-    return ok(issuePublicToken(orgId, org.publicVerifyTtlMin ?? (Number.isFinite(sysMin) ? sysMin : 30)));
+    return ok(issuePublicToken(orgId, org.publicVerifyTtlMin ?? (Number.isFinite(sysMin) ? sysMin : 30), binding));
   } catch (e) {
     return handleError(e, "org/public/access");
   }

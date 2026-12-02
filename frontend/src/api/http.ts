@@ -178,6 +178,9 @@ http.interceptors.request.use((config) => {
   if (orgMatch) {
     const token = ssGet(`public-token:${orgMatch[1]}`);
     if (token) config.headers.set("x-public-token", token);
+    // 浏览器 nonce：token 绑定这个值；旧页面没有 nonce 时后端回退 x-client-id
+    const nonce = ssGet(`public-nonce:${orgMatch[1]}`);
+    if (nonce) config.headers.set("x-public-nonce", nonce);
   }
   return config;
 });
