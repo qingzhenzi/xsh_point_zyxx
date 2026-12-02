@@ -3,7 +3,7 @@ import { guardPublic } from "@/lib/ratelimit";
 import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
-import { parseDayParam, INVALID_DATE_MESSAGE } from "@/lib/date-param";
+import { buildPublicDateFilter } from "@/lib/publicDate";
 import { splitKeywords } from "@/lib/keywords";
 
 /**
@@ -32,25 +32,19 @@ export async function GET(
     const { page, pageSize, skip, take } = getPagination(searchParams);
     const sort = searchParams.get("sort") === "balance" ? "balance" : "rangeNet";
 
-    const startDate = searchParams.get("startDate") || undefined;
-    const endDate = searchParams.get("endDate") || undefined;
     const q = (searchParams.get("q") || "").trim();
     const groupId = searchParams.get("groupId") || undefined;
     const workId = searchParams.get("workId") || undefined;
     const template = (searchParams.get("template") || "").trim();
     const slot = (searchParams.get("slot") || "").trim();
-    const createdAt: { gte?: Date; lte?: Date } = {};
-    const startAt = parseDayParam(startDate, false);
-    const endAt = parseDayParam(endDate, true);
-    if (startAt === null || endAt === null) return fail(INVALID_DATE_MESSAGE, 400);
-    if (startAt) createdAt.gte = startAt;
-    if (endAt) createdAt.lte = endAt;
-    const inRange = Object.keys(createdAt).length > 0;
+    const dateFilter = buildPublicDateFilter(searchParams);
+    if ("error" in dateFilter) return fail(dateFilter.error, 400);
+    const { where: dateWhere } = dateFilter;
 
     // 范围内净分：与筛选后的流水同口径（仅 active；模板+时段同时选时是 AND，不能只取最后一个）
     const logFilter: Record<string, unknown> = {
       active: true,
-      ...(inRange ? { createdAt } : {}),
+      ...dateWhere,
       ...(template ? { pointTemplate: { name: template } } : {}),
       ...(slot ? { timeSlot: { name: slot } } : {}),
     };
@@ -72,7 +66,7 @@ export async function GET(
       memberWhere.pointLogs = {
         some: {
           active: true,
-          ...(inRange ? { createdAt } : {}),
+          ...dateWhere,
           ...(template ? { pointTemplate: { name: template } } : {}),
           ...(slot ? { timeSlot: { name: slot } } : {}),
         },

@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { guardPublic } from "@/lib/ratelimit";
 import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { ok, fail, handleError } from "@/lib/response";
-import { parseDayParam, INVALID_DATE_MESSAGE } from "@/lib/date-param";
+import { buildPublicDateFilter } from "@/lib/publicDate";
 
 /**
  * 公开统计内存缓存（免登录接口最重查询：全组织流水拉取+聚合）。
@@ -71,19 +71,13 @@ export async function GET(
     if (!org || !org.active || (!org.publicStats && !memberPass)) return fail("该组织未公开分析页", 404);
 
     const { searchParams } = new URL(req.url);
-    const startDate = searchParams.get("startDate") || undefined;
-    const endDate = searchParams.get("endDate") || undefined;
-    // 时间范围（可选，不传 = 全部）：先校验格式，非法输入返回 400 而不是让 Prisma 抛 500
-    const startAt = parseDayParam(startDate, false);
-    const endAt = parseDayParam(endDate, true);
-    if (startAt === null || endAt === null) return fail(INVALID_DATE_MESSAGE, 400);
-    const createdAt: { gte?: Date; lte?: Date } = {};
-    if (startAt) createdAt.gte = startAt;
-    if (endAt) createdAt.lte = endAt;
-    const inRange = Object.keys(createdAt).length > 0;
+    // 日期口径：createdAt（默认）/ logDate（业务发生日，空值回退入账时间）
+    const dateFilter = buildPublicDateFilter(searchParams);
+    if ("error" in dateFilter) return fail(dateFilter.error, 400);
+    const { startDate, endDate, dateField, inRange, where: dateWhere } = dateFilter;
 
     // 命中缓存直接返回（同组织同指纹同范围 60 秒内不重复聚合；写入后指纹变化自动失效）
-    const cacheKey = `${orgId}|${await statsFingerprint(orgId)}|${startDate ?? ""}|${endDate ?? ""}`;
+    const cacheKey = `${orgId}|${await statsFingerprint(orgId)}|${dateField}|${startDate ?? ""}|${endDate ?? ""}`;
     const cached = statsCacheGet(cacheKey);
     if (cached) return ok(cached.body);
 
@@ -132,7 +126,7 @@ export async function GET(
       // 范围内 active 流水（模板/时段分布、范围统计与范围榜）
       prisma.pointLog.findMany({
         // 归档成员不进入公开统计/模板/时段分布
-        where: { orgId, active: true, orgMember: { active: true }, ...(inRange ? { createdAt } : {}) },
+        where: { orgId, active: true, orgMember: { active: true }, ...dateWhere },
         select: { orgMemberId: true, point: true, timeSlot: { select: { name: true } }, pointTemplate: { select: { name: true } } },
       }),
     ]);

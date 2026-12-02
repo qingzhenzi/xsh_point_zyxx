@@ -14,7 +14,7 @@ import { hydrateList, hydrateObj, saveList, writeCache } from "@app/utils/dataCa
 import { getPubReads, addPubRead } from "@/utils/alertReads";
 import RangeChips from "@app/components/RangeChips.vue";
 import DayGroups from "@app/components/DayGroups.vue";
-import { dayKey } from "@app/utils/day";
+import { dayKey, logDayKey } from "@app/utils/day";
 import TrendPanel from "@app/components/public/TrendPanel.vue";
 import DistributionPanel from "@app/components/public/DistributionPanel.vue";
 import ExportPanel from "@app/components/public/ExportPanel.vue";
@@ -29,6 +29,12 @@ const fp = (n: number, sign = false) => fmtPoint(n, { sign, minDp: 1 });
 type PublicTab = "rank" | "logs" | "overview";
 /** 默认先看排行：公示页的核心任务是“谁多少分”，不是内部管理分析 */
 const tab = ref<PublicTab>("rank");
+/** 日期口径：业务发生日（默认，能对上 Excel 的“截至 11/28”）/ 入账日 */
+type DateField = "logDate" | "createdAt";
+const dateField = ref<DateField>("logDate");
+const dateFieldLabel = computed(() => (dateField.value === "logDate" ? "按发生日" : "按入账日"));
+const showEndCal = ref(false);
+const calMax = new Date();
 
 const data = ref<PublicOrgStatsData | null>(null);
 const rank = ref<PublicMemberRankItem[]>([]);
@@ -79,7 +85,7 @@ function hydratePublic() {
     hadRec = hydrateList(`pub:rec:${orgId}`, { list: recLogs, finished: recFinished, page: recPage });
     if (hadRec) {
       resumeRec = recPage.value;
-      recActive.value = allEntryDays(recLogs.value);
+      recActive.value = allRecDays(recLogs.value);
     }
   }
   // 有任一缓存：关骨架屏直接展示，后台拉新覆盖
@@ -211,6 +217,7 @@ const PUBLIC_RANGE_KEYS = ["today", "7d", "thisMonth", "lastMonth", "all", "cust
 const rangeParams = () => ({
   ...(startDate.value && { startDate: startDate.value }),
   ...(endDate.value && { endDate: endDate.value }),
+  dateField: dateField.value,
 });
 /** 选定范围后：排行默认切到「按时期净分」（排行=所选时期）；清除范围时保持用户手选的排序 */
 let rangeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -224,6 +231,28 @@ function onRangeChange({ start, end }: { start: string; end: string }) {
     loadRank(true);
     loadRec(true); // 积分记录跟随主页时间范围
   }, 300);
+}
+
+/** 切换日期口径：业务发生日 / 入账日 */
+function setDateField(k: DateField) {
+  if (dateField.value === k) return;
+  dateField.value = k;
+  load();
+  loadRank(true);
+  loadRec(true);
+  if (showLogs.value) loadLogs(true);
+}
+
+/** 只设结束日期：用于“截至 11/28”这种历史快照 */
+function openEndPicker() {
+  showEndCal.value = true;
+}
+function onEndConfirm(d: Date) {
+  showEndCal.value = false;
+  startDate.value = "";
+  endDate.value = ymd(d);
+  dateField.value = "logDate";
+  onRangeChange({ start: "", end: endDate.value });
 }
 
 let loadSeq = 0;
@@ -453,6 +482,7 @@ async function loadLogs(reset = false) {
       pageSize: 20,
       ...(logsStart.value && { startDate: logsStart.value }),
       ...(logsEnd.value && { endDate: logsEnd.value }),
+      dateField: dateField.value,
       ...(logsTemplate.value && { template: logsTemplate.value }),
       ...(logsSlot.value && { slot: logsSlot.value }),
     });
@@ -461,7 +491,7 @@ async function loadLogs(reset = false) {
     logs.value = reset ? d.list : [...logs.value, ...d.list];
     if (logs.value.length >= d.total || d.list.length < 20) logsFinished.value = true;
     else logsPage.value += 1;
-    const logDays = [...new Set(logs.value.map((l) => dayKey(l.createdAt)))].sort().reverse();
+    const logDays = [...new Set(logs.value.map((l) => (dateField.value === "logDate" ? logDayKey(l) : dayKey(l.createdAt))))].sort().reverse();
     logsActive.value = reset ? logDays : [...new Set([...logsActive.value, ...logDays])];
   } catch {
     if (mySeq !== logsSeq) return;
@@ -495,9 +525,9 @@ const recFinished = ref(false);
 const REC_PAGE = 50;
 const recActive = ref<string[]>([]);
 
-/** 公开页记录按入账日分组：默认展开已加载的全部天，避免用户逐天点开 */
-function allEntryDays(list: { createdAt: string }[]) {
-  return [...new Set(list.map((l) => dayKey(l.createdAt)))].sort().reverse();
+/** 公开页记录按当前日期口径分组：默认展开已加载的全部天，避免用户逐天点开 */
+function allRecDays(list: { createdAt: string; logDate?: string | null }[]) {
+  return [...new Set(list.map((l) => (dateField.value === "logDate" ? logDayKey(l) : dayKey(l.createdAt))))].sort().reverse();
 }
 
 const recErr = ref(false); // 首屏失败（错误空态 + 重试）
@@ -535,7 +565,7 @@ async function loadRec(reset = false) {
       }
       resumeRec = 0;
     }
-    const recDays = allEntryDays(recLogs.value);
+    const recDays = allRecDays(recLogs.value);
     recActive.value = reset ? recDays : [...new Set([...recActive.value, ...recDays])];
   } catch {
     if (mySeq !== recSeq) return;
@@ -597,8 +627,13 @@ function applyQuery() {
     startDate.value = "";
     endDate.value = "";
   } else {
-    if (typeof rq.start === "string") startDate.value = rq.start;
-    if (typeof rq.end === "string") endDate.value = rq.end;
+    const hasStart = typeof rq.start === "string";
+    const hasEnd = typeof rq.end === "string";
+    if (hasStart) startDate.value = rq.start as string;
+    if (hasEnd) endDate.value = rq.end as string;
+    // URL 只带 end 时必须清掉默认的本月起始日，否则会形成“2026-12-01 ~ 2026-11-28”
+    if (hasEnd && !hasStart) startDate.value = "";
+    if (hasStart && !hasEnd) endDate.value = "";
   }
   if (typeof rq.q === "string") q.value = rq.q;
   if (typeof rq.g === "string") filter.value.groupId = rq.g;
@@ -607,13 +642,14 @@ function applyQuery() {
   if (typeof rq.slot === "string") filter.value.slot = rq.slot;
   if (rq.sort === "balance" || rq.sort === "rangeNet") sortBy.value = rq.sort;
   if (rq.order === "asc" || rq.order === "desc") rankOrder.value = rq.order;
+  if (rq.df === "createdAt" || rq.df === "logDate") dateField.value = rq.df;
   filterDraft.value = { ...filter.value };
 }
 
 const queryReady = ref(false);
 let queryTimer: ReturnType<typeof setTimeout> | null = null;
 watch(
-  [tab, startDate, endDate, q, sortBy, rankOrder, () => `${filter.value.groupId}|${filter.value.workId}|${filter.value.template}|${filter.value.slot}`],
+  [tab, startDate, endDate, q, sortBy, rankOrder, dateField, () => `${filter.value.groupId}|${filter.value.workId}|${filter.value.template}|${filter.value.slot}`],
   () => {
     if (!queryReady.value) return;
     if (queryTimer) clearTimeout(queryTimer);
@@ -632,6 +668,7 @@ watch(
       if (filter.value.slot) query.slot = filter.value.slot;
       if (sortBy.value !== "rangeNet") query.sort = sortBy.value;
       if (rankOrder.value !== "desc") query.order = rankOrder.value;
+      if (dateField.value !== "logDate") query.df = dateField.value;
       router.replace({ query }).catch(() => {});
     }, 200);
   }
@@ -696,6 +733,12 @@ onMounted(() => {
           <div class="period-note">
             当前：{{ rangeLabel }}
             <button v-if="startDate || endDate" class="period-all" @click="viewAllTime">看全部</button>
+          </div>
+          <div class="period-tools">
+            <button class="period-end" @click="openEndPicker">截至某日</button>
+            <span class="basis-label">口径</span>
+            <button class="basis-btn" :class="{ on: dateField === 'logDate' }" @click="setDateField('logDate')">发生日</button>
+            <button class="basis-btn" :class="{ on: dateField === 'createdAt' }" @click="setDateField('createdAt')">入账日</button>
           </div>
         </div>
 
@@ -769,7 +812,7 @@ onMounted(() => {
                 <div class="rank-info">
                   <div class="rank-name">{{ m.name }}</div>
                   <div class="rank-sub">
-                    {{ sortBy === "rangeNet" ? `余额 ${fp(m.balance)}` : `本期净分 ${fp(m.rangeNet, true)}` }}
+                    {{ sortBy === "rangeNet" ? `当前余额 ${fp(m.balance)}` : `本期净分 ${fp(m.rangeNet, true)}` }}
                   </div>
                 </div>
                 <div class="rank-points">
@@ -812,7 +855,7 @@ onMounted(() => {
           <div class="panel records-panel">
             <div class="panel-head">
               <span class="panel-title">积分记录</span>
-              <span class="panel-tag">{{ rangeLabel }} · 按入账日</span>
+              <span class="panel-tag">{{ rangeLabel }} · {{ dateFieldLabel }}</span>
             </div>
             <van-list
               v-model:loading="recLoading"
@@ -823,7 +866,7 @@ onMounted(() => {
               finished-text="没有更多了"
               @load="loadRec()"
             >
-              <DayGroups v-model:active="recActive" :logs="recLogs" by="entry" order="desc">
+              <DayGroups v-model:active="recActive" :logs="recLogs" :by="dateField === 'logDate' ? 'business' : 'entry'" order="desc">
                 <template #row="{ log }">
                   <div class="rec-row" @click="openRecDetail(log)">
                     <span class="rec-point" :class="{ minus: log.point < 0 }">{{ fp(log.point, true) }}</span>
@@ -887,7 +930,7 @@ onMounted(() => {
 
           <div class="panel pub-note">
             <div class="panel-head"><span class="panel-title">公示口径</span></div>
-            <p>仅统计计入余额的有效流水；归档流水不参与排行/汇总。流水按入账日期筛选，补记记录会标注「发生」日期。</p>
+            <p>仅统计计入余额的有效流水；归档流水不参与排行/汇总。当前流水按{{ dateField === "logDate" ? "业务发生日期" : "入账时间" }}筛选，补记记录会标注「发生」日期。</p>
             <p>数据由组织管理者公开，如有疑问请联系组织管理员。</p>
           </div>
         </div>
@@ -899,6 +942,16 @@ onMounted(() => {
 
   <!-- 公告弹窗（公开模式：同款弹窗，已读存客户端） -->
   <AlertPopup ref="apRef" :public-org-id="orgId" />
+
+  <!-- 只设结束日期：历史快照（如截至 2026-11-28） -->
+  <van-calendar
+    v-model:show="showEndCal"
+    type="single"
+    :max-date="calMax"
+    title="选择截至日期"
+    color="#1989fa"
+    @confirm="onEndConfirm"
+  />
 
   <!-- 成员流水：默认继承页面范围；可只在本弹层切全部时间 -->
   <van-popup :show="showLogs" position="bottom" round closeable :style="{ height: '78vh' }" @update:show="(v: boolean) => !v && (showLogs = false)">
@@ -935,7 +988,7 @@ onMounted(() => {
       finished-text="没有更多了"
       @load="loadLogs()"
     >
-      <DayGroups v-model:active="logsActive" :logs="logs" by="entry">
+      <DayGroups v-model:active="logsActive" :logs="logs" :by="dateField === 'logDate' ? 'business' : 'entry'">
         <template #row="{ log }">
           <div class="log-row" @click="openLogDetail(log)">
             <span class="log-point" :class="{ minus: log.point < 0 }">{{ fp(log.point, true) }}</span>
@@ -1160,6 +1213,11 @@ onMounted(() => {
 .period-bar { background: #fff; border-bottom: 1px solid #f2f3f5; padding: 2px 0 6px; }
 .period-note { display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 11px; color: #969799; }
 .period-all { border: 0; background: transparent; color: #1989fa; font-size: 12px; padding: 2px 4px; }
+.period-tools { display: flex; align-items: center; gap: 6px; padding: 4px 14px 2px; font-size: 11px; }
+.period-end { border: 1px solid #ebedf0; border-radius: 12px; background: #fff; color: #323233; padding: 3px 9px; font-size: 11px; }
+.basis-label { color: #969799; margin-left: auto; }
+.basis-btn { border: 0; background: transparent; color: #969799; font-size: 11px; padding: 2px 5px; border-radius: 8px; }
+.basis-btn.on { background: #e8f3ff; color: #1989fa; }
 .pub-tabs { position: sticky; top: 0; z-index: 20; display: flex; background: #fff; border-bottom: 1px solid #ebedf0; }
 .pub-tabs button { flex: 1; border: 0; background: transparent; padding: 13px 0 11px; font-size: 14px; color: #646566; position: relative; }
 .pub-tabs button.on { color: #1989fa; font-weight: 600; }

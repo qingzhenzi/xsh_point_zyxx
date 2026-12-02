@@ -3,7 +3,7 @@ import { guardPublic } from "@/lib/ratelimit";
 import { publicAccessGuard, isOrgAuthenticatedUser } from "@/lib/publicToken";
 import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
-import { parseDayParam, INVALID_DATE_MESSAGE } from "@/lib/date-param";
+import { buildPublicDateFilter } from "@/lib/publicDate";
 
 /**
  * 公示页成员详细流水（免登录）：
@@ -35,22 +35,16 @@ export async function GET(
     const { searchParams } = new URL(req.url);
     const { page, pageSize, skip, take } = getPagination(searchParams);
 
-    // 日期范围筛选（与内部流水列表同语义，含当天）
-    const startDate = searchParams.get("startDate") || undefined;
-    const endDate = searchParams.get("endDate") || undefined;
-    const createdAt: { gte?: Date; lte?: Date } = {};
-    const startAt = parseDayParam(startDate, false);
-    const endAt = parseDayParam(endDate, true);
-    if (startAt === null || endAt === null) return fail(INVALID_DATE_MESSAGE, 400);
-    if (startAt) createdAt.gte = startAt;
-    if (endAt) createdAt.lte = endAt;
+    // 日期口径：createdAt / logDate；logDate 空值回退入账时间
+    const dateFilter = buildPublicDateFilter(searchParams);
+    if ("error" in dateFilter) return fail(dateFilter.error, 400);
+    const { where: dateWhere } = dateFilter;
 
     const template = (searchParams.get("template") || "").trim();
     const slot = (searchParams.get("slot") || "").trim();
 
     // URL 参数名保持 orgUserId（历史路径），PointLog 外键字段为 orgMemberId
-    const logWhere: Record<string, unknown> = { orgMemberId: orgUserId, active: true };
-    if (Object.keys(createdAt).length) logWhere.createdAt = createdAt;
+    const logWhere: Record<string, unknown> = { orgMemberId: orgUserId, active: true, ...dateWhere };
     if (template) logWhere.pointTemplate = { name: template };
     if (slot) logWhere.timeSlot = { name: slot };
 
@@ -69,7 +63,7 @@ export async function GET(
           orgId,
           orgMemberId: orgUserId,
           active: true,
-          ...(Object.keys(createdAt).length ? { createdAt } : {}),
+          ...dateWhere,
           ...(template ? { pointTemplate: { name: template } } : {}),
           ...(slot ? { timeSlot: { name: slot } } : {}),
         },

@@ -911,7 +911,7 @@ export const orgApi = {
   publicAccess: (orgId: string, altcha: string, code?: string) =>
     request<PublicAccess>({ method: "POST", url: `/org/public/${orgId}/access`, data: { altcha, ...(code ? { code } : {}) } }),
   /** 公示分析页（免登录，仅当组织开启 publicStats）；startDate/endDate 可选（不传 = 全部） */
-  publicStats: (orgId: string, params?: { startDate?: string; endDate?: string }) =>
+  publicStats: (orgId: string, params?: { startDate?: string; endDate?: string; dateField?: "createdAt" | "logDate" }) =>
     request<PublicOrgStatsData>({ method: "GET", url: `/org/public/${orgId}`, params }),
   /** 公示页：成员积分榜（免登录，分页）；sort=rangeNet 范围净分 / balance 累计余额 */
   publicMemberRank: (
@@ -923,6 +923,7 @@ export const orgApi = {
       order?: "asc" | "desc";
       startDate?: string;
       endDate?: string;
+      dateField?: "createdAt" | "logDate";
       q?: string;
       groupId?: string;
       workId?: string;
@@ -936,7 +937,15 @@ export const orgApi = {
   publicMemberLogs: (
     orgId: string,
     orgMemberId: string,
-    params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string; template?: string; slot?: string }
+    params?: {
+      page?: number;
+      pageSize?: number;
+      startDate?: string;
+      endDate?: string;
+      dateField?: "createdAt" | "logDate";
+      template?: string;
+      slot?: string;
+    }
   ) => request<PublicMemberDetail>({ method: "GET", url: `/org/public/${orgId}/member/${orgMemberId}`, params }),
   /** 公示页：单条流水详情（免登录；按 id 取完整备注/原因，供列表点击进详情） */
   publicLogDetail: (orgId: string, logId: string) =>
@@ -949,6 +958,7 @@ export const orgApi = {
       pageSize?: number;
       startDate?: string;
       endDate?: string;
+      dateField?: "createdAt" | "logDate";
       q?: string;
       groupId?: string;
       workId?: string;
