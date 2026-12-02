@@ -70,7 +70,9 @@ export async function GET(
         _sum: { point: true },
       }),
     ]);
-    const rank = rankAgg.findIndex((r) => r.orgMemberId === orgUserId) + 1;
+    // 累计余额排名：同分同名次、下一名跳号；不能用 findIndex 给并列成员编不同名次
+    const myPoint = member.point?.point ?? 0;
+    const rank = 1 + rankAgg.filter((r) => r.point > myPoint).length;
     const totalActive = rankAgg.length;
 
     const [total, list] = await Promise.all([

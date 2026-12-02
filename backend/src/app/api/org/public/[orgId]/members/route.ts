@@ -5,6 +5,7 @@ import { getPagination } from "@/lib/pagination";
 import { ok, fail, handleError } from "@/lib/response";
 import { buildPublicDateFilter } from "@/lib/publicDate";
 import { splitKeywords } from "@/lib/keywords";
+import { competitionRankMap } from "@/lib/rank";
 
 /**
  * 公示页成员积分榜（免登录，分页）：
@@ -93,10 +94,9 @@ export async function GET(
       return (a.balance - b.balance) * dir;
     });
 
-    // 同分同名次（并列）：按排序键分组编名次，跨分页一致（1,1,2…）
+    // 同分同名次、下一名跳号（1,1,3…），与 Excel 的“并列、跳号”一致；跨分页稳定
     const keyOf = (m: (typeof all)[number]) => (sort === "rangeNet" ? m.rangeNet : m.balance);
-    const uniqVals = [...new Set(all.map(keyOf))].sort((a, b) => (a - b) * dir);
-    const rankMap = new Map(uniqVals.map((v, i) => [v, i + 1]));
+    const rankMap = competitionRankMap(sorted, keyOf);
     const withRank = sorted.map((m) => ({ ...m, rank: rankMap.get(keyOf(m)) ?? null }));
 
     return ok({
